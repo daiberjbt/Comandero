@@ -1,0 +1,686 @@
+import React, { useMemo, useState } from 'react';
+import { Image as ImageIcon, Plus, Search, Star, Tag, Trash2, X } from 'lucide-react';
+import { useComandero } from '../context/ComanderoContext';
+import type { CategoryDefinition, MenuProduct, ProductOption } from '../types/models';
+import { formatCOP, generateLocalId, isSafeHttpUrl, roundCOP } from '../utils/currency';
+import { KpiHeaderRow } from './KpiHeaderRow';
+import type { NavTab } from './Layout';
+
+async function compressImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 280;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return reject(new Error('No se pudo procesar la imagen'));
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.72));
+      };
+      img.onerror = () => reject(new Error('Imagen no válida'));
+      img.src = String(reader.result);
+    };
+    reader.onerror = () => reject(new Error('Error leyendo archivo'));
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Crisp custom food illustrations matching the MagicPath Screenshot 2 style.
+ */
+const DishIllustration: React.FC<{ name: string; categoryName: string }> = ({
+  name,
+  categoryName,
+}) => {
+  const n = name.toLowerCase();
+  const c = categoryName.toLowerCase();
+
+  // Burger
+  if (n.includes('hamburguesa') || n.includes('burger')) {
+    return (
+      <svg viewBox="0 0 64 64" className="w-12 h-12" aria-hidden="true">
+        <path d="M12 28 C12 14 52 14 52 28 Z" fill="#E69D45" />
+        <circle cx="24" cy="21" r="1.5" fill="#FDE68A" />
+        <circle cx="33" cy="18" r="1.5" fill="#FDE68A" />
+        <circle cx="41" cy="22" r="1.5" fill="#FDE68A" />
+        <path d="M10 30 Q18 35 26 30 T42 30 T54 30 L54 34 Q42 38 32 34 T10 34 Z" fill="#65A30D" />
+        <rect x="11" y="34" width="42" height="6" rx="3" fill="#78350F" />
+        <polygon points="18,34 32,42 46,34" fill="#FACC15" />
+        <rect x="12" y="42" width="40" height="8" rx="4" fill="#D98A32" />
+      </svg>
+    );
+  }
+
+  // Lemon / Lemonade
+  if (n.includes('limonada') || n.includes('limón')) {
+    return (
+      <svg viewBox="0 0 64 64" className="w-12 h-12" aria-hidden="true">
+        <path d="M18 14 Q28 18 26 28 Q16 26 18 14 Z" fill="#65A30D" />
+        <path
+          d="M22 22 C32 16 48 24 48 36 C48 47 36 52 24 48 C15 44 15 28 22 22 Z"
+          fill="#FACC15"
+        />
+        <path d="M26 28 Q35 24 41 32" stroke="#FEF08A" strokeWidth="3" strokeLinecap="round" fill="none" />
+      </svg>
+    );
+  }
+
+  // Arepa / Empanada
+  if (n.includes('arepa') || n.includes('patac') || n.includes('empanada')) {
+    return (
+      <svg viewBox="0 0 64 64" className="w-12 h-12" aria-hidden="true">
+        <circle cx="32" cy="34" r="20" fill="#F1C98D" stroke="#D9A35B" strokeWidth="2.5" />
+        <line x1="20" y1="26" x2="34" y2="21" stroke="#B77932" strokeWidth="2.5" strokeLinecap="round" />
+        <line x1="18" y1="35" x2="44" y2="27" stroke="#B77932" strokeWidth="2.5" strokeLinecap="round" />
+        <line x1="22" y1="43" x2="46" y2="36" stroke="#B77932" strokeWidth="2.5" strokeLinecap="round" />
+      </svg>
+    );
+  }
+
+  // Coffee
+  if (n.includes('café') || n.includes('cafe') || n.includes('tinto') || n.includes('latte')) {
+    return (
+      <svg viewBox="0 0 64 64" className="w-12 h-12" aria-hidden="true">
+        <ellipse cx="30" cy="48" rx="18" ry="4" fill="#D6D3CD" />
+        <path d="M16 24 H44 V38 C44 45 38 48 30 48 C22 48 16 45 16 38 Z" fill="#FFFFFF" stroke="#57534E" strokeWidth="2" />
+        <path d="M44 27 H49 C52 27 52 36 49 36 H44" fill="none" stroke="#57534E" strokeWidth="2" />
+        <ellipse cx="30" cy="24" rx="13" ry="3.5" fill="#78350F" />
+      </svg>
+    );
+  }
+
+  // Drinks / Juice / Beer
+  if (c.includes('bebida') || n.includes('jugo') || n.includes('cerveza')) {
+    return (
+      <svg viewBox="0 0 64 64" className="w-12 h-12" aria-hidden="true">
+        <line x1="36" y1="10" x2="32" y2="22" stroke="#E11D48" strokeWidth="3" strokeLinecap="round" />
+        <polygon points="20,20 44,20 40,50 24,50" fill="#FDE047" stroke="#CA8A04" strokeWidth="2" />
+        <ellipse cx="32" cy="20" rx="12" ry="3" fill="#FEF08A" />
+      </svg>
+    );
+  }
+
+  // Desserts
+  if (c.includes('postre') || n.includes('torta') || n.includes('postre')) {
+    return (
+      <svg viewBox="0 0 64 64" className="w-12 h-12" aria-hidden="true">
+        <polygon points="14,34 50,24 50,46 14,46" fill="#FDE68A" stroke="#D97706" strokeWidth="2" />
+        <rect x="14" y="34" width="36" height="4" fill="#F59E0B" />
+        <circle cx="32" cy="22" r="4" fill="#E11D48" />
+      </svg>
+    );
+  }
+
+  // Default Pot / Casserole (Bandeja paisa, Ajiaco, Platos) matching Screenshot 2
+  return (
+    <svg viewBox="0 0 64 64" className="w-12 h-12" aria-hidden="true">
+      <path d="M12 30 H52 V41 C52 48 44 52 32 52 C20 52 12 48 12 41 Z" fill="#4B5563" />
+      <rect x="7" y="29" width="7" height="4" rx="2" fill="#374151" />
+      <rect x="50" y="29" width="7" height="4" rx="2" fill="#374151" />
+      <ellipse cx="32" cy="30" rx="19" ry="7" fill="#D97706" stroke="#374151" strokeWidth="2" />
+      <circle cx="25" cy="29" r="3" fill="#EF4444" />
+      <circle cx="35" cy="31" r="3" fill="#22C55E" />
+      <circle cx="39" cy="27" r="2.5" fill="#FDE047" />
+      <circle cx="29" cy="32" r="2" fill="#FDE047" />
+    </svg>
+  );
+};
+
+export const MenuManagerView: React.FC<{
+  onNavigate: (tab: NavTab) => void;
+  onOpenConflicts: () => void;
+}> = ({ onNavigate, onOpenConflicts }) => {
+  const { restaurant, products, role, saveProduct, deleteProduct, saveCategories } = useComandero();
+
+  const [selectedCat, setSelectedCat] = useState('all');
+  const [search, setSearch] = useState('');
+  const [editingProduct, setEditingProduct] = useState<MenuProduct | null>(null);
+  const [newCatName, setNewCatName] = useState('');
+  const [showCatManager, setShowCatManager] = useState(false);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return products.filter((p) => {
+      if (selectedCat !== 'all' && p.categoryId !== selectedCat) return false;
+      if (q && !p.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [products, selectedCat, search]);
+
+  const openNewProduct = () => {
+    setEditingProduct({
+      id: generateLocalId('prod'),
+      restaurantId: restaurant.id,
+      name: '',
+      description: '',
+      categoryId: restaurant.categories[0]?.id || 'cat_fuertes',
+      price: 15000,
+      available: true,
+      favorite: false,
+      variants: [],
+      addons: [],
+      deleted: false,
+      version: 1,
+      updatedAtMs: Date.now(),
+    });
+  };
+
+  const handleSaveModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProduct || !editingProduct.name.trim()) return;
+    await saveProduct({
+      ...editingProduct,
+      name: editingProduct.name.trim(),
+      description: editingProduct.description?.trim(),
+      price: Math.max(0, roundCOP(editingProduct.price)),
+    });
+    setEditingProduct(null);
+  };
+
+  const handleAddCategory = async () => {
+    const clean = newCatName.trim().slice(0, 40);
+    if (!clean) return;
+    const next: CategoryDefinition[] = [
+      ...restaurant.categories,
+      { id: generateLocalId('cat'), name: clean },
+    ];
+    await saveCategories(next);
+    setNewCatName('');
+  };
+
+  return (
+    <div className="space-y-5">
+      <KpiHeaderRow
+        title="Tu carta"
+        subtitle="Organiza los platos y precios de tu restaurante."
+        onNavigate={onNavigate}
+        onOpenConflicts={onOpenConflicts}
+      />
+
+      {/* Main White Card matching MagicPath Screenshot 2 */}
+      <div className="rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] p-4 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-xl font-bold tracking-tight text-[#1C1917] dark:text-[#F4EFE6]">
+              Mis platos
+            </h2>
+            {role === 'admin' && (
+              <button
+                onClick={() => setShowCatManager(!showCatManager)}
+                title="Administrar categorías"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#F6F3EC] dark:bg-[#292521] text-[11px] font-semibold text-[#6E675F] dark:text-[#BFB7AC]"
+              >
+                <Tag className="w-3 h-3" />
+                <span>Categorías</span>
+              </button>
+            )}
+          </div>
+
+          {role === 'admin' && (
+            <button
+              onClick={openNewProduct}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-[#FFD768] hover:bg-[#F5C64A] text-[#1C1917] text-sm font-semibold transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Nuevo plato</span>
+            </button>
+          )}
+        </div>
+
+        {showCatManager && role === 'admin' && (
+          <div className="rounded-2xl bg-[#F6F3EC] dark:bg-[#26221E] border border-[#EBE6DC] dark:border-[#35302A] p-3.5 space-y-3">
+            <div className="flex flex-wrap gap-2">
+              {restaurant.categories.map((cat) => (
+                <span
+                  key={cat.id}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-[#201D1A] border border-[#E6E0D4] dark:border-[#35302A] text-xs font-medium"
+                >
+                  <span>{cat.name}</span>
+                  {restaurant.categories.length > 1 && (
+                    <button
+                      onClick={() =>
+                        saveCategories(restaurant.categories.filter((c) => c.id !== cat.id))
+                      }
+                      className="text-[#991B1B]"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </span>
+              ))}
+            </div>
+            <div className="flex gap-2 max-w-sm">
+              <input
+                type="text"
+                value={newCatName}
+                onChange={(e) => setNewCatName(e.target.value)}
+                placeholder="Nueva categoría..."
+                className="min-w-0 flex-1 px-3 py-1.5 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] bg-white dark:bg-[#161412] text-xs"
+              />
+              <button
+                onClick={handleAddCategory}
+                className="px-3.5 py-1.5 rounded-xl bg-[#1C1917] text-white text-xs font-semibold shrink-0"
+              >
+                Agregar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Search Input matching Screenshot 2 */}
+        <div className="relative">
+          <Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-[#8C847B]" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Buscar platos..."
+            className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-white dark:bg-[#161412] border border-[#EAE5DA] dark:border-[#35302A] text-sm text-[#1C1917] dark:text-[#F4EFE6] placeholder:text-[#8C847B]"
+          />
+        </div>
+
+        {/* Category Pills */}
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          <button
+            onClick={() => setSelectedCat('all')}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
+              selectedCat === 'all'
+                ? 'bg-[#1C1917] text-white dark:bg-[#FFD768] dark:text-[#1C1917]'
+                : 'bg-[#F3EFE7] dark:bg-[#292521] text-[#575049] dark:text-[#BFB7AC]'
+            }`}
+          >
+            Todos
+          </button>
+          {restaurant.categories.map((c) => (
+            <button
+              key={c.id}
+              onClick={() => setSelectedCat(c.id)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
+                selectedCat === c.id
+                  ? 'bg-[#1C1917] text-white dark:bg-[#FFD768] dark:text-[#1C1917]'
+                  : 'bg-[#F3EFE7] dark:bg-[#292521] text-[#575049] dark:text-[#BFB7AC]'
+              }`}
+            >
+              {c.name}
+            </button>
+          ))}
+        </div>
+
+        {/* Product Grid matching Screenshot 2 (#F6F3EC rounded cards, icon top-left, category, name, price) */}
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
+          {filtered.map((prod) => {
+            const catName =
+              restaurant.categories.find((c) => c.id === prod.categoryId)?.name || 'Platos';
+            const thumb = prod.localImageDataUrl || (isSafeHttpUrl(prod.imageUrl) ? prod.imageUrl : '');
+
+            return (
+              <div
+                key={prod.id}
+                onClick={() => {
+                  if (role === 'admin') setEditingProduct({ ...prod });
+                }}
+                className={`rounded-[20px] bg-[#F6F3EC] dark:bg-[#26221E] p-4 flex flex-col justify-between gap-3 text-left transition-all ${
+                  role === 'admin' ? 'cursor-pointer hover:bg-[#EFEBE2] dark:hover:bg-[#2D2823]' : ''
+                } ${!prod.available ? 'opacity-60' : ''}`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  {thumb ? (
+                    <img
+                      src={thumb}
+                      alt={prod.name}
+                      referrerPolicy="no-referrer"
+                      className="w-12 h-12 rounded-2xl object-cover border border-[#E6E0D4] dark:border-[#35302A]"
+                    />
+                  ) : (
+                    <DishIllustration name={prod.name} categoryName={catName} />
+                  )}
+
+                  {role === 'admin' && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        saveProduct({ ...prod, favorite: !prod.favorite });
+                      }}
+                      aria-label="Destacar plato"
+                      className="p-1 rounded-full hover:bg-white/60 dark:hover:bg-black/20"
+                    >
+                      <Star
+                        className={`w-4 h-4 ${
+                          prod.favorite ? 'text-[#E5A820] fill-[#FFD768]' : 'text-[#C2BAB0]'
+                        }`}
+                      />
+                    </button>
+                  )}
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs text-[#78716C] dark:text-[#A8A095]">{catName}</span>
+                    {!prod.available && (
+                      <span className="text-[10px] font-semibold text-[#991B1B] bg-[#FDECEC] px-1.5 py-0.5 rounded-md">
+                        Agotado
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="font-bold text-[15px] text-[#1C1917] dark:text-[#F4EFE6] leading-snug mt-0.5 line-clamp-2">
+                    {prod.name}
+                  </h3>
+                  <div className="font-bold text-[15px] tabular-nums text-[#1C1917] dark:text-[#F4EFE6] mt-1.5">
+                    {formatCOP(prod.price)}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Product Editor Modal */}
+      {editingProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <form
+            onSubmit={handleSaveModal}
+            className="w-full max-w-lg rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+          >
+            <div className="px-5 py-4 border-b border-[#EFE9DF] dark:border-[#35302A] flex items-center justify-between">
+              <h3 className="font-bold text-base">
+                {editingProduct.name ? 'Editar plato' : 'Nuevo plato'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingProduct(null)}
+                className="p-1.5 rounded-lg hover:bg-[#F3EDE2]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold block mb-1">Nombre *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingProduct.name}
+                    onChange={(e) =>
+                      setEditingProduct({ ...editingProduct, name: e.target.value.slice(0, 100) })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">Precio (COP) *</label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={editingProduct.price}
+                    onChange={(e) =>
+                      setEditingProduct({
+                        ...editingProduct,
+                        price: Math.max(0, roundCOP(Number(e.target.value))),
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412] tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold block mb-1">Categoría</label>
+                  <select
+                    value={editingProduct.categoryId}
+                    onChange={(e) =>
+                      setEditingProduct({ ...editingProduct, categoryId: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]"
+                  >
+                    {restaurant.categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-semibold block mb-1">Estado</label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingProduct({
+                        ...editingProduct,
+                        available: !editingProduct.available,
+                      })
+                    }
+                    className={`w-full py-2 rounded-xl font-semibold ${
+                      editingProduct.available
+                        ? 'bg-[#DCEAD8] text-[#166534]'
+                        : 'bg-[#FDECEC] text-[#991B1B]'
+                    }`}
+                  >
+                    {editingProduct.available ? 'Disponible' : 'Agotado'}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="font-semibold block mb-1">Descripción</label>
+                <textarea
+                  rows={2}
+                  value={editingProduct.description || ''}
+                  onChange={(e) =>
+                    setEditingProduct({
+                      ...editingProduct,
+                      description: e.target.value.slice(0, 300),
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]"
+                />
+              </div>
+
+              {/* Local Compressed Image or HTTPS URL */}
+              <div className="rounded-2xl bg-[#FAF7F2] dark:bg-[#26221E] p-3 space-y-2 border border-[#E6E0D4] dark:border-[#35302A]">
+                <label className="font-semibold flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>Foto opcional (comprimida localmente, sin consumo nube)</span>
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const dataUrl = await compressImageToDataUrl(file);
+                      setEditingProduct({ ...editingProduct, localImageDataUrl: dataUrl });
+                    }}
+                    className="text-[11px] w-full max-w-full min-w-0 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-[#EFEAE0] file:text-xs file:font-semibold"
+                  />
+                  {editingProduct.localImageDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingProduct({ ...editingProduct, localImageDataUrl: undefined })
+                      }
+                      className="text-rose-700 underline"
+                    >
+                      Quitar foto
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="url"
+                  value={editingProduct.imageUrl || ''}
+                  onChange={(e) =>
+                    setEditingProduct({ ...editingProduct, imageUrl: e.target.value })
+                  }
+                  placeholder="O URL externa HTTPS..."
+                  className="w-full px-3 py-1.5 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] bg-white dark:bg-[#201D1A]"
+                />
+              </div>
+
+              {/* Variants */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">Variantes</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingProduct({
+                        ...editingProduct,
+                        variants: [
+                          ...editingProduct.variants,
+                          { id: generateLocalId('var'), name: 'Nueva variante', extraPrice: 0 },
+                        ],
+                      })
+                    }
+                    className="text-[#9A6B06] font-semibold"
+                  >
+                    + Agregar variante
+                  </button>
+                </div>
+                {editingProduct.variants.map((v, idx) => (
+                  <div key={v.id} className="flex gap-2 items-center">
+                    <input
+                      type="text"
+                      value={v.name}
+                      onChange={(e) => {
+                        const next = [...editingProduct.variants];
+                        next[idx] = { ...v, name: e.target.value };
+                        setEditingProduct({ ...editingProduct, variants: next });
+                      }}
+                      className="min-w-0 flex-1 px-2.5 py-1.5 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]"
+                    />
+                    <input
+                      type="number"
+                      value={v.extraPrice}
+                      onChange={(e) => {
+                        const next = [...editingProduct.variants];
+                        next[idx] = { ...v, extraPrice: roundCOP(Number(e.target.value)) };
+                        setEditingProduct({ ...editingProduct, variants: next });
+                      }}
+                      className="w-20 sm:w-24 shrink-0 px-2.5 py-1.5 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412] tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingProduct({
+                          ...editingProduct,
+                          variants: editingProduct.variants.filter((x) => x.id !== v.id),
+                        })
+                      }
+                      className="text-rose-700 shrink-0 p-1"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {/* Addons */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">Adiciones / Complementos</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingProduct({
+                        ...editingProduct,
+                        addons: [
+                          ...editingProduct.addons,
+                          { id: generateLocalId('add'), name: 'Adición', extraPrice: 3000 },
+                        ],
+                      })
+                    }
+                    className="text-[#9A6B06] font-semibold"
+                  >
+                    + Agregar adición
+                  </button>
+                </div>
+                {editingProduct.addons.map((a: ProductOption, idx: number) => (
+                  <div key={a.id} className="flex gap-2 items-center">
+                    <input
+                      type="text"
+                      value={a.name}
+                      onChange={(e) => {
+                        const next = [...editingProduct.addons];
+                        next[idx] = { ...a, name: e.target.value };
+                        setEditingProduct({ ...editingProduct, addons: next });
+                      }}
+                      className="min-w-0 flex-1 px-2.5 py-1.5 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]"
+                    />
+                    <input
+                      type="number"
+                      value={a.extraPrice}
+                      onChange={(e) => {
+                        const next = [...editingProduct.addons];
+                        next[idx] = { ...a, extraPrice: roundCOP(Number(e.target.value)) };
+                        setEditingProduct({ ...editingProduct, addons: next });
+                      }}
+                      className="w-20 sm:w-24 shrink-0 px-2.5 py-1.5 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412] tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingProduct({
+                          ...editingProduct,
+                          addons: editingProduct.addons.filter((x) => x.id !== a.id),
+                        })
+                      }
+                      className="text-rose-700 shrink-0 p-1"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-[#EFE9DF] dark:border-[#35302A] flex flex-wrap items-center justify-between gap-2">
+              {products.some((p) => p.id === editingProduct.id) ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await deleteProduct(editingProduct.id);
+                    setEditingProduct(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#FDECEC] text-[#991B1B] text-xs font-semibold shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Eliminar</span>
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex gap-2 shrink-0 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setEditingProduct(null)}
+                  className="px-4 py-2 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] text-xs font-medium"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-[#FFD768] hover:bg-[#F5C64A] text-[#1C1917] text-xs font-semibold"
+                >
+                  Guardar plato
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

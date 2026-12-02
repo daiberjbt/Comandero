@@ -1,0 +1,594 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Platform administrator registry document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Public profile and active restaurant binding for a user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "restaurantId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "mesero", "cocina", "cajero", "none"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "restaurantId", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated PII document for user contact details.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "Restaurant": {
+      "title": "Restaurant",
+      "description": "Tenant configuration, zones, payment methods, categories, and subscription plan.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "nit": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "currency": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "taxRate": {
+          "type": "number"
+        },
+        "incRate": {
+          "type": "number"
+        },
+        "suggestedTipRate": {
+          "type": "number"
+        },
+        "printFormat": {
+          "type": "string",
+          "enum": ["58mm", "80mm", "letter"]
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["free", "premium"]
+        },
+        "zones": {
+          "type": "array"
+        },
+        "paymentMethods": {
+          "type": "array"
+        },
+        "categories": {
+          "type": "array"
+        },
+        "version": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "name", "currency", "printFormat", "plan", "zones", "paymentMethods", "categories", "version", "createdAt", "updatedAt"]
+    },
+    "RestaurantMember": {
+      "title": "RestaurantMember",
+      "description": "Staff membership and RBAC role assignment inside a restaurant.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "restaurantId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "mesero", "cocina", "cajero"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"]
+        },
+        "inviteCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "restaurantId", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "RestaurantInvitation": {
+      "title": "RestaurantInvitation",
+      "description": "Single-use or controlled invitation code for onboarding employees.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "restaurantId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "restaurantName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["mesero", "cocina", "cajero", "admin"]
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "revoked"]
+        },
+        "acceptedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "restaurantId", "restaurantName", "role", "createdBy", "status", "createdAt", "updatedAt"]
+    },
+    "TableNode": {
+      "title": "TableNode",
+      "description": "Interactive floor plan node (table or architectural element) with screen-independent coordinates.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "restaurantId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "zoneId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "number": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["table", "wall", "bar", "column", "decor"]
+        },
+        "shape": {
+          "type": "string",
+          "enum": ["square", "rectangle", "circle"]
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "rotation": {
+          "type": "number"
+        },
+        "capacity": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["available", "occupied", "preparing", "ready", "pending_payment", "out_of_service", "reserved"]
+        },
+        "currentOrderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "guestCount": {
+          "type": "number"
+        },
+        "occupiedAt": {
+          "type": "number"
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "restaurantId", "zoneId", "name", "kind", "shape", "x", "y", "width", "height", "rotation", "capacity", "status", "deleted", "version", "createdAt", "updatedAt"]
+    },
+    "MenuProduct": {
+      "title": "MenuProduct",
+      "description": "Catalog dish or beverage item with variants and addons.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "restaurantId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "categoryId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "price": {
+          "type": "number"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "favorite": {
+          "type": "boolean"
+        },
+        "variants": {
+          "type": "array"
+        },
+        "addons": {
+          "type": "array"
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "restaurantId", "name", "categoryId", "price", "available", "favorite", "variants", "addons", "deleted", "version", "createdAt", "updatedAt"]
+    },
+    "OrderRecord": {
+      "title": "OrderRecord",
+      "description": "Restaurant order with line items, kitchen status, payments, and optimistic concurrency version.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "restaurantId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderNumber": {
+          "type": "number"
+        },
+        "tableId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tableName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "orderType": {
+          "type": "string",
+          "enum": ["dine_in", "takeaway", "direct"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "pending", "preparing", "ready", "delivered", "paid", "cancelled"]
+        },
+        "items": {
+          "type": "array"
+        },
+        "subtotal": {
+          "type": "number"
+        },
+        "discount": {
+          "type": "number"
+        },
+        "tax": {
+          "type": "number"
+        },
+        "tip": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        },
+        "paidAmount": {
+          "type": "number"
+        },
+        "payments": {
+          "type": "array"
+        },
+        "waiterId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "waiterName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "guestCount": {
+          "type": "number"
+        },
+        "openedAtMs": {
+          "type": "number"
+        },
+        "closedAtMs": {
+          "type": "number"
+        },
+        "version": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "restaurantId", "orderNumber", "orderType", "status", "items", "subtotal", "discount", "tax", "tip", "total", "paidAmount", "payments", "waiterId", "waiterName", "openedAtMs", "version", "createdAt", "updatedAt"]
+    },
+    "CashSession": {
+      "title": "CashSession",
+      "description": "Cash register shift with initial float, income/expense movements, and immutable closure.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "restaurantId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "closed"]
+        },
+        "openedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "openedByName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "openedAtMs": {
+          "type": "number"
+        },
+        "initialBase": {
+          "type": "number"
+        },
+        "movements": {
+          "type": "array"
+        },
+        "expectedCash": {
+          "type": "number"
+        },
+        "countedCash": {
+          "type": "number"
+        },
+        "difference": {
+          "type": "number"
+        },
+        "totalSales": {
+          "type": "number"
+        },
+        "closedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "closedByName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "closedAtMs": {
+          "type": "number"
+        },
+        "version": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "restaurantId", "status", "openedBy", "openedByName", "openedAtMs", "initialBase", "movements", "expectedCash", "totalSales", "version", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Platform admin registry."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User restaurant membership pointer."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Isolated PII for user profile."
+    },
+    "/restaurants/{restaurantId}": {
+      "schema": { "$ref": "#/entities/Restaurant" },
+      "description": "Restaurant workspace root settings."
+    },
+    "/restaurants/{restaurantId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/RestaurantMember" },
+      "description": "Employee RBAC records for the restaurant."
+    },
+    "/restaurants/{restaurantId}/invitations/{inviteCode}": {
+      "schema": { "$ref": "#/entities/RestaurantInvitation" },
+      "description": "Employee invitation codes."
+    },
+    "/restaurants/{restaurantId}/tables/{tableId}": {
+      "schema": { "$ref": "#/entities/TableNode" },
+      "description": "Floor plan tables and decor items."
+    },
+    "/restaurants/{restaurantId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/MenuProduct" },
+      "description": "Restaurant menu products."
+    },
+    "/restaurants/{restaurantId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderRecord" },
+      "description": "Active and historical orders."
+    },
+    "/restaurants/{restaurantId}/cashSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/CashSession" },
+      "description": "Cash register shifts and immutable closures."
+    }
+  }
+}
