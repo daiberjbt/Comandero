@@ -1,0 +1,457 @@
+import type {
+  CashMovement,
+  CashSession,
+  OrderItem,
+  OrderPayment,
+  OrderRecord,
+  OrderStatus,
+  UserRole,
+} from '../types/models';
+import { calculateOrderTotals, roundCOP } from './currency';
+
+const KITCHEN_ITEM_RANK: Record<OrderItem['kitchenStatus'], number> = {
+  draft: 1,
+  pending: 2,
+  preparing: 3,
+  ready: 4,
+  delivered: 5,
+  cancelled: 6,
+};
+
+const ORDER_STATUS_RANK: Record<OrderStatus, number> = {
+  open: 1,
+  pending: 2,
+  preparing: 3,
+  ready: 4,
+  delivered: 5,
+  paid: 6,
+  cancelled: 7,
+};
+
+function mergeItemNotes(a?: string, b?: string): string | undefined {
+  const cleanA = (a || '').trim();
+  const cleanB = (b || '').trim();
+  if (!cleanA && !cleanB) return undefined;
+  if (!cleanA) return cleanB.slice(0, 120);
+  if (!cleanB || cleanA === cleanB) return cleanA.slice(0, 120);
+  return `${cleanA}; ${cleanB}`.slice(0, 120);
+}
+
+export function mergeOrderItemsConcurrent(
+  localItems: OrderItem[],
+  remoteItems: OrderItem[]
+): OrderItem[] {
+  const itemMap = new Map<string, OrderItem>();
+
+  for (const rItem of remoteItems || []) {
+    itemMap.set(rItem.itemId, rItem);
+  }
+
+  for (const lItem of localItems || []) {
+    const existing = itemMap.get(lItem.itemId);
+    if (!existing) {
+      itemMap.set(lItem.itemId, lItem);
+      continue;
+    }
+
+    const lRank = KITCHEN_ITEM_RANK[lItem.kitchenStatus] || 0;
+    const rRank = KITCHEN_ITEM_RANK[existing.kitchenStatus] || 0;
+    const winner = lRank >= rRank ? lItem : existing;
+
+    // Preserve frozen unit/variant/addon pricing from whichever snapshot already had it
+    const frozenUnitPrice = existing.unitPrice > 0 ? existing.unitPrice : lItem.unitPrice;
+    const frozenVariantPrice =
+      existing.variantPrice > 0 ? existing.variantPrice : lItem.variantPrice || 0;
+    const frozenAddons = existing.addons?.length ? existing.addons : lItem.addons || [];
+
+    const isCancelled = winner.kitchenStatus === 'cancelled';
+    const mergedQty = isCancelled
+      ? winner.quantity
+      : Math.max(1, Math.min(200, Math.max(lItem.quantity || 1, existing.quantity || 1)));
+
+    itemMap.set(lItem.itemId, {
+      ...winner,
+      unitPrice: roundCOP(frozenUnitPrice),
+      variantPrice: roundCOP(frozenVariantPrice),
+      addons: frozenAddons,
+      quantity: mergedQty,
+      notes: mergeItemNotes(existing.notes, lItem.notes),
+      batchNumber: Math.max(lItem.batchNumber || 0, existing.batchNumber || 0),
+      sentAtMs:
+        typeof existing.sentAtMs === 'number' && typeof lItem.sentAtMs === 'number'
+          ? Math.min(existing.sentAtMs, lItem.sentAtMs)
+          : existing.sentAtMs ?? lItem.sentAtMs,
+    });
+  }
+
+  return Array.from(itemMap.values()).slice(0, 100);
+}
+
+export function mergeOrderPaymentsIdempotent(
+  existingPayments: OrderPayment[],
+  incomingPayments: OrderPayment[]
+): { payments: OrderPayment[]; newlyAdded: OrderPayment[]; paidAmount: number } {
+  const payMap = new Map<string, OrderPayment>();
+  const newlyAdded: OrderPayment[] = [];
+
+  for (const rp of existingPayments || []) {
+    payMap.set(rp.paymentId, rp);
+  }
+  for (const lp of incomingPayments || []) {
+    if (!payMap.has(lp.paymentId)) {
+      payMap.set(lp.paymentId, lp);
+      newlyAdded.push(lp);
+    }
+  }
+
+  const payments = Array.from(payMap.values()).slice(0, 20);
+  const paidAmount = payments.reduce((s, p) => s + roundCOP(p.amount), 0);
+  return { payments, newlyAdded, paidAmount };
+}
+
+export interface OrderMergeOutcome {
+  resolved: OrderRecord;
+  conflictReason: string | null;
+}
+
+/**
+ * Concurrency-safe order merge:
+ * - Never auto-overwrites terminal remote orders ('paid' / 'cancelled') -> emits conflict.
+ * - Never drops items added concurrently by different waiters.
+ * - Flags financial divergence instead of silent last-write-wins when a local 'paid' closure
+ *   collides with concurrent remote item/discount/tip changes.
+ */
+export function mergeOrderRecords(
+  localOrder: OrderRecord,
+  remoteOrder: OrderRecord,
+  taxRate: number,
+  incRate: number,
+  baseVersion = 0,
+  activeRole: UserRole = 'admin'
+): OrderMergeOutcome {
+  if (remoteOrder.status === 'paid' || remoteOrder.status === 'cancelled') {
+    return {
+      resolved: remoteOrder,
+      conflictReason: `El pedido fue marcado como "${remoteOrder.status}" en otro dispositivo y es inmutable.`,
+    };
+  }
+
+  if (activeRole === 'cocina') {
+    const canAdvance =
+      (remoteOrder.status === 'pending' && localOrder.status === 'preparing') ||
+      (remoteOrder.status === 'preparing' && localOrder.status === 'ready') ||
+      (remoteOrder.status === 'ready' && localOrder.status === 'delivered');
+    return {
+      resolved: {
+        ...remoteOrder,
+        status: canAdvance ? localOrder.status : remoteOrder.status,
+        version: Math.max(remoteOrder.version, localOrder.version) + 1,
+        updatedAtMs: Date.now(),
+      },
+      conflictReason: null,
+    };
+  }
+
+  const mergedItems = mergeOrderItemsConcurrent(localOrder.items, remoteOrder.items);
+  const { payments: mergedPayments, paidAmount } = mergeOrderPaymentsIdempotent(
+    remoteOrder.payments,
+    localOrder.payments
+  );
+
+  const remoteDiverged = remoteOrder.version > baseVersion;
+
+  // Detect conflicting simultaneous discount/tip adjustments by two cashiers/admins
+  const bothChangedDiscount =
+    remoteDiverged &&
+    localOrder.discount !== remoteOrder.discount &&
+    localOrder.discount > 0 &&
+    remoteOrder.discount > 0 &&
+    (activeRole === 'cajero' || activeRole === 'admin');
+  const bothChangedTip =
+    remoteDiverged &&
+    localOrder.tip !== remoteOrder.tip &&
+    localOrder.tip > 0 &&
+    remoteOrder.tip > 0 &&
+    (activeRole === 'cajero' || activeRole === 'admin');
+
+  if (bothChangedDiscount || bothChangedTip) {
+    return {
+      resolved: remoteOrder,
+      conflictReason:
+        'Dos dispositivos modificaron descuentos o propinas simultáneamente. Revisa y concilia manualmente.',
+    };
+  }
+
+  // Detect offline payment closure colliding with newly added remote items or financial edits
+  const resolvedDiscount =
+    activeRole === 'mesero'
+      ? remoteOrder.discount
+      : localOrder.discount !== remoteOrder.discount
+      ? localOrder.discount > 0
+        ? localOrder.discount
+        : remoteOrder.discount
+      : remoteOrder.discount;
+  const resolvedTip =
+    activeRole === 'mesero'
+      ? remoteOrder.tip
+      : localOrder.tip !== remoteOrder.tip
+      ? localOrder.tip > 0
+        ? localOrder.tip
+        : remoteOrder.tip
+      : remoteOrder.tip;
+
+  const totals = calculateOrderTotals({
+    items: mergedItems,
+    discount: resolvedDiscount,
+    taxRate,
+    incRate,
+    tipAmount: resolvedTip,
+  });
+
+  if (
+    remoteDiverged &&
+    localOrder.status === 'paid' &&
+    (paidAmount < totals.total || totals.subtotal !== localOrder.subtotal)
+  ) {
+    return {
+      resolved: {
+        ...remoteOrder,
+        items: mergedItems,
+        payments: mergedPayments,
+        paidAmount,
+        ...totals,
+      },
+      conflictReason:
+        'El pedido recibió nuevos productos o cambios mientras se cobraba sin conexión. Concilia el saldo pendiente antes de cerrar.',
+    };
+  }
+
+  const isFullyPaid = paidAmount >= totals.total && totals.total > 0 && localOrder.status === 'paid';
+  let nextStatus: OrderStatus = remoteOrder.status;
+  if (localOrder.status === 'cancelled' && remoteOrder.payments.length === 0) {
+    nextStatus = 'cancelled';
+  } else if (isFullyPaid) {
+    nextStatus = 'paid';
+  } else {
+    const lRank = ORDER_STATUS_RANK[localOrder.status] || 0;
+    const rRank = ORDER_STATUS_RANK[remoteOrder.status] || 0;
+    if (localOrder.status !== 'paid' && localOrder.status !== 'cancelled') {
+      nextStatus = lRank >= rRank ? localOrder.status : remoteOrder.status;
+    }
+  }
+
+  return {
+    resolved: {
+      ...remoteOrder,
+      ...(localOrder.tableId ? { tableId: localOrder.tableId } : {}),
+      ...(localOrder.tableName ? { tableName: localOrder.tableName } : {}),
+      ...(typeof localOrder.guestCount === 'number'
+        ? { guestCount: localOrder.guestCount }
+        : {}),
+      status: nextStatus,
+      items: mergedItems,
+      payments: mergedPayments,
+      paidAmount,
+      ...totals,
+      ...(nextStatus === 'paid' || nextStatus === 'cancelled'
+        ? { closedAtMs: localOrder.closedAtMs || Date.now() }
+        : {}),
+      version: Math.max(localOrder.version, remoteOrder.version) + 1,
+      updatedAtMs: Date.now(),
+    },
+    conflictReason: null,
+  };
+}
+
+/**
+ * Merges any items added locally before realizing another device already opened an active order on the same table.
+ */
+export function mergeDraftItemsIntoRemoteOrder(
+  localDraftOrder: OrderRecord,
+  remoteOrder: OrderRecord,
+  taxRate: number,
+  incRate: number
+): OrderRecord {
+  if (!localDraftOrder.items.length) return remoteOrder;
+  const mergedItems = mergeOrderItemsConcurrent(localDraftOrder.items, remoteOrder.items);
+  const totals = calculateOrderTotals({
+    items: mergedItems,
+    discount: remoteOrder.discount,
+    taxRate,
+    incRate,
+    tipAmount: remoteOrder.tip,
+  });
+  return {
+    ...remoteOrder,
+    items: mergedItems,
+    ...totals,
+    version: remoteOrder.version + 1,
+    updatedAtMs: Date.now(),
+  };
+}
+
+/**
+ * Applies order payments idempotently onto an open CashSession using appliedPaymentIds.
+ */
+export function applyPaymentsToCashSessionIdempotent(
+  session: CashSession,
+  payments: OrderPayment[],
+  cashMethodIds: Set<string>,
+  now = Date.now()
+): { session: CashSession; appliedCount: number } {
+  if (session.status !== 'open' || payments.length === 0) {
+    return { session, appliedCount: 0 };
+  }
+
+  const appliedSet = new Set(session.appliedPaymentIds || []);
+  const freshPayments = payments.filter((p) => p.paymentId && !appliedSet.has(p.paymentId));
+  if (freshPayments.length === 0) {
+    return { session, appliedCount: 0 };
+  }
+
+  const addedTotal = freshPayments.reduce((s, p) => s + roundCOP(p.amount), 0);
+  const addedCash = freshPayments
+    .filter((p) => cashMethodIds.has(p.methodId))
+    .reduce((s, p) => s + roundCOP(p.amount), 0);
+
+  const nextByMethod = { ...(session.salesByMethod || {}) };
+  for (const p of freshPayments) {
+    const key = p.methodName || p.methodId;
+    nextByMethod[key] = roundCOP((nextByMethod[key] || 0) + roundCOP(p.amount));
+  }
+
+  const nextAppliedIds = [
+    ...(session.appliedPaymentIds || []),
+    ...freshPayments.map((p) => p.paymentId),
+  ].slice(-300);
+
+  return {
+    appliedCount: freshPayments.length,
+    session: {
+      ...session,
+      expectedCash: roundCOP(session.expectedCash + addedCash),
+      totalSales: roundCOP(session.totalSales + addedTotal),
+      salesByMethod: nextByMethod,
+      appliedPaymentIds: nextAppliedIds,
+      version: session.version + 1,
+      updatedAtMs: now,
+    },
+  };
+}
+
+export function applyMovementToCashSessionIdempotent(
+  session: CashSession,
+  movement: CashMovement,
+  now = Date.now()
+): { session: CashSession; applied: boolean } {
+  if (session.status !== 'open') {
+    return { session, applied: false };
+  }
+  if ((session.movements || []).some((m) => m.id === movement.id)) {
+    return { session, applied: false };
+  }
+  const cleanAmount = Math.max(0, roundCOP(movement.amount));
+  const delta = movement.type === 'income' ? cleanAmount : -cleanAmount;
+  return {
+    applied: true,
+    session: {
+      ...session,
+      movements: [...(session.movements || []), { ...movement, amount: cleanAmount }],
+      expectedCash: roundCOP(session.expectedCash + delta),
+      version: session.version + 1,
+      updatedAtMs: now,
+    },
+  };
+}
+
+export interface CashSessionMergeOutcome {
+  resolved: CashSession;
+  conflictReason: string | null;
+}
+
+/**
+ * Concurrency-safe CashSession merge:
+ * - Closed remote cash session is strictly immutable -> emits conflict (never LWW).
+ * - Deduplicates movements by movement.id and preserves remote sales & appliedPaymentIds when diverged.
+ */
+export function mergeOrValidateCashSession(
+  localSession: CashSession,
+  remoteSession: CashSession
+): CashSessionMergeOutcome {
+  if (remoteSession.status === 'closed') {
+    return {
+      resolved: remoteSession,
+      conflictReason:
+        'Esta caja ya fue cerrada desde otro dispositivo. Se conservó el cierre remoto inmutable.',
+    };
+  }
+
+  const remoteMovIds = new Set((remoteSession.movements || []).map((m) => m.id));
+  const extraLocalMovements = (localSession.movements || []).filter((m) => !remoteMovIds.has(m.id));
+  const extraMovDelta = extraLocalMovements.reduce(
+    (sum, m) => sum + (m.type === 'income' ? roundCOP(m.amount) : -roundCOP(m.amount)),
+    0
+  );
+
+  // Merge salesByMethod safely preserving remote/local method totals
+  const mergedMovements = [...(remoteSession.movements || []), ...extraLocalMovements].slice(0, 150);
+  const remoteAppliedSet = new Set(remoteSession.appliedPaymentIds || []);
+  const localOnlyApplied = (localSession.appliedPaymentIds || []).filter(
+    (id) => !remoteAppliedSet.has(id)
+  );
+  const mergedAppliedIds = [...remoteAppliedSet, ...localOnlyApplied].slice(-300);
+
+  const mergedExpectedCash = roundCOP(remoteSession.expectedCash + extraMovDelta);
+  const mergedTotalSales = Math.max(roundCOP(remoteSession.totalSales), roundCOP(localSession.totalSales));
+  const mergedSalesByMethod: Record<string, number> = { ...(localSession.salesByMethod || {}) };
+  for (const [method, val] of Object.entries(remoteSession.salesByMethod || {})) {
+    mergedSalesByMethod[method] = Math.max(
+      roundCOP(mergedSalesByMethod[method] || 0),
+      roundCOP(val || 0)
+    );
+  }
+
+  const isClosing = localSession.status === 'closed';
+  if (
+    isClosing &&
+    (roundCOP(remoteSession.totalSales) !== roundCOP(localSession.totalSales) ||
+      mergedExpectedCash !== roundCOP(localSession.expectedCash))
+  ) {
+    return {
+      resolved: {
+        ...remoteSession,
+        movements: mergedMovements,
+        expectedCash: mergedExpectedCash,
+        totalSales: mergedTotalSales,
+        salesByMethod: mergedSalesByMethod,
+        appliedPaymentIds: mergedAppliedIds,
+      },
+      conflictReason:
+        'Se registraron ventas o movimientos de caja en otro dispositivo antes del cierre. Verifica el efectivo esperado antes de cerrar.',
+    };
+  }
+
+  return {
+    resolved: {
+      ...remoteSession,
+      status: isClosing ? 'closed' : 'open',
+      movements: mergedMovements,
+      expectedCash: mergedExpectedCash,
+      totalSales: mergedTotalSales,
+      salesByMethod: mergedSalesByMethod,
+      appliedPaymentIds: mergedAppliedIds,
+      ...(isClosing
+        ? {
+            countedCash: localSession.countedCash,
+            difference: roundCOP((localSession.countedCash ?? 0) - mergedExpectedCash),
+            closedBy: localSession.closedBy,
+            closedByName: localSession.closedByName,
+            closedAtMs: localSession.closedAtMs || Date.now(),
+          }
+        : {}),
+      version: Math.max(localSession.version, remoteSession.version) + 1,
+      updatedAtMs: Date.now(),
+    },
+    conflictReason: null,
+  };
+}

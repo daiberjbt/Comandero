@@ -1,10 +1,41 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createFirestoreClient(): Firestore {
+  const canUsePersistentCache =
+    typeof window !== 'undefined' && typeof indexedDB !== 'undefined';
+
+  if (canUsePersistentCache) {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      // Fallback if Firestore instance was already initialized (e.g. HMR) or IndexedDB is restricted
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
+  }
+
+  return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+}
+
+export const db = createFirestoreClient();
 export const auth = getAuth(app);
 
 export enum OperationType {
@@ -21,16 +52,22 @@ export interface FirestoreErrorInfo {
   operationType: OperationType;
   path: string | null;
   authInfo: {
-    userId?: string | null;
-    email?: string | null;
+    userIdMasked?: string | null;
     emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
+    providerIds?: string[];
   };
+}
+
+function redactSensitiveText(raw: string): string {
+  return raw
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email-redactado]')
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [token-redactado]');
+}
+
+function maskUid(uid?: string | null): string | null {
+  if (!uid) return null;
+  return uid.length > 6 ? `***${uid.slice(-4)}` : '***';
 }
 
 export function handleFirestoreError(
@@ -38,41 +75,19 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const rawMessage = error instanceof Error ? error.message : String(error);
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: redactSensitiveText(rawMessage).slice(0, 300),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
+      userIdMasked: maskUid(auth.currentUser?.uid),
+      emailVerified: auth.currentUser?.emailVerified ?? null,
+      isAnonymous: auth.currentUser?.isAnonymous ?? null,
+      providerIds:
+        auth.currentUser?.providerData?.map((provider) => provider.providerId).filter(Boolean) || [],
     },
     operationType,
-    path,
+    path: path ? redactSensitiveText(path) : null,
   };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
+  console.error('Firestore Error:', errInfo.operationType, errInfo.path, errInfo.error);
   throw new Error(JSON.stringify(errInfo));
-}
-
-let connectionTested = false;
-
-export async function testConnection(): Promise<boolean> {
-  if (connectionTested) return true;
-  connectionTested = true;
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Firestore client is offline. Verify Firebase configuration.');
-      return false;
-    }
-    // Missing or insufficient permissions confirms server connectivity is live
-    return true;
-  }
 }

@@ -30,11 +30,12 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isAdmin() {
-      return isEmailVerified() && (
-        request.auth.token.email == 'djbtorreglosa@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+    // Platform administrator verified exclusively via protected server/admin registry doc
+    function isPlatformAdmin() {
+      return isEmailVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'platform_admin' &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'active';
     }
 
     function memberDoc(restaurantId) {
@@ -55,20 +56,41 @@ service cloud.firestore {
       return isActiveMember(restaurantId) && memberRole(restaurantId) == 'admin';
     }
 
-    function isWaiterOrAdmin(restaurantId) {
-      return isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'mesero'];
+    function isWaiterOnly(restaurantId) {
+      return isActiveMember(restaurantId) && memberRole(restaurantId) == 'mesero';
     }
 
-    function isKitchenOrAdmin(restaurantId) {
-      return isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'cocina'];
+    function isKitchenOnly(restaurantId) {
+      return isActiveMember(restaurantId) && memberRole(restaurantId) == 'cocina';
+    }
+
+    function isCashierOnly(restaurantId) {
+      return isActiveMember(restaurantId) && memberRole(restaurantId) == 'cajero';
+    }
+
+    function isWaiterOrAdmin(restaurantId) {
+      return isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'mesero'];
     }
 
     function isCashierOrAdmin(restaurantId) {
       return isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'cajero'];
     }
 
+    function isWaiterOrCashierOrAdmin(restaurantId) {
+      return isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'mesero', 'cajero'];
+    }
+
     function isOperationalStaff(restaurantId) {
       return isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'mesero', 'cocina', 'cajero'];
+    }
+
+    function isValidOrderStatusTransition(fromStatus, toStatus) {
+      return fromStatus == toStatus ||
+        (fromStatus == 'open' && toStatus in ['pending', 'paid', 'cancelled']) ||
+        (fromStatus == 'pending' && toStatus in ['preparing', 'paid', 'cancelled']) ||
+        (fromStatus == 'preparing' && toStatus in ['pending', 'ready', 'paid', 'cancelled']) ||
+        (fromStatus == 'ready' && toStatus in ['pending', 'delivered', 'paid', 'cancelled']) ||
+        (fromStatus == 'delivered' && toStatus in ['pending', 'paid', 'cancelled']);
     }
 
     // =========================================================
@@ -105,6 +127,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'id', 'ownerId', 'name', 'nit', 'address', 'phone', 'currency',
         'taxRate', 'incRate', 'suggestedTipRate', 'printFormat', 'plan',
+        'adFreePermanent', 'proExpiresAtMs', 'maxDevices', 'revocationEpoch',
         'zones', 'paymentMethods', 'categories', 'version', 'createdAt', 'updatedAt'
       ]) &&
       data.id == restaurantId &&
@@ -120,6 +143,10 @@ service cloud.firestore {
       (!('suggestedTipRate' in data) || (data.suggestedTipRate is number && data.suggestedTipRate >= 0 && data.suggestedTipRate <= 100)) &&
       data.printFormat in ['58mm', '80mm', 'letter'] &&
       data.plan in ['free', 'premium'] &&
+      (!('adFreePermanent' in data) || data.adFreePermanent is bool) &&
+      (!('proExpiresAtMs' in data) || data.proExpiresAtMs == null || (data.proExpiresAtMs is number && data.proExpiresAtMs >= 0)) &&
+      (!('maxDevices' in data) || (data.maxDevices is number && data.maxDevices >= 1 && data.maxDevices <= 25)) &&
+      (!('revocationEpoch' in data) || (data.revocationEpoch is number && data.revocationEpoch >= 0)) &&
       data.zones is list && data.zones.size() >= 1 && data.zones.size() <= 20 && data.zones[0] is map &&
       data.paymentMethods is list && data.paymentMethods.size() >= 1 && data.paymentMethods.size() <= 15 && data.paymentMethods[0] is map &&
       data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 30 && data.categories[0] is map &&
@@ -137,22 +164,41 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
         data.role in ['admin', 'mesero', 'cocina', 'cajero'] &&
         data.status in ['active', 'revoked'] &&
-        (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() <= 64)) &&
+        (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() >= 10 && data.inviteCode.size() <= 64)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidInvitation(data, restaurantId, inviteCode) {
-      return data.keys().hasAll(['code', 'restaurantId', 'restaurantName', 'role', 'createdBy', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['code', 'restaurantId', 'restaurantName', 'role', 'createdBy', 'status', 'acceptedBy', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['code', 'restaurantId', 'restaurantName', 'role', 'createdBy', 'status', 'expiresAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'restaurantId', 'restaurantName', 'role', 'createdBy', 'status', 'acceptedBy', 'expiresAt', 'createdAt', 'updatedAt']) &&
         data.code == inviteCode &&
         isValidId(data.code) &&
+        data.code.size() >= 10 &&
+        data.code.size() <= 64 &&
         data.restaurantId == restaurantId &&
         data.restaurantName is string && data.restaurantName.size() >= 1 && data.restaurantName.size() <= 120 &&
         data.role in ['mesero', 'cocina', 'cajero', 'admin'] &&
         isValidId(data.createdBy) &&
         data.status in ['pending', 'accepted', 'revoked'] &&
         (!('acceptedBy' in data) || isValidId(data.acceptedBy)) &&
+        data.expiresAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceSession(data, restaurantId, deviceId) {
+      return data.keys().hasAll(['id', 'restaurantId', 'uid', 'userName', 'deviceLabel', 'status', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'restaurantId', 'uid', 'userName', 'role', 'deviceLabel', 'status', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+        data.id == deviceId &&
+        isValidId(data.id) &&
+        data.restaurantId == restaurantId &&
+        isValidId(data.uid) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+        (!('role' in data) || data.role in ['admin', 'mesero', 'cocina', 'cajero']) &&
+        data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 80 &&
+        data.status in ['active', 'revoked'] &&
+        data.lastSeenAt is timestamp &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -213,7 +259,7 @@ service cloud.firestore {
       data.favorite is bool &&
       data.variants is list && data.variants.size() <= 20 && (data.variants.size() == 0 || data.variants[0] is map) &&
       data.addons is list && data.addons.size() <= 30 && (data.addons.size() == 0 || data.addons[0] is map) &&
-      (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 400)) &&
+      (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 400 && data.imageUrl.matches('^https://.+'))) &&
       data.deleted is bool &&
       data.version is number && data.version >= 1 &&
       data.createdAt is timestamp &&
@@ -229,34 +275,59 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'restaurantId', 'orderNumber', 'tableId', 'tableName',
-        'orderType', 'status', 'items', 'subtotal', 'discount', 'tax',
+        'orderType', 'status', 'items', 'subtotal', 'discount', 'ivaTax', 'incTax', 'tax',
         'tip', 'total', 'paidAmount', 'payments', 'waiterId', 'waiterName',
         'guestCount', 'openedAtMs', 'closedAtMs', 'version', 'createdAt', 'updatedAt'
       ]) &&
       data.id == orderId &&
       isValidId(data.id) &&
       data.restaurantId == restaurantId &&
-      data.orderNumber is number && data.orderNumber >= 1 &&
+      data.orderNumber is number && data.orderNumber >= 1 && data.orderNumber <= 999999999 &&
       (!('tableId' in data) || (data.tableId is string && data.tableId.size() <= 128)) &&
       (!('tableName' in data) || (data.tableName is string && data.tableName.size() <= 80)) &&
       data.orderType in ['dine_in', 'takeaway', 'direct'] &&
       data.status in ['open', 'pending', 'preparing', 'ready', 'delivered', 'paid', 'cancelled'] &&
       data.items is list && data.items.size() <= 100 && (data.items.size() == 0 || data.items[0] is map) &&
-      data.subtotal is number && data.subtotal >= 0 &&
-      data.discount is number && data.discount >= 0 &&
-      data.tax is number && data.tax >= 0 &&
-      data.tip is number && data.tip >= 0 &&
-      data.total is number && data.total >= 0 &&
-      data.paidAmount is number && data.paidAmount >= 0 &&
+      data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 500000000 &&
+      data.discount is number && data.discount >= 0 && data.discount <= data.subtotal &&
+      (!('ivaTax' in data) || (data.ivaTax is number && data.ivaTax >= 0 && data.ivaTax <= data.subtotal)) &&
+      (!('incTax' in data) || (data.incTax is number && data.incTax >= 0 && data.incTax <= data.subtotal)) &&
+      data.tax is number && data.tax >= 0 && data.tax <= data.subtotal &&
+      data.tip is number && data.tip >= 0 && data.tip <= 100000000 &&
+      data.total is number && data.total >= 0 && data.total >= (data.subtotal - data.discount) && data.total <= 600000000 &&
+      data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= data.total + 5000000 &&
       data.payments is list && data.payments.size() <= 20 && (data.payments.size() == 0 || data.payments[0] is map) &&
       isValidId(data.waiterId) &&
       data.waiterName is string && data.waiterName.size() >= 1 && data.waiterName.size() <= 100 &&
       (!('guestCount' in data) || (data.guestCount is number && data.guestCount >= 0 && data.guestCount <= 50)) &&
       data.openedAtMs is number && data.openedAtMs >= 0 &&
       (!('closedAtMs' in data) || (data.closedAtMs is number && data.closedAtMs >= 0)) &&
+      (data.status != 'paid' || (data.paidAmount >= data.total && data.total > 0 && 'closedAtMs' in data)) &&
+      (data.status != 'cancelled' || ('closedAtMs' in data)) &&
       data.version is number && data.version >= 1 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    function isValidOrderAdjustment(data, restaurantId, orderId, adjustmentId) {
+      return data.keys().hasAll([
+        'id', 'restaurantId', 'orderId', 'type', 'amountDelta', 'reason',
+        'createdBy', 'createdByName', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'restaurantId', 'orderId', 'type', 'amountDelta', 'reason',
+        'createdBy', 'createdByName', 'createdAt'
+      ]) &&
+      data.id == adjustmentId &&
+      isValidId(data.id) &&
+      data.restaurantId == restaurantId &&
+      data.orderId == orderId &&
+      data.type in ['refund', 'void_reversal', 'tip_correction', 'discount_correction', 'payment_method_correction'] &&
+      data.amountDelta is number && data.amountDelta >= -500000000 && data.amountDelta <= 500000000 &&
+      data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 300 &&
+      isValidId(data.createdBy) &&
+      data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100 &&
+      data.createdAt is timestamp;
     }
 
     function isValidCashSession(data, restaurantId, sessionId) {
@@ -268,8 +339,9 @@ service cloud.firestore {
       data.keys().hasOnly([
         'id', 'restaurantId', 'status', 'openedBy', 'openedByName',
         'openedAtMs', 'initialBase', 'movements', 'expectedCash',
-        'countedCash', 'difference', 'totalSales', 'closedBy',
-        'closedByName', 'closedAtMs', 'version', 'createdAt', 'updatedAt'
+        'countedCash', 'difference', 'totalSales', 'salesByMethod',
+        'appliedPaymentIds', 'closedBy', 'closedByName', 'closedAtMs',
+        'version', 'createdAt', 'updatedAt'
       ]) &&
       data.id == sessionId &&
       isValidId(data.id) &&
@@ -278,32 +350,56 @@ service cloud.firestore {
       isValidId(data.openedBy) &&
       data.openedByName is string && data.openedByName.size() >= 1 && data.openedByName.size() <= 100 &&
       data.openedAtMs is number && data.openedAtMs >= 0 &&
-      data.initialBase is number && data.initialBase >= 0 &&
+      data.initialBase is number && data.initialBase >= 0 && data.initialBase <= 500000000 &&
       data.movements is list && data.movements.size() <= 150 && (data.movements.size() == 0 || data.movements[0] is map) &&
-      data.expectedCash is number &&
-      (!('countedCash' in data) || (data.countedCash is number && data.countedCash >= 0)) &&
-      (!('difference' in data) || data.difference is number) &&
-      data.totalSales is number && data.totalSales >= 0 &&
+      data.expectedCash is number && data.expectedCash >= -500000000 && data.expectedCash <= 500000000 &&
+      (!('countedCash' in data) || (data.countedCash is number && data.countedCash >= 0 && data.countedCash <= 500000000)) &&
+      (!('difference' in data) || (data.difference is number && data.difference >= -500000000 && data.difference <= 500000000)) &&
+      data.totalSales is number && data.totalSales >= 0 && data.totalSales <= 500000000 &&
+      (!('salesByMethod' in data) || (data.salesByMethod is map && data.salesByMethod.size() <= 20)) &&
+      (!('appliedPaymentIds' in data) || (data.appliedPaymentIds is list && data.appliedPaymentIds.size() <= 300 && (data.appliedPaymentIds.size() == 0 || data.appliedPaymentIds[0] is string))) &&
       (!('closedBy' in data) || isValidId(data.closedBy)) &&
       (!('closedByName' in data) || (data.closedByName is string && data.closedByName.size() <= 100)) &&
       (!('closedAtMs' in data) || (data.closedAtMs is number && data.closedAtMs >= 0)) &&
+      (data.status != 'closed' || ('countedCash' in data && 'difference' in data && 'closedBy' in data && 'closedByName' in data && 'closedAtMs' in data)) &&
       data.version is number && data.version >= 1 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    function isValidCashSessionAdjustment(data, restaurantId, sessionId, adjustmentId) {
+      return data.keys().hasAll([
+        'id', 'restaurantId', 'cashSessionId', 'type', 'amountDelta', 'reason',
+        'createdBy', 'createdByName', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'restaurantId', 'cashSessionId', 'type', 'amountDelta', 'reason',
+        'createdBy', 'createdByName', 'createdAt'
+      ]) &&
+      data.id == adjustmentId &&
+      isValidId(data.id) &&
+      data.restaurantId == restaurantId &&
+      data.cashSessionId == sessionId &&
+      data.type in ['cash_correction', 'expense_adjustment', 'income_adjustment', 'audit_note'] &&
+      data.amountDelta is number && data.amountDelta >= -500000000 && data.amountDelta <= 500000000 &&
+      data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 300 &&
+      isValidId(data.createdBy) &&
+      data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100 &&
+      data.createdAt is timestamp;
     }
 
     // =========================================================
     // COLLECTION MATCH BLOCKS
     // =========================================================
     match /admins/{uid} {
-      allow get: if isEmailVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isEmailVerified() && isValidId(uid) && (request.auth.uid == uid || isPlatformAdmin());
+      allow list: if isPlatformAdmin();
       allow create, update, delete: if false;
     }
 
     match /users/{userId} {
-      allow get: if isEmailVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isEmailVerified() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
       allow create: if isEmailVerified() &&
         isValidId(userId) &&
         request.auth.uid == userId &&
@@ -319,12 +415,12 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])) ||
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['restaurantId', 'role', 'updatedAt']) &&
             incoming().restaurantId != '' &&
             existsAfter(/databases/$(database)/documents/restaurants/$(incoming().restaurantId)/members/$(userId)) &&
+            getAfter(/databases/$(database)/documents/restaurants/$(incoming().restaurantId)/members/$(userId)).data.status == 'active' &&
             getAfter(/databases/$(database)/documents/restaurants/$(incoming().restaurantId)/members/$(userId)).data.role == incoming().role
           ) ||
           (
@@ -336,8 +432,8 @@ service cloud.firestore {
       allow delete: if false;
 
       match /private/{docId} {
-        allow get: if isEmailVerified() && isValidId(userId) && isValidId(docId) && (request.auth.uid == userId || isAdmin());
-        allow list: if isEmailVerified() && resource.data.uid == request.auth.uid;
+        allow get: if isEmailVerified() && isValidId(userId) && isValidId(docId) && request.auth.uid == userId;
+        allow list: if isEmailVerified() && request.auth.uid == userId && resource.data.uid == request.auth.uid;
         allow create: if isEmailVerified() &&
           isValidId(userId) &&
           isValidId(docId) &&
@@ -356,12 +452,17 @@ service cloud.firestore {
     }
 
     match /restaurants/{restaurantId} {
-      allow get: if isEmailVerified() && isValidId(restaurantId) && (isActiveMember(restaurantId) || isAdmin());
-      allow list: if isEmailVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isEmailVerified() && isValidId(restaurantId) && (isActiveMember(restaurantId) || isPlatformAdmin());
+      allow list: if isEmailVerified() && (resource.data.ownerId == request.auth.uid || isPlatformAdmin());
       allow create: if isEmailVerified() &&
         isValidId(restaurantId) &&
         isValidRestaurant(incoming(), restaurantId) &&
         incoming().ownerId == request.auth.uid &&
+        incoming().plan == 'free' &&
+        (!('adFreePermanent' in incoming()) || incoming().adFreePermanent == false) &&
+        (!('proExpiresAtMs' in incoming()) || incoming().proExpiresAtMs == null) &&
+        (!('maxDevices' in incoming()) || incoming().maxDevices == 1) &&
+        (!('revocationEpoch' in incoming()) || incoming().revocationEpoch == 0) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         existsAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(request.auth.uid));
@@ -371,17 +472,28 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        (isRestaurantAdmin(restaurantId) || isAdmin()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'nit', 'address', 'phone', 'currency', 'taxRate', 'incRate',
-          'suggestedTipRate', 'printFormat', 'plan', 'zones', 'paymentMethods',
-          'categories', 'version', 'updatedAt'
-        ]);
+        (
+          (
+            isPlatformAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'plan', 'adFreePermanent', 'proExpiresAtMs', 'maxDevices', 'revocationEpoch', 'version', 'updatedAt'
+            ])
+          ) ||
+          (
+            isRestaurantAdmin(restaurantId) &&
+            incoming().plan == existing().plan &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'nit', 'address', 'phone', 'currency', 'taxRate', 'incRate',
+              'suggestedTipRate', 'printFormat', 'zones', 'paymentMethods',
+              'categories', 'version', 'updatedAt'
+            ])
+          )
+        );
       allow delete: if false;
 
       match /members/{memberId} {
-        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(memberId) && (request.auth.uid == memberId || isActiveMember(restaurantId) || isAdmin());
-        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && (isActiveMember(restaurantId) || isAdmin());
+        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(memberId) && (request.auth.uid == memberId || isActiveMember(restaurantId));
+        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && isActiveMember(restaurantId);
         allow create: if isEmailVerified() &&
           isValidId(restaurantId) &&
           isValidId(memberId) &&
@@ -401,11 +513,13 @@ service cloud.firestore {
               'inviteCode' in incoming() &&
               exists(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)) &&
               get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.status == 'pending' &&
+              get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.expiresAt > request.time &&
               get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.role == incoming().role &&
+              getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.status == 'accepted' &&
+              getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.acceptedBy == request.auth.uid &&
               incoming().status == 'active'
             ) ||
-            isRestaurantAdmin(restaurantId) ||
-            isAdmin()
+            isRestaurantAdmin(restaurantId)
           );
         allow update: if isEmailVerified() &&
           isValidId(restaurantId) &&
@@ -417,27 +531,37 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (
             (
-              (isRestaurantAdmin(restaurantId) || isAdmin()) &&
+              isRestaurantAdmin(restaurantId) &&
+              memberId != request.auth.uid &&
               incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'status', 'updatedAt'])
             ) ||
             (
               request.auth.uid == memberId &&
+              existing().status == 'active' &&
               incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
             )
           );
-        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(memberId) && (isRestaurantAdmin(restaurantId) || isAdmin());
+        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(memberId) && memberId != request.auth.uid && isRestaurantAdmin(restaurantId);
       }
 
       match /invitations/{inviteCode} {
-        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(inviteCode);
-        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && (isRestaurantAdmin(restaurantId) || isAdmin());
+        allow get: if isEmailVerified() &&
+          isValidId(restaurantId) &&
+          isValidId(inviteCode) &&
+          (
+            isRestaurantAdmin(restaurantId) ||
+            (resource.data.status == 'pending' && resource.data.expiresAt > request.time)
+          );
+        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && isRestaurantAdmin(restaurantId);
         allow create: if isEmailVerified() &&
           isValidId(restaurantId) &&
           isValidId(inviteCode) &&
           isValidInvitation(incoming(), restaurantId, inviteCode) &&
-          (isRestaurantAdmin(restaurantId) || isAdmin()) &&
+          isRestaurantAdmin(restaurantId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().status == 'pending' &&
+          incoming().expiresAt > request.time &&
+          incoming().expiresAt <= request.time + duration.value(14, 'd') &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isEmailVerified() &&
@@ -446,33 +570,78 @@ service cloud.firestore {
           isValidInvitation(incoming(), restaurantId, inviteCode) &&
           incoming().code == existing().code &&
           incoming().restaurantId == existing().restaurantId &&
+          incoming().role == existing().role &&
           incoming().createdBy == existing().createdBy &&
+          incoming().expiresAt == existing().expiresAt &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           (
             (
-              (isRestaurantAdmin(restaurantId) || isAdmin()) &&
+              isRestaurantAdmin(restaurantId) &&
+              incoming().status == 'revoked' &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
             ) ||
             (
               existing().status == 'pending' &&
+              existing().expiresAt > request.time &&
               incoming().status == 'accepted' &&
               incoming().acceptedBy == request.auth.uid &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedBy', 'updatedAt']) &&
-              existsAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(request.auth.uid))
+              existsAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(request.auth.uid)) &&
+              getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(request.auth.uid)).data.role == existing().role &&
+              getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(request.auth.uid)).data.status == 'active'
             )
           );
-        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(inviteCode) && (isRestaurantAdmin(restaurantId) || isAdmin());
+        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(inviteCode) && isRestaurantAdmin(restaurantId);
+      }
+
+      match /devices/{deviceId} {
+        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(deviceId) && (isPlatformAdmin() || isRestaurantAdmin(restaurantId) || (isActiveMember(restaurantId) && resource.data.uid == request.auth.uid));
+        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && (isPlatformAdmin() || isRestaurantAdmin(restaurantId));
+        allow create: if isEmailVerified() &&
+          isValidId(restaurantId) &&
+          isValidId(deviceId) &&
+          isActiveMember(restaurantId) &&
+          isValidDeviceSession(incoming(), restaurantId, deviceId) &&
+          incoming().uid == request.auth.uid &&
+          incoming().status == 'active' &&
+          incoming().lastSeenAt == request.time &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isEmailVerified() &&
+          isValidId(restaurantId) &&
+          isValidId(deviceId) &&
+          isValidDeviceSession(incoming(), restaurantId, deviceId) &&
+          incoming().id == existing().id &&
+          incoming().restaurantId == existing().restaurantId &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              isRestaurantAdmin(restaurantId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            ) ||
+            (
+              isActiveMember(restaurantId) &&
+              existing().uid == request.auth.uid &&
+              existing().status == 'active' &&
+              incoming().status == 'active' &&
+              incoming().lastSeenAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'role', 'deviceLabel', 'lastSeenAt', 'updatedAt'])
+            )
+          );
+        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(deviceId) && isRestaurantAdmin(restaurantId);
       }
 
       match /tables/{tableId} {
-        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(tableId) && (isOperationalStaff(restaurantId) || isAdmin());
-        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && (isOperationalStaff(restaurantId) || isAdmin());
+        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(tableId) && isOperationalStaff(restaurantId);
+        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && isOperationalStaff(restaurantId);
         allow create: if isEmailVerified() &&
           isValidId(restaurantId) &&
           isValidId(tableId) &&
           isValidTableNode(incoming(), restaurantId, tableId) &&
-          (isRestaurantAdmin(restaurantId) || isAdmin()) &&
+          isRestaurantAdmin(restaurantId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isEmailVerified() &&
@@ -485,7 +654,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (
             (
-              (isRestaurantAdmin(restaurantId) || isAdmin()) &&
+              isRestaurantAdmin(restaurantId) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'zoneId', 'name', 'number', 'kind', 'shape', 'x', 'y',
                 'width', 'height', 'rotation', 'capacity', 'status',
@@ -493,23 +662,30 @@ service cloud.firestore {
               ])
             ) ||
             (
-              isOperationalStaff(restaurantId) &&
+              (isWaiterOnly(restaurantId) || isCashierOnly(restaurantId)) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'currentOrderId', 'guestCount', 'occupiedAt', 'version', 'updatedAt'
               ])
+            ) ||
+            (
+              isKitchenOnly(restaurantId) &&
+              incoming().status in ['preparing', 'ready', 'occupied'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'version', 'updatedAt'
+              ])
             )
           );
-        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(tableId) && (isRestaurantAdmin(restaurantId) || isAdmin());
+        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(tableId) && isRestaurantAdmin(restaurantId);
       }
 
       match /products/{productId} {
-        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(productId) && (isOperationalStaff(restaurantId) || isAdmin());
-        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && (isOperationalStaff(restaurantId) || isAdmin());
+        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(productId) && isOperationalStaff(restaurantId);
+        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && isOperationalStaff(restaurantId);
         allow create: if isEmailVerified() &&
           isValidId(restaurantId) &&
           isValidId(productId) &&
           isValidProduct(incoming(), restaurantId, productId) &&
-          (isRestaurantAdmin(restaurantId) || isAdmin()) &&
+          isRestaurantAdmin(restaurantId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isEmailVerified() &&
@@ -520,73 +696,121 @@ service cloud.firestore {
           incoming().restaurantId == existing().restaurantId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          (isRestaurantAdmin(restaurantId) || isAdmin()) &&
+          isRestaurantAdmin(restaurantId) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'description', 'categoryId', 'price', 'available',
             'favorite', 'variants', 'addons', 'imageUrl', 'deleted', 'version', 'updatedAt'
           ]);
-        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(productId) && (isRestaurantAdmin(restaurantId) || isAdmin());
+        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(productId) && isRestaurantAdmin(restaurantId);
       }
 
       match /orders/{orderId} {
-        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(orderId) && (isOperationalStaff(restaurantId) || isAdmin());
-        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && (isOperationalStaff(restaurantId) || isAdmin());
+        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(orderId) && isOperationalStaff(restaurantId);
+        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && isOperationalStaff(restaurantId);
         allow create: if isEmailVerified() &&
           isValidId(restaurantId) &&
           isValidId(orderId) &&
           isValidOrder(incoming(), restaurantId, orderId) &&
-          (isWaiterOrAdmin(restaurantId) || isCashierOrAdmin(restaurantId) || isAdmin()) &&
+          isWaiterOrCashierOrAdmin(restaurantId) &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          incoming().updatedAt == request.time &&
+          (
+            isCashierOrAdmin(restaurantId) ||
+            (
+              isWaiterOnly(restaurantId) &&
+              incoming().status in ['open', 'pending'] &&
+              incoming().discount == 0 &&
+              incoming().tip == 0 &&
+              incoming().paidAmount == 0 &&
+              incoming().payments.size() == 0
+            )
+          );
         allow update: if isEmailVerified() &&
           isValidId(restaurantId) &&
           isValidId(orderId) &&
+          !(existing().status in ['paid', 'cancelled']) &&
           isValidOrder(incoming(), restaurantId, orderId) &&
           incoming().id == existing().id &&
           incoming().restaurantId == existing().restaurantId &&
+          incoming().orderNumber == existing().orderNumber &&
+          incoming().orderType == existing().orderType &&
+          incoming().waiterId == existing().waiterId &&
+          incoming().openedAtMs == existing().openedAtMs &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
+          isValidOrderStatusTransition(existing().status, incoming().status) &&
           (
-            isRestaurantAdmin(restaurantId) ||
-            isAdmin() ||
             (
-              !(existing().status in ['paid', 'cancelled']) &&
+              isRestaurantAdmin(restaurantId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'tableId', 'tableName', 'status', 'items', 'subtotal',
+                'discount', 'ivaTax', 'incTax', 'tax', 'tip', 'total', 'paidAmount', 'payments',
+                'guestCount', 'closedAtMs', 'version', 'updatedAt'
+              ])
+            ) ||
+            (
+              isWaiterOnly(restaurantId) &&
+              incoming().status in ['open', 'pending', 'cancelled'] &&
+              incoming().discount == existing().discount &&
+              incoming().tip == existing().tip &&
+              incoming().paidAmount == existing().paidAmount &&
+              incoming().payments == existing().payments &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'tableId', 'tableName', 'status', 'items', 'subtotal',
+                'ivaTax', 'incTax', 'tax', 'total', 'guestCount', 'closedAtMs', 'version', 'updatedAt'
+              ])
+            ) ||
+            (
+              isKitchenOnly(restaurantId) &&
               (
-                (
-                  isWaiterOrAdmin(restaurantId) &&
-                  incoming().diff(existing()).affectedKeys().hasOnly([
-                    'tableId', 'tableName', 'status', 'items', 'subtotal',
-                    'discount', 'tax', 'tip', 'total', 'guestCount', 'version', 'updatedAt'
-                  ])
-                ) ||
-                (
-                  isKitchenOrAdmin(restaurantId) &&
-                  incoming().diff(existing()).affectedKeys().hasOnly([
-                    'status', 'items', 'version', 'updatedAt'
-                  ])
-                ) ||
-                (
-                  isCashierOrAdmin(restaurantId) &&
-                  incoming().diff(existing()).affectedKeys().hasOnly([
-                    'status', 'discount', 'tax', 'tip', 'total',
-                    'paidAmount', 'payments', 'closedAtMs', 'version', 'updatedAt'
-                  ])
-                )
-              )
+                (existing().status == 'pending' && incoming().status == 'preparing') ||
+                (existing().status == 'preparing' && incoming().status == 'ready') ||
+                (existing().status == 'ready' && incoming().status == 'delivered')
+              ) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'version', 'updatedAt'
+              ])
+            ) ||
+            (
+              isCashierOnly(restaurantId) &&
+              incoming().status in [existing().status, 'paid', 'cancelled'] &&
+              incoming().paidAmount >= existing().paidAmount &&
+              incoming().payments.size() >= existing().payments.size() &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'discount', 'ivaTax', 'incTax', 'tax', 'tip', 'total',
+                'paidAmount', 'payments', 'closedAtMs', 'version', 'updatedAt'
+              ])
             )
           );
         allow delete: if false;
+
+        match /adjustments/{adjustmentId} {
+          allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(orderId) && isValidId(adjustmentId) && isCashierOrAdmin(restaurantId);
+          allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && resource.data.orderId == orderId && isCashierOrAdmin(restaurantId);
+          allow create: if isEmailVerified() &&
+            isValidId(restaurantId) &&
+            isValidId(orderId) &&
+            isValidId(adjustmentId) &&
+            isRestaurantAdmin(restaurantId) &&
+            exists(/databases/$(database)/documents/restaurants/$(restaurantId)/orders/$(orderId)) &&
+            get(/databases/$(database)/documents/restaurants/$(restaurantId)/orders/$(orderId)).data.status in ['paid', 'cancelled'] &&
+            isValidOrderAdjustment(incoming(), restaurantId, orderId, adjustmentId) &&
+            incoming().createdBy == request.auth.uid &&
+            incoming().createdAt == request.time;
+          allow update, delete: if false;
+        }
       }
 
       match /cashSessions/{sessionId} {
-        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(sessionId) && (isCashierOrAdmin(restaurantId) || isAdmin());
-        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && (isCashierOrAdmin(restaurantId) || isAdmin());
+        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(sessionId) && isCashierOrAdmin(restaurantId);
+        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && isCashierOrAdmin(restaurantId);
         allow create: if isEmailVerified() &&
           isValidId(restaurantId) &&
           isValidId(sessionId) &&
           isValidCashSession(incoming(), restaurantId, sessionId) &&
-          (isCashierOrAdmin(restaurantId) || isAdmin()) &&
+          isCashierOrAdmin(restaurantId) &&
           incoming().status == 'open' &&
+          incoming().openedBy == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isEmailVerified() &&
@@ -597,16 +821,39 @@ service cloud.firestore {
           incoming().id == existing().id &&
           incoming().restaurantId == existing().restaurantId &&
           incoming().openedBy == existing().openedBy &&
+          incoming().openedByName == existing().openedByName &&
           incoming().openedAtMs == existing().openedAtMs &&
           incoming().initialBase == existing().initialBase &&
+          incoming().totalSales >= existing().totalSales &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          (isCashierOrAdmin(restaurantId) || isAdmin()) &&
+          isCashierOrAdmin(restaurantId) &&
+          (
+            incoming().status == 'open' ||
+            (incoming().status == 'closed' && incoming().closedBy == request.auth.uid)
+          ) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'movements', 'expectedCash', 'countedCash', 'difference',
-            'totalSales', 'closedBy', 'closedByName', 'closedAtMs', 'version', 'updatedAt'
+            'totalSales', 'salesByMethod', 'appliedPaymentIds',
+            'closedBy', 'closedByName', 'closedAtMs', 'version', 'updatedAt'
           ]);
         allow delete: if false;
+
+        match /adjustments/{adjustmentId} {
+          allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(sessionId) && isValidId(adjustmentId) && isCashierOrAdmin(restaurantId);
+          allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && resource.data.cashSessionId == sessionId && isCashierOrAdmin(restaurantId);
+          allow create: if isEmailVerified() &&
+            isValidId(restaurantId) &&
+            isValidId(sessionId) &&
+            isValidId(adjustmentId) &&
+            isRestaurantAdmin(restaurantId) &&
+            exists(/databases/$(database)/documents/restaurants/$(restaurantId)/cashSessions/$(sessionId)) &&
+            get(/databases/$(database)/documents/restaurants/$(restaurantId)/cashSessions/$(sessionId)).data.status == 'closed' &&
+            isValidCashSessionAdjustment(incoming(), restaurantId, sessionId, adjustmentId) &&
+            incoming().createdBy == request.auth.uid &&
+            incoming().createdAt == request.time;
+          allow update, delete: if false;
+        }
       }
     }
   }

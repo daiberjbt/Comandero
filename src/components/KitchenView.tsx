@@ -1,5 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Clock, Flame, Volume2, VolumeX } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Flame,
+  Maximize2,
+  Minimize2,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
 import type { OrderStatus } from '../types/models';
 import { formatDuration } from '../utils/currency';
@@ -10,9 +19,18 @@ export const KitchenView: React.FC<{
   onNavigate?: (tab: NavTab) => void;
   onOpenConflicts?: () => void;
 }> = ({ onNavigate, onOpenConflicts }) => {
-  const { orders, kitchenSoundEnabled, setKitchenSoundEnabled, advanceKitchenOrder, playKitchenBell } =
-    useComandero();
+  const {
+    orders,
+    kitchenSoundEnabled,
+    setKitchenSoundEnabled,
+    advanceKitchenOrder,
+    playKitchenBell,
+  } = useComandero();
   const [sortBy, setSortBy] = useState<'age' | 'status'>('age');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'preparing' | 'ready'>('all');
+  const [fullscreen, setFullscreen] = useState(false);
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [kitchenError, setKitchenError] = useState('');
   const [nowTick, setNowTick] = useState(Date.now());
 
   useEffect(() => {
@@ -20,14 +38,70 @@ export const KitchenView: React.FC<{
     return () => window.clearInterval(id);
   }, []);
 
-  const kitchenOrders = useMemo(() => {
-    const relevant = orders.filter(
-      (o) =>
-        ['pending', 'preparing', 'ready'].includes(o.status) &&
-        o.items.some((i) => i.kitchenStatus !== 'draft')
-    );
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement && fullscreen) {
+        // Keep overlay if user entered software-fullscreen, or sync when exited via browser Esc
+        setFullscreen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && fullscreen) {
+        setFullscreen(false);
+        if (document.fullscreenElement) {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [fullscreen]);
 
-    return relevant.sort((a, b) => {
+  const toggleFullscreen = async () => {
+    const next = !fullscreen;
+    setFullscreen(next);
+    try {
+      if (next && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen();
+      } else if (!next && document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Fallback overlay fullscreen works even if browser denies requestFullscreen
+    }
+  };
+
+  const activeKitchenOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          ['pending', 'preparing', 'ready'].includes(o.status) &&
+          o.items.some((i) => i.kitchenStatus !== 'draft')
+      ),
+    [orders]
+  );
+
+  const statusCounts = useMemo(
+    () => ({
+      all: activeKitchenOrders.length,
+      pending: activeKitchenOrders.filter((o) => o.status === 'pending').length,
+      preparing: activeKitchenOrders.filter((o) => o.status === 'preparing').length,
+      ready: activeKitchenOrders.filter((o) => o.status === 'ready').length,
+    }),
+    [activeKitchenOrders]
+  );
+
+  const kitchenOrders = useMemo(() => {
+    const filtered =
+      statusFilter === 'all'
+        ? activeKitchenOrders
+        : activeKitchenOrders.filter((o) => o.status === statusFilter);
+
+    return [...filtered].sort((a, b) => {
       if (sortBy === 'status') {
         const weight: Record<string, number> = { pending: 1, preparing: 2, ready: 3 };
         const diff = (weight[a.status] || 9) - (weight[b.status] || 9);
@@ -35,38 +109,58 @@ export const KitchenView: React.FC<{
       }
       return a.openedAtMs - b.openedAtMs; // Oldest first
     });
-  }, [orders, sortBy]);
+  }, [activeKitchenOrders, statusFilter, sortBy]);
+
+  const handleAdvance = async (orderId: string, nextStatus: OrderStatus) => {
+    if (busyOrderId) return;
+    setKitchenError('');
+    setBusyOrderId(orderId);
+    try {
+      await advanceKitchenOrder(orderId, nextStatus);
+    } catch (err) {
+      setKitchenError(err instanceof Error ? err.message : 'No se pudo actualizar la comanda.');
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
 
   const nextStepButton = (status: OrderStatus, orderId: string) => {
+    const isBusy = busyOrderId === orderId;
     if (status === 'pending') {
       return (
         <button
-          onClick={() => advanceKitchenOrder(orderId, 'preparing')}
-          className="w-full py-2.5 rounded-xl bg-[#FFD768] hover:bg-[#F5C64A] text-[#1C1917] font-semibold text-sm flex items-center justify-center gap-2"
+          type="button"
+          disabled={Boolean(busyOrderId)}
+          onClick={() => handleAdvance(orderId, 'preparing')}
+          className="w-full py-3 rounded-xl bg-[#FFD768] hover:bg-[#F5C64A] disabled:opacity-50 text-[#1C1917] font-semibold text-sm flex items-center justify-center gap-2"
         >
           <Flame className="w-4 h-4" />
-          <span>Iniciar preparación</span>
+          <span>{isBusy ? 'Actualizando...' : 'Iniciar preparación'}</span>
         </button>
       );
     }
     if (status === 'preparing') {
       return (
         <button
-          onClick={() => advanceKitchenOrder(orderId, 'ready')}
-          className="w-full py-2.5 rounded-xl bg-[#166534] hover:bg-[#14532D] text-white font-semibold text-sm flex items-center justify-center gap-2"
+          type="button"
+          disabled={Boolean(busyOrderId)}
+          onClick={() => handleAdvance(orderId, 'ready')}
+          className="w-full py-3 rounded-xl bg-[#166534] hover:bg-[#14532D] disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2"
         >
           <CheckCircle2 className="w-4 h-4" />
-          <span>Marcar como Listo</span>
+          <span>{isBusy ? 'Actualizando...' : 'Marcar como Listo'}</span>
         </button>
       );
     }
     if (status === 'ready') {
       return (
         <button
-          onClick={() => advanceKitchenOrder(orderId, 'delivered')}
-          className="w-full py-2.5 rounded-xl bg-[#1E40AF] hover:bg-[#1E3A8A] text-white font-semibold text-sm"
+          type="button"
+          disabled={Boolean(busyOrderId)}
+          onClick={() => handleAdvance(orderId, 'delivered')}
+          className="w-full py-3 rounded-xl bg-[#1E40AF] hover:bg-[#1E3A8A] disabled:opacity-50 text-white font-semibold text-sm"
         >
-          Entregado a mesero
+          {isBusy ? 'Actualizando...' : 'Entregado a mesero'}
         </button>
       );
     }
@@ -74,18 +168,66 @@ export const KitchenView: React.FC<{
   };
 
   return (
-    <div className="space-y-5">
-      <KpiHeaderRow
-        title="Panel de cocina"
-        subtitle="Comandas activas en tiempo real · Sin anuncios."
-        onNavigate={onNavigate}
-        onOpenConflicts={onOpenConflicts}
-        showKpis={false}
-      />
+    <div
+      className={
+        fullscreen
+          ? 'fixed inset-0 z-50 bg-[#F6F2EA] dark:bg-[#161412] overflow-y-auto p-4 sm:p-6 space-y-4'
+          : 'space-y-5'
+      }
+    >
+      {!fullscreen ? (
+        <KpiHeaderRow
+          title="Panel de cocina"
+          subtitle="Comandas activas en tiempo real · Vista limpia para preparación."
+          onNavigate={onNavigate}
+          onOpenConflicts={onOpenConflicts}
+          showKpis={false}
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-bold text-[#1C1917] dark:text-[#F4EFE6]">
+              Cocina en servicio
+            </h1>
+            <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
+              {activeKitchenOrders.length} comandas activas · Presiona Esc para salir de pantalla completa
+            </p>
+          </div>
+        </div>
+      )}
 
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'all', label: 'Todas' },
+              { id: 'pending', label: 'Pendientes' },
+              { id: 'preparing', label: 'Preparando' },
+              { id: 'ready', label: 'Listas' },
+            ] as const
+          ).map((f) => {
+            const active = statusFilter === f.id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setStatusFilter(f.id)}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                  active
+                    ? 'bg-[#1C1917] text-white dark:bg-[#FFD768] dark:text-[#1C1917]'
+                    : 'bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC]'
+                }`}
+              >
+                {f.label} ({statusCounts[f.id]})
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex p-1 rounded-xl bg-[#F3EDE2] dark:bg-[#24201C]">
             <button
+              type="button"
               onClick={() => setSortBy('age')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
                 sortBy === 'age' ? 'bg-white dark:bg-[#201D1A] shadow-xs' : 'text-[#6E675F]'
@@ -94,6 +236,7 @@ export const KitchenView: React.FC<{
               Por antigüedad
             </button>
             <button
+              type="button"
               onClick={() => setSortBy('status')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
                 sortBy === 'status' ? 'bg-white dark:bg-[#201D1A] shadow-xs' : 'text-[#6E675F]'
@@ -104,6 +247,7 @@ export const KitchenView: React.FC<{
           </div>
 
           <button
+            type="button"
             onClick={async () => {
               const next = !kitchenSoundEnabled;
               await setKitchenSoundEnabled(next);
@@ -118,16 +262,53 @@ export const KitchenView: React.FC<{
             {kitchenSoundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
             <span>{kitchenSoundEnabled ? 'Sonido activo' : 'Silenciado'}</span>
           </button>
+
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-label={fullscreen ? 'Salir de pantalla completa' : 'Pantalla completa para cocina'}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold ${
+              fullscreen
+                ? 'bg-[#1C1917] text-white border-[#1C1917] dark:bg-[#FFD768] dark:text-[#1C1917]'
+                : 'bg-white dark:bg-[#201D1A] border-[#E7DFD1] dark:border-[#35302A] text-[#1C1917] dark:text-[#F4EFE6]'
+            }`}
+          >
+            {fullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            <span className="hidden sm:inline">
+              {fullscreen ? 'Salir' : 'Pantalla completa'}
+            </span>
+          </button>
+        </div>
       </div>
 
+      {kitchenError && (
+        <div className="rounded-xl bg-[#FDECEC] border border-[#FCA5A5] text-[#991B1B] px-4 py-2.5 text-xs font-medium flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{kitchenError}</span>
+        </div>
+      )}
+
       {kitchenOrders.length === 0 ? (
-        <div className="rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-14 text-center">
+        <div className="rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-14 text-center space-y-2">
           <p className="text-base font-medium text-[#1E1B18] dark:text-[#F4EFE6]">
-            Todo al día en cocina
+            {statusFilter === 'all'
+              ? 'Todo al día en cocina'
+              : 'No hay comandas en este estado'}
           </p>
-          <p className="text-xs text-[#6E675F] dark:text-[#A8A095] mt-1">
-            Las nuevas comandas enviadas por los meseros aparecerán automáticamente aquí.
+          <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
+            {statusFilter === 'all'
+              ? 'Las nuevas comandas enviadas por los meseros aparecerán automáticamente aquí.'
+              : 'Puedes volver a "Todas" para ver el resto de comandas activas.'}
           </p>
+          {statusFilter !== 'all' && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter('all')}
+              className="mt-2 px-4 py-2 rounded-xl bg-[#FFD768] text-[#1C1917] text-xs font-semibold"
+            >
+              Ver todas
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -157,13 +338,13 @@ export const KitchenView: React.FC<{
                       <div className="font-bold text-base">
                         #{ord.orderNumber} · {ord.tableName || 'Directo'}
                       </div>
-                      <div className="text-[11px] opacity-85">
+                      <div className="text-[11px] opacity-90">
                         Recepción: {sentTime} · {ord.waiterName}
                       </div>
                     </div>
                     <div
                       className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold tabular-nums ${
-                        isDelayed ? 'bg-[#991B1B] text-white' : 'bg-white/70 dark:bg-black/25'
+                        isDelayed ? 'bg-[#991B1B] text-white' : 'bg-white/75 dark:bg-black/25'
                       }`}
                     >
                       <Clock className="w-3.5 h-3.5" />
@@ -195,8 +376,8 @@ export const KitchenView: React.FC<{
                               </div>
                             )}
                             {item.notes && (
-                              <div className="mt-1 text-xs font-semibold text-[#9A6B06] dark:text-amber-300">
-                                Obs: {item.notes}
+                              <div className="mt-1.5 rounded-lg bg-[#FEF3C7] dark:bg-amber-950/60 border border-[#F5B82E]/50 px-2.5 py-1 text-xs font-bold text-[#92400E] dark:text-amber-200">
+                                Nota cocina: {item.notes}
                               </div>
                             )}
                             {cancelled && (
@@ -219,3 +400,4 @@ export const KitchenView: React.FC<{
     </div>
   );
 };
+

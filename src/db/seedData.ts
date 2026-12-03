@@ -29,6 +29,66 @@ export function createDefaultRestaurant(
   };
 }
 
+export function createStarterRestaurantConfig(
+  options: {
+    restaurantId?: string;
+    ownerId?: string;
+    name: string;
+    taxRate: number;
+    incRate: number;
+  }
+): RestaurantConfig {
+  const base = createDefaultRestaurant(
+    options.restaurantId || LOCAL_RESTAURANT_ID,
+    options.ownerId || 'local_owner',
+    options.name.trim() || 'Mi Restaurante'
+  );
+  return {
+    ...base,
+    nit: '',
+    address: '',
+    phone: '',
+    taxRate: options.taxRate,
+    incRate: options.incRate,
+    zones: [{ id: 'zone_salon', name: 'Salón' }],
+    updatedAtMs: Date.now(),
+  };
+}
+
+export function createStarterTables(
+  count = 4,
+  restaurantId = LOCAL_RESTAURANT_ID
+): TableNode[] {
+  const now = Date.now();
+  const safeCount = Math.max(1, Math.min(12, Math.round(count)));
+  const tables: TableNode[] = [];
+  for (let i = 0; i < safeCount; i++) {
+    const num = String(i + 1).padStart(2, '0');
+    const col = i % 3;
+    const row = Math.floor(i / 3);
+    tables.push({
+      id: `tbl_start_${i + 1}`,
+      restaurantId,
+      zoneId: 'zone_salon',
+      name: `Mesa ${num}`,
+      number: num,
+      kind: 'table',
+      shape: 'square',
+      x: 80 + col * 220,
+      y: 80 + row * 180,
+      width: 122,
+      height: 112,
+      rotation: 0,
+      capacity: 4,
+      status: 'available',
+      deleted: false,
+      version: 1,
+      updatedAtMs: now,
+    });
+  }
+  return tables;
+}
+
 export function createDefaultTables(restaurantId = LOCAL_RESTAURANT_ID): TableNode[] {
   const now = Date.now();
   return [

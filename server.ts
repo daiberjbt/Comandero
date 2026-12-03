@@ -2,21 +2,286 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
-import express, { type Request, type Response } from 'express';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import {
+  appendAudit,
+  buildEntitlementPayloadForRestaurant,
+  computeRestaurantMaxDevices,
+  createDeviceLinkInStore,
+  generateBatchLicenseCodes,
+  getOrCreateRestaurantBilling,
+  listActiveDevices,
+  loadOrGenerateSigningKeys,
+  normalizeCodeInput,
+  readLicensingStore,
+  redeemLicenseCodeInStore,
+  signEntitlementPayload,
+  toLicenseCodeSummary,
+  toRestaurantBillingSummary,
+  withStoreLock,
+  writeLicensingStore,
+  type LegacyEntitlementRecord,
+  type LicensingStoreData,
+  type StoredSigningKeyPair,
+} from './server/licensingStore.ts';
+import { normalizeCommercialConfig } from './src/config/pricingConfig.ts';
+import type { CommercialConfig, LicenseCycle, UserRole } from './src/types/models.ts';
 
 dotenv.config();
 
 const PORT = 3000;
-const REMOVE_ADS_AMOUNT_COP = 30000;
-const MIN_SUPPORT_AMOUNT_COP = 5000;
-const CURRENCY = 'COP';
+export const REMOVE_ADS_AMOUNT_COP = 30000;
+export const MIN_SUPPORT_AMOUNT_COP = 5000;
+export const CURRENCY = 'COP';
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
+const NEQUI_REF_PATTERN = /^[a-zA-Z0-9._\-\s#]{0,64}$/;
+const MIN_SECRET_LENGTH = 32;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
-// In-memory random fallback for signed entitlement tokens if PAYMENT_ENTITLEMENT_SECRET is unset
-const ENTITLEMENT_SECRET =
-  process.env.PAYMENT_ENTITLEMENT_SECRET || crypto.randomBytes(32).toString('hex');
+const DEFAULT_NEQUI_QR_URL = '/assets/nequi-qr.jpg';
 
-const DEFAULT_NEQUI_QR_URL = '/assets/aistudio/Screenshot_20261201-211123_7269169e.jpg';
+export interface VerifiedAuthUser {
+  uid: string;
+  emailVerified: boolean;
+}
+
+export interface MembershipRecord {
+  status: 'active' | 'revoked';
+  role: 'admin' | 'mesero' | 'cocina' | 'cajero';
+}
+
+export interface PersistedEntitlement extends LegacyEntitlementRecord {}
+
+export interface ServerAppOptions {
+  entitlementSecret?: string;
+  activationSecret?: string;
+  unlockCodes?: string[];
+  entitlementStorePath?: string;
+  licensingStorePath?: string;
+  signingKeyStorePath?: string;
+  signingPrivateKeyPem?: string;
+  firebaseProjectId?: string;
+  firebaseDatabaseId?: string;
+  platformAdminUids?: string[];
+  verifyIdTokenFn?: (idToken: string) => Promise<VerifiedAuthUser | null>;
+  fetchMembershipFn?: (
+    restaurantId: string,
+    uid: string,
+    idToken: string
+  ) => Promise<MembershipRecord | null>;
+  fetchPlatformAdminFn?: (uid: string, idToken: string) => Promise<boolean>;
+  rateLimitVerifyMax?: number;
+  rateLimitCheckMax?: number;
+  rateLimitWindowMs?: number;
+}
+
+function loadFirebaseAppletConfig(): { projectId: string; firestoreDatabaseId: string } {
+  try {
+    const configPath = path.resolve(import.meta.dirname, 'firebase-applet-config.json');
+    const raw = fs.readFileSync(configPath, 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string; firestoreDatabaseId?: string };
+    return {
+      projectId: (process.env.FIREBASE_PROJECT_ID || parsed.projectId || '').trim(),
+      firestoreDatabaseId: (
+        process.env.FIREBASE_DATABASE_ID ||
+        parsed.firestoreDatabaseId ||
+        '(default)'
+      ).trim(),
+    };
+  } catch {
+    return {
+      projectId: (process.env.FIREBASE_PROJECT_ID || '').trim(),
+      firestoreDatabaseId: (process.env.FIREBASE_DATABASE_ID || '(default)').trim(),
+    };
+  }
+}
+
+let cachedCerts: { certs: Record<string, string>; expiresAtMs: number } | null = null;
+
+async function fetchGooglePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedCerts && now < cachedCerts.expiresAtMs) {
+    return cachedCerts.certs;
+  }
+
+  const res = await fetch(GOOGLE_CERTS_URL);
+  if (!res.ok) {
+    throw new Error('No se pudieron obtener certificados de autenticación.');
+  }
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = /max-age=(\d+)/i.exec(cacheControl);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Math.min(86400, Number(maxAgeMatch[1]))) : 3600;
+  const certs = (await res.json()) as Record<string, string>;
+  cachedCerts = {
+    certs,
+    expiresAtMs: now + maxAgeSec * 1000,
+  };
+  return certs;
+}
+
+export async function verifyFirebaseIdToken(
+  idToken: string,
+  expectedProjectId: string
+): Promise<VerifiedAuthUser | null> {
+  if (!expectedProjectId || !idToken || idToken.length > 8192) return null;
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return null;
+
+  const [headerB64, payloadB64, sigB64] = parts;
+  if (!headerB64 || !payloadB64 || !sigB64) return null;
+
+  let header: { alg?: string; kid?: string };
+  let payload: {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    auth_time?: number;
+    email_verified?: boolean;
+  };
+  try {
+    header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    return null;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIssuer = `https://securetoken.google.com/${expectedProjectId}`;
+  if (
+    payload.aud !== expectedProjectId ||
+    payload.iss !== expectedIssuer ||
+    typeof payload.sub !== 'string' ||
+    !ID_PATTERN.test(payload.sub) ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec ||
+    typeof payload.iat !== 'number' ||
+    payload.iat > nowSec + 300 ||
+    payload.email_verified !== true
+  ) {
+    return null;
+  }
+
+  try {
+    const certs = await fetchGooglePublicCerts();
+    const certPem = Object.hasOwn(certs, header.kid) ? certs[header.kid] : undefined;
+    if (!certPem) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const sigBuf = Buffer.from(sigB64, 'base64url');
+    const validSig = verifier.verify(certPem, sigBuf);
+    if (!validSig) return null;
+
+    return {
+      uid: payload.sub,
+      emailVerified: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchMembershipFromFirestore(
+  projectId: string,
+  databaseId: string,
+  restaurantId: string,
+  uid: string,
+  idToken: string
+): Promise<MembershipRecord | null> {
+  if (!projectId || !ID_PATTERN.test(restaurantId) || !ID_PATTERN.test(uid)) {
+    return null;
+  }
+
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(
+    databaseId || '(default)'
+  )}/documents/restaurants/${encodeURIComponent(restaurantId)}/members/${encodeURIComponent(uid)}`;
+
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    fields?: {
+      status?: { stringValue?: string };
+      role?: { stringValue?: string };
+      restaurantId?: { stringValue?: string };
+      uid?: { stringValue?: string };
+    };
+  };
+
+  const fields = data.fields;
+  if (!fields) return null;
+  const docUid = fields.uid?.stringValue;
+  const docRestId = fields.restaurantId?.stringValue;
+  const status = fields.status?.stringValue;
+  const role = fields.role?.stringValue;
+
+  if (docUid !== uid || docRestId !== restaurantId) return null;
+  if (status !== 'active' && status !== 'revoked') return null;
+  if (role !== 'admin' && role !== 'mesero' && role !== 'cocina' && role !== 'cajero') {
+    return null;
+  }
+
+  return { status, role };
+}
+
+async function fetchPlatformAdminFromFirestore(
+  projectId: string,
+  databaseId: string,
+  uid: string,
+  idToken: string,
+  envAllowlist: string[]
+): Promise<boolean> {
+  if (envAllowlist.includes(uid)) {
+    return true;
+  }
+  if (!projectId || !ID_PATTERN.test(uid)) {
+    return false;
+  }
+
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId || '(default)')}/documents/admins/${encodeURIComponent(
+    uid
+  )}`;
+
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as {
+      fields?: {
+        role?: { stringValue?: string };
+        status?: { stringValue?: string };
+      };
+    };
+    return (
+      data.fields?.role?.stringValue === 'platform_admin' &&
+      data.fields?.status?.stringValue === 'active'
+    );
+  } catch {
+    return false;
+  }
+}
 
 function findLocalNequiQrAsset(): string | null {
   const publicAssetsDir = path.resolve(import.meta.dirname, 'public', 'assets');
@@ -29,22 +294,27 @@ function findLocalNequiQrAsset(): string | null {
   return null;
 }
 
-function getNequiConfig() {
+function getNequiConfig(options?: ServerAppOptions) {
   const llave = (process.env.NEQUI_LLAVE || '').trim();
   const titular = (process.env.NEQUI_TITULAR || '').trim();
   const envQrUrl = (process.env.NEQUI_QR_URL || '').trim();
   const safeEnvQrUrl =
-    envQrUrl && (/^https?:\/\//i.test(envQrUrl) || envQrUrl.startsWith('/assets/'))
+    envQrUrl && (/^https:\/\//i.test(envQrUrl) || envQrUrl.startsWith('/assets/'))
       ? envQrUrl
       : '';
   const qrImageUrl = safeEnvQrUrl || findLocalNequiQrAsset() || DEFAULT_NEQUI_QR_URL;
 
-  const activationSecret = (process.env.NEQUI_ACTIVATION_SECRET || '').trim();
+  const activationSecret = (
+    options?.activationSecret ?? (process.env.NEQUI_ACTIVATION_SECRET || '')
+  ).trim();
   const unlockCodesRaw = (process.env.NEQUI_UNLOCK_CODES || '').trim();
-  const unlockCodes = unlockCodesRaw
-    .split(',')
-    .map((c) => c.trim().toUpperCase())
-    .filter(Boolean);
+  const unlockCodes = (
+    options?.unlockCodes ??
+    unlockCodesRaw
+      .split(',')
+      .map((c) => c.trim().toUpperCase())
+      .filter(Boolean)
+  ).map((c) => c.trim().toUpperCase());
 
   return {
     configured: Boolean(llave || qrImageUrl),
@@ -66,14 +336,14 @@ function constantTimeMatch(a: string, b: string): boolean {
   return crypto.timingSafeEqual(digestA, digestB);
 }
 
-function isValidActivationCode(
+export function isValidActivationCode(
   inputCode: string,
   restaurantId: string,
   activationSecret: string,
   unlockCodes: string[]
 ): boolean {
   const normalized = inputCode.trim().toUpperCase();
-  if (!normalized) return false;
+  if (!normalized || normalized.length > 128) return false;
 
   if (activationSecret) {
     const expectedHmac = crypto
@@ -89,7 +359,7 @@ function isValidActivationCode(
   }
 
   for (const allowed of unlockCodes) {
-    if (constantTimeMatch(normalized, allowed)) {
+    if (allowed && constantTimeMatch(normalized, allowed)) {
       return true;
     }
   }
@@ -97,7 +367,21 @@ function isValidActivationCode(
   return false;
 }
 
-function signEntitlement(restaurantId: string, nequiReference: string): string {
+function getPersistentEntitlementSecret(options?: ServerAppOptions): string | null {
+  const raw = (
+    options?.entitlementSecret ?? (process.env.PAYMENT_ENTITLEMENT_SECRET || '')
+  ).trim();
+  if (raw.length < MIN_SECRET_LENGTH) {
+    return null;
+  }
+  return raw;
+}
+
+export function signEntitlement(
+  restaurantId: string,
+  nequiReference: string,
+  secret: string
+): string {
   const payload = Buffer.from(
     JSON.stringify({
       restaurantId,
@@ -107,20 +391,22 @@ function signEntitlement(restaurantId: string, nequiReference: string): string {
       issuedAt: Date.now(),
     })
   ).toString('base64url');
-  const sig = crypto.createHmac('sha256', ENTITLEMENT_SECRET).update(payload).digest('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-function verifyEntitlementToken(token: string, restaurantId: string): boolean {
+export function verifyEntitlementToken(
+  token: string,
+  restaurantId: string,
+  secret: string
+): boolean {
+  if (!secret || !token || token.length > 2048) return false;
   const parts = token.split('.');
   if (parts.length !== 2) return false;
   const [payload, sig] = parts;
   if (!payload || !sig) return false;
 
-  const expectedSig = crypto
-    .createHmac('sha256', ENTITLEMENT_SECRET)
-    .update(payload)
-    .digest('base64url');
+  const expectedSig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
 
   const sigBuf = Buffer.from(sig);
   const expectedBuf = Buffer.from(expectedSig);
@@ -143,27 +429,270 @@ function verifyEntitlementToken(token: string, restaurantId: string): boolean {
   }
 }
 
-async function startServer() {
-  const app = express();
-  app.use(express.json({ limit: '16kb' }));
+function readEntitlementStore(storePath: string): Record<string, PersistedEntitlement> {
+  try {
+    if (!fs.existsSync(storePath)) return Object.create(null);
+    const raw = fs.readFileSync(storePath, 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, PersistedEntitlement>;
+    const clean: Record<string, PersistedEntitlement> = Object.create(null);
+    if (parsed && typeof parsed === 'object') {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        if (ID_PATTERN.test(k) && v && typeof v === 'object' && v.restaurantId === k) {
+          clean[k] = v;
+        }
+      }
+    }
+    return clean;
+  } catch {
+    return Object.create(null);
+  }
+}
 
-  // 1. Public Nequi QR & bank key configuration (no gateway, no secrets leaked)
+function writeEntitlementRecord(storePath: string, record: PersistedEntitlement): void {
+  const dir = path.dirname(storePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const current = readEntitlementStore(storePath);
+  current[record.restaurantId] = record;
+  const tmpPath = `${storePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(current, null, 2), { mode: 0o600 });
+  fs.renameSync(tmpPath, storePath);
+}
+
+function syncLegacyRecordIntoLicensing(
+  licensingStore: LicensingStoreData,
+  legacyStorePath: string,
+  restaurantId: string,
+  restaurantName?: string
+): boolean {
+  const legacyStore = readEntitlementStore(legacyStorePath);
+  const legacy = Object.hasOwn(legacyStore, restaurantId)
+    ? legacyStore[restaurantId]
+    : undefined;
+  if (!legacy || legacy.amountCop !== REMOVE_ADS_AMOUNT_COP || legacy.currency !== CURRENCY) {
+    return false;
+  }
+  const billing = getOrCreateRestaurantBilling(licensingStore, restaurantId, {
+    name: restaurantName,
+  });
+  if (!billing.adFreePermanent) {
+    billing.adFreePermanent = true;
+    billing.adFreePaymentRef = legacy.nequiReference || 'LEGACY-NEQUI';
+    billing.legacyMigrated = true;
+    billing.updatedAtMs = Date.now();
+    appendAudit(
+      licensingStore,
+      legacy.verifiedByUid || 'system',
+      'migrate_legacy_ad_free',
+      restaurantId,
+      `Migró beneficio permanente sin anuncios desde registro verificado (${billing.adFreePaymentRef})`
+    );
+    return true;
+  }
+  return false;
+}
+
+function createSlidingWindowRateLimiter(maxRequests: number, windowMs: number) {
+  const buckets = new Map<string, number[]>();
+
+  return (key: string): { allowed: boolean; retryAfterSec: number } => {
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const prev = buckets.get(key) || [];
+    const active = prev.filter((ts) => ts > cutoff);
+
+    if (active.length >= maxRequests) {
+      const oldest = active[0] || now;
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+      buckets.set(key, active);
+      return { allowed: false, retryAfterSec };
+    }
+
+    active.push(now);
+    buckets.set(key, active);
+
+    if (buckets.size > 5000) {
+      for (const [k, list] of buckets.entries()) {
+        if (list.every((ts) => ts <= cutoff)) {
+          buckets.delete(k);
+        }
+      }
+    }
+
+    return { allowed: true, retryAfterSec: 0 };
+  };
+}
+
+function extractBearerToken(req: Request): string {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader !== 'string') return '';
+  const match = /^Bearer\s+([^\s]+)$/i.exec(authHeader.trim());
+  return match ? match[1] : '';
+}
+
+function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim().slice(0, 64);
+  }
+  return (req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 64);
+}
+
+function issueSignedToken(
+  store: LicensingStoreData,
+  restaurantId: string,
+  signingKeys: StoredSigningKeyPair,
+  nowMs = Date.now(),
+  meta?: { name?: string; ownerUid?: string }
+) {
+  const billing = getOrCreateRestaurantBilling(store, restaurantId, meta);
+  const payload = buildEntitlementPayloadForRestaurant(
+    billing,
+    store.commercialConfig,
+    signingKeys,
+    nowMs
+  );
+  const token = signEntitlementPayload(payload, signingKeys);
+  return { billing, payload, token };
+}
+
+export function createServerApp(options?: ServerAppOptions): Express {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '32kb' }));
+
+  const firebaseCfg = loadFirebaseAppletConfig();
+  const projectId = options?.firebaseProjectId ?? firebaseCfg.projectId;
+  const databaseId = options?.firebaseDatabaseId ?? firebaseCfg.firestoreDatabaseId;
+  const storePath =
+    options?.entitlementStorePath ??
+    path.resolve(import.meta.dirname, '.data', 'entitlements.json');
+  const licensingStorePath =
+    options?.licensingStorePath ??
+    path.resolve(import.meta.dirname, '.data', 'licensing-store.json');
+  const signingKeyStorePath =
+    options?.signingKeyStorePath ??
+    path.resolve(import.meta.dirname, '.data', 'signing-keys.json');
+  const envAdminUids = (
+    options?.platformAdminUids ??
+    (process.env.PLATFORM_ADMIN_UIDS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+
+  const signingKeys = loadOrGenerateSigningKeys(
+    signingKeyStorePath,
+    options?.signingPrivateKeyPem ?? process.env.LICENSE_SIGNING_PRIVATE_KEY
+  );
+
+  const verifyIdTokenFn =
+    options?.verifyIdTokenFn ?? ((token: string) => verifyFirebaseIdToken(token, projectId));
+  const fetchMembershipFn =
+    options?.fetchMembershipFn ??
+    ((restId: string, uid: string, token: string) =>
+      fetchMembershipFromFirestore(projectId, databaseId, restId, uid, token));
+  const fetchPlatformAdminFn =
+    options?.fetchPlatformAdminFn ??
+    ((uid: string, token: string) =>
+      fetchPlatformAdminFromFirestore(projectId, databaseId, uid, token, envAdminUids));
+
+  const windowMs = options?.rateLimitWindowMs ?? 15 * 60 * 1000;
+  const verifyLimiter = createSlidingWindowRateLimiter(options?.rateLimitVerifyMax ?? 10, windowMs);
+  const checkLimiter = createSlidingWindowRateLimiter(
+    options?.rateLimitCheckMax ?? 60,
+    60 * 1000
+  );
+
+  app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  async function authenticateCaller(req: Request, res: Response): Promise<{
+    user: VerifiedAuthUser;
+    idToken: string;
+  } | null> {
+    const idToken = extractBearerToken(req);
+    if (!idToken) {
+      res.status(401).json({ ok: false, verified: false, valid: false, error: 'Autenticación requerida.' });
+      return null;
+    }
+    const authUser = await verifyIdTokenFn(idToken);
+    if (!authUser || !authUser.emailVerified) {
+      res.status(401).json({
+        ok: false,
+        verified: false,
+        valid: false,
+        error: 'Token inválido o correo electrónico sin verificar.',
+      });
+      return null;
+    }
+    return { user: authUser, idToken };
+  }
+
+  // ==========================================================
+  // PUBLIC CONFIG (Never exposes signing private key or secrets)
+  // ==========================================================
+  app.get('/api/licensing/public-config', (_req: Request, res: Response) => {
+    const nequiCfg = getNequiConfig(options);
+    const store = readLicensingStore(licensingStorePath);
+    res.json({
+      serverTimeMs: Date.now(),
+      commercialConfig: store.commercialConfig,
+      signingPublicKey: {
+        keyId: signingKeys.keyId,
+        publicJwk: signingKeys.publicJwk,
+      },
+      nequi: {
+        configured: nequiCfg.configured,
+        llave: nequiCfg.llave,
+        titular: nequiCfg.titular,
+        qrImageUrl: nequiCfg.qrImageUrl,
+        removeAdsAmountCop: store.commercialConfig.localAdFreePlan.priceCop,
+        minSupportAmountCop: nequiCfg.minSupportAmountCop,
+        currency: 'COP',
+      },
+    });
+  });
+
+  // Backwards-compatible Nequi config endpoint
   app.get('/api/payments/nequi-config', (_req: Request, res: Response) => {
-    const cfg = getNequiConfig();
+    const cfg = getNequiConfig(options);
+    const store = readLicensingStore(licensingStorePath);
+    const hasEntitlementSecret = Boolean(getPersistentEntitlementSecret(options));
     res.json({
       configured: cfg.configured,
       llave: cfg.llave,
       titular: cfg.titular,
       qrImageUrl: cfg.qrImageUrl,
-      removeAdsAmountCop: cfg.removeAdsAmountCop,
+      removeAdsAmountCop: store.commercialConfig.localAdFreePlan.priceCop,
       minSupportAmountCop: cfg.minSupportAmountCop,
       currency: cfg.currency,
-      activationConfigured: cfg.activationConfigured,
+      activationConfigured: cfg.activationConfigured && hasEntitlementSecret,
     });
   });
 
-  // 2. Server-side verification of activation code after $30.000 COP Nequi QR transfer
-  app.post('/api/payments/remove-ads/verify-code', (req: Request, res: Response) => {
+  // ==========================================================
+  // LEGACY ENDPOINTS (Maintained for existing tests + migrated seamlessly)
+  // ==========================================================
+  app.post('/api/payments/remove-ads/verify-code', async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const authCtx = await authenticateCaller(req, res);
+    if (!authCtx) return;
+
+    const limitStatus = verifyLimiter(`${ip}:${authCtx.user.uid}`);
+    if (!limitStatus.allowed) {
+      res.setHeader('Retry-After', String(limitStatus.retryAfterSec));
+      res.status(429).json({
+        verified: false,
+        error: 'Demasiados intentos de activación. Intenta nuevamente en unos minutos.',
+      });
+      return;
+    }
+
     const body = req.body as {
       restaurantId?: unknown;
       code?: unknown;
@@ -171,14 +700,16 @@ async function startServer() {
     };
     const restaurantId = typeof body?.restaurantId === 'string' ? body.restaurantId.trim() : '';
     const code = typeof body?.code === 'string' ? body.code.trim() : '';
-    const nequiReference =
+    const rawRef =
       typeof body?.nequiReference === 'string' ? body.nequiReference.trim().slice(0, 64) : '';
 
-    if (!ID_PATTERN.test(restaurantId)) {
-      res.status(400).json({ verified: false, error: 'ID de restaurante inválido.' });
+    if (!ID_PATTERN.test(restaurantId) || restaurantId.startsWith('local_')) {
+      res.status(400).json({
+        verified: false,
+        error: 'Vincula un restaurante válido en la nube antes de activar la licencia.',
+      });
       return;
     }
-
     if (!code || code.length > 128) {
       res.status(400).json({
         verified: false,
@@ -186,8 +717,63 @@ async function startServer() {
       });
       return;
     }
+    if (!NEQUI_REF_PATTERN.test(rawRef)) {
+      res.status(400).json({
+        verified: false,
+        error: 'La referencia de Nequi contiene caracteres no permitidos.',
+      });
+      return;
+    }
 
-    const cfg = getNequiConfig();
+    const member = await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
+    if (!member || member.status !== 'active' || member.role !== 'admin') {
+      res.status(403).json({
+        verified: false,
+        error: 'Solo un administrador activo del restaurante puede activar la licencia.',
+      });
+      return;
+    }
+
+    const safeRef = rawRef || 'NEQUI-QR';
+    // Try single-use CSPRNG code first
+    try {
+      const redeemed = await withStoreLock(licensingStorePath, () => {
+        const store = readLicensingStore(licensingStorePath);
+        const result = redeemLicenseCodeInStore({
+          store,
+          signingKeys,
+          rawCode: code,
+          restaurantId,
+          actorUid: authCtx.user.uid,
+          nequiReference: safeRef,
+        });
+        writeLicensingStore(licensingStorePath, store);
+        return result;
+      });
+      res.json({
+        verified: true,
+        amountCop: redeemed.codeSummary.amountCop,
+        currency: CURRENCY,
+        entitlementToken: redeemed.token,
+        signedEntitlementToken: redeemed.token,
+        payload: redeemed.payload,
+      });
+      return;
+    } catch {
+      // Fallback to legacy env-secret validation if configured
+    }
+
+    const entitlementSecret = getPersistentEntitlementSecret(options);
+    if (!entitlementSecret) {
+      res.status(503).json({
+        verified: false,
+        error:
+          'El secreto persistente PAYMENT_ENTITLEMENT_SECRET (>= 32 caracteres) no está configurado en el servidor.',
+      });
+      return;
+    }
+
+    const cfg = getNequiConfig(options);
     if (!cfg.activationConfigured) {
       res.status(503).json({
         verified: false,
@@ -205,7 +791,28 @@ async function startServer() {
       return;
     }
 
-    const entitlementToken = signEntitlement(restaurantId, nequiReference || 'NEQUI-QR');
+    const entitlementToken = signEntitlement(restaurantId, safeRef, entitlementSecret);
+    const tokenDigest = crypto.createHash('sha256').update(entitlementToken).digest('hex');
+
+    writeEntitlementRecord(storePath, {
+      restaurantId,
+      verifiedByUid: authCtx.user.uid,
+      nequiReference: safeRef,
+      amountCop: REMOVE_ADS_AMOUNT_COP,
+      currency: CURRENCY,
+      issuedAtMs: Date.now(),
+      tokenDigest,
+    });
+
+    await withStoreLock(licensingStorePath, () => {
+      const store = readLicensingStore(licensingStorePath);
+      const billing = getOrCreateRestaurantBilling(store, restaurantId);
+      billing.adFreePermanent = true;
+      billing.adFreePaymentRef = safeRef;
+      billing.updatedAtMs = Date.now();
+      writeLicensingStore(licensingStorePath, store);
+    });
+
     res.json({
       verified: true,
       amountCop: REMOVE_ADS_AMOUNT_COP,
@@ -214,21 +821,1027 @@ async function startServer() {
     });
   });
 
-  // 3. Check stored entitlement token
-  app.post('/api/payments/remove-ads/check-entitlement', (req: Request, res: Response) => {
+  app.post('/api/payments/remove-ads/check-entitlement', async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const authCtx = await authenticateCaller(req, res);
+    if (!authCtx) return;
+
+    const limitStatus = checkLimiter(`${ip}:${authCtx.user.uid}`);
+    if (!limitStatus.allowed) {
+      res.setHeader('Retry-After', String(limitStatus.retryAfterSec));
+      res.status(429).json({ valid: false, error: 'Límite de consultas excedido.' });
+      return;
+    }
+
+    const entitlementSecret = getPersistentEntitlementSecret(options);
+    if (!entitlementSecret) {
+      res.status(503).json({ valid: false, error: 'Servidor sin secreto de licencias.' });
+      return;
+    }
+
     const body = req.body as { restaurantId?: unknown; token?: unknown };
     const restaurantId = typeof body?.restaurantId === 'string' ? body.restaurantId.trim() : '';
     const token = typeof body?.token === 'string' ? body.token.trim() : '';
 
-    if (!ID_PATTERN.test(restaurantId) || !token) {
+    if (!ID_PATTERN.test(restaurantId) || restaurantId.startsWith('local_')) {
       res.json({ valid: false });
       return;
     }
 
-    res.json({ valid: verifyEntitlementToken(token, restaurantId) });
+    const member = await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
+    if (!member || member.status !== 'active') {
+      res.status(403).json({ valid: false });
+      return;
+    }
+
+    if (token) {
+      const sigValid = verifyEntitlementToken(token, restaurantId, entitlementSecret);
+      res.json({ valid: sigValid });
+      return;
+    }
+
+    const store = readEntitlementStore(storePath);
+    const record = Object.hasOwn(store, restaurantId) ? store[restaurantId] : undefined;
+    const licensingStore = readLicensingStore(licensingStorePath);
+    const licBilling = Object.hasOwn(licensingStore.restaurants, restaurantId)
+      ? licensingStore.restaurants[restaurantId]
+      : undefined;
+
+    res.json({
+      valid: Boolean(
+        (record &&
+          record.amountCop === REMOVE_ADS_AMOUNT_COP &&
+          record.currency === CURRENCY) ||
+          licBilling?.adFreePermanent
+      ),
+    });
   });
 
+  // ==========================================================
+  // PHASE 5 LICENSING, ASYMMETRIC TOKENS & DEVICE QUOTA
+  // ==========================================================
+  app.post('/api/licensing/check-status', async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const authCtx = await authenticateCaller(req, res);
+    if (!authCtx) return;
+
+    const limitStatus = checkLimiter(`${ip}:${authCtx.user.uid}`);
+    if (!limitStatus.allowed) {
+      res.setHeader('Retry-After', String(limitStatus.retryAfterSec));
+      res.status(429).json({ ok: false, error: 'Demasiadas consultas de licencia.' });
+      return;
+    }
+
+    const body = req.body as {
+      restaurantId?: unknown;
+      restaurantName?: unknown;
+      deviceId?: unknown;
+    };
+    const restaurantId = typeof body?.restaurantId === 'string' ? body.restaurantId.trim() : '';
+    const restaurantName =
+      typeof body?.restaurantName === 'string' ? body.restaurantName.trim().slice(0, 120) : '';
+    const deviceId = typeof body?.deviceId === 'string' ? body.deviceId.trim() : '';
+
+    if (!ID_PATTERN.test(restaurantId) || restaurantId.startsWith('local_')) {
+      res.status(400).json({ ok: false, error: 'ID de restaurante inválido.' });
+      return;
+    }
+
+    const member = await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
+    if (!member || member.status !== 'active') {
+      res.status(403).json({ ok: false, error: 'No perteneces activamente a este restaurante.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const result = await withStoreLock(licensingStorePath, () => {
+      const store = readLicensingStore(licensingStorePath);
+      const migrated = syncLegacyRecordIntoLicensing(store, storePath, restaurantId, restaurantName);
+      const issued = issueSignedToken(store, restaurantId, signingKeys, nowMs, {
+        name: restaurantName || undefined,
+      });
+      if (migrated || !Object.hasOwn(store.restaurants, restaurantId)) {
+        writeLicensingStore(licensingStorePath, store);
+      }
+      const activeDevices = listActiveDevices(issued.billing);
+      const maxDevices = computeRestaurantMaxDevices(issued.billing, store.commercialConfig, nowMs);
+      const deviceRecord =
+        deviceId && Object.hasOwn(issued.billing.devices, deviceId)
+          ? issued.billing.devices[deviceId]
+          : undefined;
+      return {
+        ...issued,
+        commercialConfig: store.commercialConfig,
+        activeDeviceCount: activeDevices.length,
+        maxDevices,
+        deviceStatus: deviceRecord?.status || 'unregistered',
+      };
+    });
+
+    res.json({
+      ok: true,
+      serverTimeMs: nowMs,
+      token: result.token,
+      payload: result.payload,
+      signingPublicKey: {
+        keyId: signingKeys.keyId,
+        publicJwk: signingKeys.publicJwk,
+      },
+      commercialConfig: result.commercialConfig,
+      activeDeviceCount: result.activeDeviceCount,
+      maxDevices: result.maxDevices,
+      deviceStatus: result.deviceStatus,
+      isPlatformAdmin: await fetchPlatformAdminFn(authCtx.user.uid, authCtx.idToken),
+    });
+  });
+
+  app.post('/api/licensing/redeem-code', async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const authCtx = await authenticateCaller(req, res);
+    if (!authCtx) return;
+
+    const limitStatus = verifyLimiter(`${ip}:${authCtx.user.uid}`);
+    if (!limitStatus.allowed) {
+      res.setHeader('Retry-After', String(limitStatus.retryAfterSec));
+      res.status(429).json({ ok: false, error: 'Demasiados intentos de activación. Espera unos minutos.' });
+      return;
+    }
+
+    const body = req.body as {
+      restaurantId?: unknown;
+      restaurantName?: unknown;
+      code?: unknown;
+      nequiReference?: unknown;
+    };
+    const restaurantId = typeof body?.restaurantId === 'string' ? body.restaurantId.trim() : '';
+    const restaurantName =
+      typeof body?.restaurantName === 'string' ? body.restaurantName.trim().slice(0, 120) : '';
+    const code = typeof body?.code === 'string' ? body.code.trim() : '';
+    const rawRef =
+      typeof body?.nequiReference === 'string' ? body.nequiReference.trim().slice(0, 64) : '';
+
+    if (!ID_PATTERN.test(restaurantId) || restaurantId.startsWith('local_')) {
+      res.status(400).json({ ok: false, error: 'Vincula un restaurante válido en la nube primero.' });
+      return;
+    }
+    if (!code || code.length > 128) {
+      res.status(400).json({ ok: false, error: 'Ingresa un código de licencia válido.' });
+      return;
+    }
+    if (!NEQUI_REF_PATTERN.test(rawRef)) {
+      res.status(400).json({ ok: false, error: 'La referencia de Nequi tiene caracteres inválidos.' });
+      return;
+    }
+
+    const member = await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
+    if (!member || member.status !== 'active' || member.role !== 'admin') {
+      res.status(403).json({
+        ok: false,
+        error: 'Solo un administrador activo del restaurante puede activar o renovar licencias.',
+      });
+      return;
+    }
+
+    try {
+      const nowMs = Date.now();
+      const out = await withStoreLock(licensingStorePath, () => {
+        const store = readLicensingStore(licensingStorePath);
+        syncLegacyRecordIntoLicensing(store, storePath, restaurantId, restaurantName);
+        const redeemed = redeemLicenseCodeInStore({
+          store,
+          signingKeys,
+          rawCode: code,
+          restaurantId,
+          restaurantName,
+          actorUid: authCtx.user.uid,
+          nequiReference: rawRef || 'NEQUI-QR',
+          nowMs,
+        });
+        writeLicensingStore(licensingStorePath, store);
+        return {
+          ...redeemed,
+          commercialConfig: store.commercialConfig,
+        };
+      });
+
+      res.json({
+        ok: true,
+        serverTimeMs: nowMs,
+        token: out.token,
+        payload: out.payload,
+        codeSummary: out.codeSummary,
+        commercialConfig: out.commercialConfig,
+        signingPublicKey: {
+          keyId: signingKeys.keyId,
+          publicJwk: signingKeys.publicJwk,
+        },
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'No se pudo canjear el código.';
+      const status =
+        message.includes('ya fue canjeado') || message.includes('revocado') ? 409 : 403;
+      res.status(status).json({ ok: false, error: message });
+    }
+  });
+
+  app.post('/api/licensing/migrate-legacy', async (req: Request, res: Response) => {
+    const authCtx = await authenticateCaller(req, res);
+    if (!authCtx) return;
+
+    const body = req.body as {
+      restaurantId?: unknown;
+      restaurantName?: unknown;
+      legacyToken?: unknown;
+    };
+    const restaurantId = typeof body?.restaurantId === 'string' ? body.restaurantId.trim() : '';
+    const restaurantName =
+      typeof body?.restaurantName === 'string' ? body.restaurantName.trim().slice(0, 120) : '';
+    const legacyToken = typeof body?.legacyToken === 'string' ? body.legacyToken.trim() : '';
+
+    if (!ID_PATTERN.test(restaurantId) || restaurantId.startsWith('local_')) {
+      res.status(400).json({ ok: false, error: 'Restaurante inválido.' });
+      return;
+    }
+
+    const member = await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
+    if (!member || member.status !== 'active' || member.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'Solo el administrador del restaurante puede migrar licencias.' });
+      return;
+    }
+
+    const entitlementSecret = getPersistentEntitlementSecret(options);
+    const tokenVerified =
+      Boolean(entitlementSecret && legacyToken) &&
+      verifyEntitlementToken(legacyToken, restaurantId, entitlementSecret!);
+
+    const out = await withStoreLock(licensingStorePath, () => {
+      const store = readLicensingStore(licensingStorePath);
+      const fromLegacyFile = syncLegacyRecordIntoLicensing(
+        store,
+        storePath,
+        restaurantId,
+        restaurantName
+      );
+      const billing = getOrCreateRestaurantBilling(store, restaurantId, {
+        name: restaurantName || undefined,
+      });
+      if (!billing.adFreePermanent && tokenVerified) {
+        billing.adFreePermanent = true;
+        billing.adFreePaymentRef = 'LEGACY-TOKEN';
+        billing.legacyMigrated = true;
+        billing.updatedAtMs = Date.now();
+        appendAudit(
+          store,
+          authCtx.user.uid,
+          'migrate_legacy_token',
+          restaurantId,
+          'Migró beneficio permanente sin anuncios desde token HMAC verificado'
+        );
+      }
+
+      if (!billing.adFreePermanent && !fromLegacyFile) {
+        return { migrated: false as const };
+      }
+
+      writeLicensingStore(licensingStorePath, store);
+      const nowMs = Date.now();
+      const issued = issueSignedToken(store, restaurantId, signingKeys, nowMs);
+      return {
+        migrated: true as const,
+        serverTimeMs: nowMs,
+        token: issued.token,
+        payload: issued.payload,
+      };
+    });
+
+    if (!out.migrated) {
+      res.status(403).json({
+        ok: false,
+        migrated: false,
+        error:
+          'No encontramos un comprobante o registro previo validado por el servidor para este restaurante.',
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      migrated: true,
+      serverTimeMs: out.serverTimeMs,
+      token: out.token,
+      payload: out.payload,
+      signingPublicKey: {
+        keyId: signingKeys.keyId,
+        publicJwk: signingKeys.publicJwk,
+      },
+    });
+  });
+
+  app.post('/api/licensing/devices/authorize', async (req: Request, res: Response) => {
+    const authCtx = await authenticateCaller(req, res);
+    if (!authCtx) return;
+
+    const body = req.body as {
+      restaurantId?: unknown;
+      restaurantName?: unknown;
+      deviceId?: unknown;
+      deviceLabel?: unknown;
+      userName?: unknown;
+    };
+    const restaurantId = typeof body?.restaurantId === 'string' ? body.restaurantId.trim() : '';
+    const restaurantName =
+      typeof body?.restaurantName === 'string' ? body.restaurantName.trim().slice(0, 120) : '';
+    const deviceId = typeof body?.deviceId === 'string' ? body.deviceId.trim() : '';
+    const deviceLabel =
+      typeof body?.deviceLabel === 'string' && body.deviceLabel.trim()
+        ? body.deviceLabel.trim().slice(0, 80)
+        : 'Dispositivo web';
+    const userName =
+      typeof body?.userName === 'string' && body.userName.trim()
+        ? body.userName.trim().slice(0, 100)
+        : 'Usuario';
+
+    if (!ID_PATTERN.test(restaurantId) || !ID_PATTERN.test(deviceId) || restaurantId.startsWith('local_')) {
+      res.status(400).json({ ok: false, error: 'Datos de dispositivo o restaurante inválidos.' });
+      return;
+    }
+
+    const member = await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
+    if (!member || member.status !== 'active') {
+      res.status(403).json({ ok: false, error: 'Tu membresía en este restaurante no está activa.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const outcome = await withStoreLock(licensingStorePath, () => {
+      const store = readLicensingStore(licensingStorePath);
+      syncLegacyRecordIntoLicensing(store, storePath, restaurantId, restaurantName);
+      const billing = getOrCreateRestaurantBilling(store, restaurantId, {
+        name: restaurantName || undefined,
+      });
+      const maxDevices = computeRestaurantMaxDevices(billing, store.commercialConfig, nowMs);
+      const existingDev = Object.hasOwn(billing.devices, deviceId)
+        ? billing.devices[deviceId]
+        : undefined;
+
+      if (existingDev && existingDev.status === 'revoked') {
+        return { ok: false as const, reason: 'device_revoked' as const, maxDevices };
+      }
+
+      const activeDevices = listActiveDevices(billing);
+      if (!existingDev && activeDevices.length >= maxDevices) {
+        return {
+          ok: false as const,
+          reason: 'device_limit_reached' as const,
+          maxDevices,
+          activeCount: activeDevices.length,
+        };
+      }
+
+      billing.devices[deviceId] = {
+        id: deviceId,
+        restaurantId,
+        uid: authCtx.user.uid,
+        userName,
+        role: member.role,
+        deviceLabel,
+        status: 'active',
+        lastSeenAtMs: nowMs,
+        updatedAtMs: nowMs,
+      };
+      billing.updatedAtMs = nowMs;
+      writeLicensingStore(licensingStorePath, store);
+
+      const issued = issueSignedToken(store, restaurantId, signingKeys, nowMs);
+      return {
+        ok: true as const,
+        maxDevices,
+        activeCount: listActiveDevices(billing).length,
+        devices: Object.values(billing.devices).sort((a, b) => b.lastSeenAtMs - a.lastSeenAtMs),
+        token: issued.token,
+        payload: issued.payload,
+      };
+    });
+
+    if (!outcome.ok) {
+      if (outcome.reason === 'device_revoked') {
+        res.status(403).json({
+          ok: false,
+          code: 'device_revoked',
+          error: 'Este dispositivo fue revocado por un administrador del restaurante.',
+        });
+        return;
+      }
+      res.status(409).json({
+        ok: false,
+        code: 'device_limit_reached',
+        activeCount: outcome.activeCount,
+        maxDevices: outcome.maxDevices,
+        error: `Alcanzaste el límite de ${outcome.maxDevices} dispositivo(s) autorizado(s). Revoca un equipo antiguo o activa Plan Pro (hasta 5 dispositivos).`,
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      serverTimeMs: nowMs,
+      activeCount: outcome.activeCount,
+      maxDevices: outcome.maxDevices,
+      devices: outcome.devices,
+      token: outcome.token,
+      payload: outcome.payload,
+      signingPublicKey: {
+        keyId: signingKeys.keyId,
+        publicJwk: signingKeys.publicJwk,
+      },
+    });
+  });
+
+  app.post('/api/licensing/devices/revoke', async (req: Request, res: Response) => {
+    const authCtx = await authenticateCaller(req, res);
+    if (!authCtx) return;
+
+    const body = req.body as {
+      restaurantId?: unknown;
+      deviceId?: unknown;
+      status?: unknown;
+    };
+    const restaurantId = typeof body?.restaurantId === 'string' ? body.restaurantId.trim() : '';
+    const targetDeviceId = typeof body?.deviceId === 'string' ? body.deviceId.trim() : '';
+    const nextStatus = body?.status === 'active' ? 'active' : 'revoked';
+
+    if (!ID_PATTERN.test(restaurantId) || !ID_PATTERN.test(targetDeviceId)) {
+      res.status(400).json({ ok: false, error: 'Identificadores inválidos.' });
+      return;
+    }
+
+    const member = await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
+    const isAdminPlatform = await fetchPlatformAdminFn(authCtx.user.uid, authCtx.idToken);
+    if (!isAdminPlatform && (!member || member.status !== 'active' || member.role !== 'admin')) {
+      res.status(403).json({ ok: false, error: 'Solo el administrador puede gestionar dispositivos.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const outcome = await withStoreLock(licensingStorePath, () => {
+      const store = readLicensingStore(licensingStorePath);
+      const billing = getOrCreateRestaurantBilling(store, restaurantId);
+      const existing = Object.hasOwn(billing.devices, targetDeviceId)
+        ? billing.devices[targetDeviceId]
+        : undefined;
+      const maxDevices = computeRestaurantMaxDevices(billing, store.commercialConfig, nowMs);
+
+      if (nextStatus === 'active') {
+        const activeOther = listActiveDevices(billing).filter((d) => d.id !== targetDeviceId);
+        if (activeOther.length >= maxDevices) {
+          return {
+            ok: false as const,
+            error: `No puedes reactivar este equipo porque ya hay ${maxDevices} dispositivo(s) activo(s). Revoca otro primero.`,
+          };
+        }
+      }
+
+      if (existing) {
+        existing.status = nextStatus;
+        existing.updatedAtMs = nowMs;
+      } else {
+        billing.devices[targetDeviceId] = {
+          id: targetDeviceId,
+          restaurantId,
+          uid: authCtx.user.uid,
+          userName: 'Dispositivo',
+          deviceLabel: 'Dispositivo registrado',
+          status: nextStatus,
+          lastSeenAtMs: nowMs,
+          updatedAtMs: nowMs,
+        };
+      }
+      billing.updatedAtMs = nowMs;
+      appendAudit(
+        store,
+        authCtx.user.uid,
+        nextStatus === 'revoked' ? 'revoke_device' : 'reactivate_device',
+        restaurantId,
+        `Dispositivo ${targetDeviceId} -> ${nextStatus}`
+      );
+      writeLicensingStore(licensingStorePath, store);
+      return {
+        ok: true as const,
+        devices: Object.values(billing.devices).sort((a, b) => b.lastSeenAtMs - a.lastSeenAtMs),
+        activeCount: listActiveDevices(billing).length,
+        maxDevices,
+      };
+    });
+
+    if (!outcome.ok) {
+      res.status(409).json({ ok: false, error: outcome.error });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      devices: outcome.devices,
+      activeCount: outcome.activeCount,
+      maxDevices: outcome.maxDevices,
+    });
+  });
+
+  app.post('/api/licensing/device-links/create', async (req: Request, res: Response) => {
+    const authCtx = await authenticateCaller(req, res);
+    if (!authCtx) return;
+
+    const body = req.body as {
+      restaurantId?: unknown;
+      restaurantName?: unknown;
+      role?: unknown;
+      inviteCode?: unknown;
+      ttlMinutes?: unknown;
+    };
+    const restaurantId = typeof body?.restaurantId === 'string' ? body.restaurantId.trim() : '';
+    const restaurantName =
+      typeof body?.restaurantName === 'string' ? body.restaurantName.trim().slice(0, 120) : 'Mi Restaurante';
+    const role = body?.role as UserRole;
+    const inviteCode = typeof body?.inviteCode === 'string' ? body.inviteCode.trim().slice(0, 64) : undefined;
+    const ttlMinutes = typeof body?.ttlMinutes === 'number' ? body.ttlMinutes : 15;
+
+    if (
+      !ID_PATTERN.test(restaurantId) ||
+      restaurantId.startsWith('local_') ||
+      !['admin', 'mesero', 'cocina', 'cajero'].includes(role)
+    ) {
+      res.status(400).json({ ok: false, error: 'Datos inválidos para generar vinculación de dispositivo.' });
+      return;
+    }
+
+    const member = await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
+    if (!member || member.status !== 'active' || member.role !== 'admin') {
+      res.status(403).json({
+        ok: false,
+        error: 'Solo un administrador activo puede generar códigos QR de vinculación.',
+      });
+      return;
+    }
+
+    const record = await withStoreLock(licensingStorePath, () => {
+      const store = readLicensingStore(licensingStorePath);
+      const created = createDeviceLinkInStore({
+        store,
+        restaurantId,
+        restaurantName,
+        role,
+        inviteCode,
+        createdByUid: authCtx.user.uid,
+        ttlMinutes,
+      });
+      writeLicensingStore(licensingStorePath, store);
+      return created;
+    });
+
+    res.json({ ok: true, deviceLink: record });
+  });
+
+  app.post('/api/licensing/device-links/redeem', async (req: Request, res: Response) => {
+    const authCtx = await authenticateCaller(req, res);
+    if (!authCtx) return;
+
+    const body = req.body as {
+      linkCode?: unknown;
+      deviceId?: unknown;
+      deviceLabel?: unknown;
+      userName?: unknown;
+    };
+    const rawLink = typeof body?.linkCode === 'string' ? normalizeCodeInput(body.linkCode) : '';
+    const deviceId = typeof body?.deviceId === 'string' ? body.deviceId.trim() : '';
+    const deviceLabel =
+      typeof body?.deviceLabel === 'string' && body.deviceLabel.trim()
+        ? body.deviceLabel.trim().slice(0, 80)
+        : 'Dispositivo vinculado';
+    const userName =
+      typeof body?.userName === 'string' && body.userName.trim()
+        ? body.userName.trim().slice(0, 100)
+        : 'Usuario';
+
+    if (!rawLink || !ID_PATTERN.test(deviceId)) {
+      res.status(400).json({ ok: false, error: 'Código de vinculación o dispositivo inválido.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const result = await withStoreLock(licensingStorePath, () => {
+      const store = readLicensingStore(licensingStorePath);
+      const link = Object.hasOwn(store.deviceLinkCodes, rawLink)
+        ? store.deviceLinkCodes[rawLink]
+        : undefined;
+      if (!link) {
+        return { ok: false as const, status: 404, error: 'Código de vinculación no encontrado.' };
+      }
+      if (link.usedAtMs) {
+        return {
+          ok: false as const,
+          status: 409,
+          error: 'Este código temporal de vinculación ya fue utilizado (un solo uso).',
+        };
+      }
+      if (nowMs > link.expiresAtMs) {
+        return {
+          ok: false as const,
+          status: 410,
+          error: 'El código de vinculación venció. Genera uno nuevo desde el equipo principal.',
+        };
+      }
+
+      const billing = getOrCreateRestaurantBilling(store, link.restaurantId, {
+        name: link.restaurantName,
+      });
+      const maxDevices = computeRestaurantMaxDevices(billing, store.commercialConfig, nowMs);
+      const existingDev = Object.hasOwn(billing.devices, deviceId)
+        ? billing.devices[deviceId]
+        : undefined;
+      if (existingDev && existingDev.status === 'revoked') {
+        return {
+          ok: false as const,
+          status: 403,
+          error: 'Este dispositivo fue revocado por un administrador.',
+        };
+      }
+      const activeOther = listActiveDevices(billing).filter((d) => d.id !== deviceId);
+      if (activeOther.length >= maxDevices) {
+        return {
+          ok: false as const,
+          status: 409,
+          error: `Límite de ${maxDevices} dispositivo(s) alcanzado. Activa Plan Pro o revoca un dispositivo antiguo.`,
+        };
+      }
+
+      billing.devices[deviceId] = {
+        id: deviceId,
+        restaurantId: link.restaurantId,
+        uid: authCtx.user.uid,
+        userName,
+        role: link.role,
+        deviceLabel,
+        status: 'active',
+        lastSeenAtMs: nowMs,
+        updatedAtMs: nowMs,
+      };
+      billing.updatedAtMs = nowMs;
+
+      link.usedAtMs = nowMs;
+      link.usedByUid = authCtx.user.uid;
+      link.usedDeviceId = deviceId;
+
+      appendAudit(
+        store,
+        authCtx.user.uid,
+        'redeem_device_link',
+        link.restaurantId,
+        `Vinculó dispositivo ${deviceId} (${link.role}) vía código temporal ${link.linkCode}`
+      );
+      writeLicensingStore(licensingStorePath, store);
+
+      return {
+        ok: true as const,
+        restaurantId: link.restaurantId,
+        restaurantName: link.restaurantName,
+        role: link.role,
+        inviteCode: link.inviteCode,
+      };
+    });
+
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      restaurantId: result.restaurantId,
+      restaurantName: result.restaurantName,
+      role: result.role,
+      inviteCode: result.inviteCode,
+    });
+  });
+
+  // ==========================================================
+  // PRIVATE PLATFORM ADMIN CONSOLE ROUTES
+  // Strictly isolated from restaurant admins (/admins/{uid} verified)
+  // Zero access to tenant orders, sales, or operational menus
+  // ==========================================================
+  async function requirePlatformAdmin(req: Request, res: Response): Promise<VerifiedAuthUser | null> {
+    const authCtx = await authenticateCaller(req, res);
+    if (!authCtx) return null;
+    const isAdmin = await fetchPlatformAdminFn(authCtx.user.uid, authCtx.idToken);
+    if (!isAdmin) {
+      res.status(403).json({
+        ok: false,
+        error: 'Acceso restringido exclusivamente al Administrador General de Comandero.',
+      });
+      return null;
+    }
+    return authCtx.user;
+  }
+
+  app.get('/api/platform-admin/overview', async (req: Request, res: Response) => {
+    const adminUser = await requirePlatformAdmin(req, res);
+    if (!adminUser) return;
+
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const page = Math.max(1, Number(req.query.page || 1));
+    const pageSize = Math.max(5, Math.min(50, Number(req.query.pageSize || 15)));
+
+    const store = readLicensingStore(licensingStorePath);
+    const nowMs = Date.now();
+
+    const allRestaurants = Object.values(store.restaurants)
+      .map((b) => toRestaurantBillingSummary(b, store.commercialConfig, nowMs))
+      .filter((r) =>
+        !q
+          ? true
+          : r.restaurantId.toLowerCase().includes(q) ||
+            r.name.toLowerCase().includes(q) ||
+            r.ownerUid.toLowerCase().includes(q)
+      )
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+
+    const allCodes = Object.values(store.licenseCodes)
+      .map((c) => toLicenseCodeSummary(c, nowMs))
+      .filter((c) =>
+        !q
+          ? true
+          : c.codePreview.toLowerCase().includes(q) ||
+            c.targetRestaurantId.toLowerCase().includes(q) ||
+            (c.redeemedRestaurantId || '').toLowerCase().includes(q) ||
+            c.notes.toLowerCase().includes(q)
+      )
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+    const allPayments = store.payments
+      .filter((p) =>
+        !q
+          ? true
+          : p.restaurantId.toLowerCase().includes(q) ||
+            p.nequiReference.toLowerCase().includes(q) ||
+            (p.codePreview || '').toLowerCase().includes(q)
+      );
+
+    const start = (page - 1) * pageSize;
+    res.json({
+      ok: true,
+      serverTimeMs: nowMs,
+      commercialConfig: store.commercialConfig,
+      totals: {
+        restaurants: Object.keys(store.restaurants).length,
+        proActive: allRestaurants.filter(
+          (r) => !r.proRevoked && r.proExpiresAtMs !== null && r.proExpiresAtMs > nowMs
+        ).length,
+        adFreePermanent: allRestaurants.filter((r) => r.adFreePermanent).length,
+        unusedCodes: Object.values(store.licenseCodes).filter((c) => c.status === 'unused').length,
+        paymentsCount: store.payments.length,
+      },
+      pagination: {
+        page,
+        pageSize,
+        totalRestaurants: allRestaurants.length,
+        totalCodes: allCodes.length,
+        totalPayments: allPayments.length,
+        totalAudits: store.auditLog.length,
+      },
+      restaurants: allRestaurants.slice(start, start + pageSize),
+      licenseCodes: allCodes.slice(start, start + pageSize),
+      payments: allPayments.slice(start, start + pageSize),
+      auditLog: store.auditLog.slice(start, start + pageSize),
+    });
+  });
+
+  app.post('/api/platform-admin/codes/generate', async (req: Request, res: Response) => {
+    const adminUser = await requirePlatformAdmin(req, res);
+    if (!adminUser) return;
+
+    const body = req.body as {
+      planTier?: unknown;
+      cycle?: unknown;
+      durationDays?: unknown;
+      grantAdFreePermanent?: unknown;
+      maxDevices?: unknown;
+      targetRestaurantId?: unknown;
+      activationExpiryDays?: unknown;
+      amountCop?: unknown;
+      notes?: unknown;
+      quantity?: unknown;
+    };
+
+    const planTier = body?.planTier === 'local_ad_free' ? 'local_ad_free' : 'pro';
+    const cycle = (['monthly', 'quarterly', 'semiannual', 'annual', 'promo', 'permanent'].includes(
+      String(body?.cycle)
+    )
+      ? String(body?.cycle)
+      : planTier === 'local_ad_free'
+      ? 'permanent'
+      : 'monthly') as LicenseCycle;
+
+    try {
+      const created = await withStoreLock(licensingStorePath, () => {
+        const store = readLicensingStore(licensingStorePath);
+        const batch = generateBatchLicenseCodes({
+          store,
+          actorUid: adminUser.uid,
+          planTier,
+          cycle,
+          durationDays: typeof body?.durationDays === 'number' ? body.durationDays : undefined,
+          grantAdFreePermanent: Boolean(body?.grantAdFreePermanent),
+          maxDevices: typeof body?.maxDevices === 'number' ? body.maxDevices : undefined,
+          targetRestaurantId:
+            typeof body?.targetRestaurantId === 'string' ? body.targetRestaurantId : '*',
+          activationExpiryDays:
+            typeof body?.activationExpiryDays === 'number' ? body.activationExpiryDays : null,
+          amountCop: typeof body?.amountCop === 'number' ? body.amountCop : undefined,
+          notes: typeof body?.notes === 'string' ? body.notes : '',
+          quantity: typeof body?.quantity === 'number' ? body.quantity : 1,
+        });
+        writeLicensingStore(licensingStorePath, store);
+        return batch;
+      });
+      res.json({ ok: true, created });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudieron generar códigos.',
+      });
+    }
+  });
+
+  app.post('/api/platform-admin/codes/revoke', async (req: Request, res: Response) => {
+    const adminUser = await requirePlatformAdmin(req, res);
+    if (!adminUser) return;
+
+    const body = req.body as { codeId?: unknown; reason?: unknown };
+    const codeId = typeof body?.codeId === 'string' ? body.codeId.trim() : '';
+    const reason = typeof body?.reason === 'string' ? body.reason.trim().slice(0, 160) : 'Revocado por plataforma';
+    if (!codeId) {
+      res.status(400).json({ ok: false, error: 'ID de código requerido.' });
+      return;
+    }
+
+    const out = await withStoreLock(licensingStorePath, () => {
+      const store = readLicensingStore(licensingStorePath);
+      const rec = Object.hasOwn(store.licenseCodes, codeId) ? store.licenseCodes[codeId] : undefined;
+      if (!rec) return { ok: false as const, error: 'Código no encontrado.' };
+      if (rec.status === 'redeemed') {
+        return { ok: false as const, error: 'El código ya fue canjeado; revoca la licencia del restaurante directamente.' };
+      }
+      rec.status = 'revoked';
+      rec.revokedAtMs = Date.now();
+      rec.revokedReason = reason;
+      appendAudit(store, adminUser.uid, 'revoke_license_code', rec.id, `Revocó código ${rec.codePreview}: ${reason}`);
+      writeLicensingStore(licensingStorePath, store);
+      return { ok: true as const, codeSummary: toLicenseCodeSummary(rec) };
+    });
+
+    if (!out.ok) {
+      res.status(400).json({ ok: false, error: out.error });
+      return;
+    }
+    res.json({ ok: true, codeSummary: out.codeSummary });
+  });
+
+  app.post('/api/platform-admin/restaurants/license', async (req: Request, res: Response) => {
+    const adminUser = await requirePlatformAdmin(req, res);
+    if (!adminUser) return;
+
+    const body = req.body as {
+      restaurantId?: unknown;
+      restaurantName?: unknown;
+      action?: unknown;
+      days?: unknown;
+      maxDevices?: unknown;
+      reason?: unknown;
+    };
+    const restaurantId = typeof body?.restaurantId === 'string' ? body.restaurantId.trim() : '';
+    const restaurantName =
+      typeof body?.restaurantName === 'string' ? body.restaurantName.trim().slice(0, 120) : '';
+    const action = typeof body?.action === 'string' ? body.action : '';
+
+    if (!ID_PATTERN.test(restaurantId) || restaurantId.startsWith('local_')) {
+      res.status(400).json({ ok: false, error: 'ID de restaurante inválido.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const out = await withStoreLock(licensingStorePath, () => {
+      const store = readLicensingStore(licensingStorePath);
+      const billing = getOrCreateRestaurantBilling(store, restaurantId, {
+        name: restaurantName || undefined,
+      });
+
+      if (action === 'extend_pro' || action === 'assign_trial') {
+        const defaultDays = action === 'assign_trial' ? store.commercialConfig.defaultTrialDays : 30;
+        const days = Math.max(1, Math.min(3650, Math.round(Number(body?.days ?? defaultDays))));
+        const base =
+          !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs
+            ? billing.proExpiresAtMs
+            : nowMs;
+        billing.proExpiresAtMs = base + days * DAY_MS;
+        billing.proRevoked = false;
+        if (action === 'assign_trial') billing.trialAssigned = true;
+        appendAudit(
+          store,
+          adminUser.uid,
+          action,
+          restaurantId,
+          `${action === 'assign_trial' ? 'Prueba gratuita' : 'Extensión Pro'} +${days} días`
+        );
+      } else if (action === 'grant_ad_free') {
+        billing.adFreePermanent = true;
+        billing.adFreePaymentRef = billing.adFreePaymentRef || 'ADMIN-GRANT';
+        appendAudit(store, adminUser.uid, 'grant_ad_free', restaurantId, 'Otorgó eliminación permanente de anuncios');
+      } else if (action === 'revoke_ad_free') {
+        billing.adFreePermanent = false;
+        billing.revocationEpoch += 1;
+        appendAudit(store, adminUser.uid, 'revoke_ad_free', restaurantId, 'Revocó estado sin anuncios permanente');
+      } else if (action === 'revoke_pro') {
+        billing.proRevoked = true;
+        billing.proExpiresAtMs = null;
+        billing.revocationEpoch += 1;
+        appendAudit(
+          store,
+          adminUser.uid,
+          'revoke_pro',
+          restaurantId,
+          `Revocó Plan Pro (${typeof body?.reason === 'string' ? body.reason : 'sin motivo'})`
+        );
+      } else if (action === 'set_max_devices') {
+        const maxDev = Math.max(1, Math.min(25, Math.round(Number(body?.maxDevices ?? 5))));
+        billing.maxDevicesOverride = maxDev;
+        appendAudit(store, adminUser.uid, 'set_max_devices', restaurantId, `Fijó límite en ${maxDev} dispositivos`);
+      } else {
+        return { ok: false as const, error: 'Acción administrativa no reconocida.' };
+      }
+
+      billing.updatedAtMs = nowMs;
+      writeLicensingStore(licensingStorePath, store);
+      return {
+        ok: true as const,
+        restaurant: toRestaurantBillingSummary(billing, store.commercialConfig, nowMs),
+      };
+    });
+
+    if (!out.ok) {
+      res.status(400).json({ ok: false, error: out.error });
+      return;
+    }
+    res.json({ ok: true, restaurant: out.restaurant });
+  });
+
+  app.post('/api/platform-admin/config', async (req: Request, res: Response) => {
+    const adminUser = await requirePlatformAdmin(req, res);
+    if (!adminUser) return;
+
+    const body = req.body as Partial<CommercialConfig>;
+    const updated = await withStoreLock(licensingStorePath, () => {
+      const store = readLicensingStore(licensingStorePath);
+      store.commercialConfig = normalizeCommercialConfig({
+        ...store.commercialConfig,
+        ...body,
+        freePlan: {
+          ...store.commercialConfig.freePlan,
+          ...(body.freePlan || {}),
+        },
+        localAdFreePlan: {
+          ...store.commercialConfig.localAdFreePlan,
+          ...(body.localAdFreePlan || {}),
+        },
+        proPlan: {
+          ...store.commercialConfig.proPlan,
+          ...(body.proPlan || {}),
+        },
+        updatedAtMs: Date.now(),
+      });
+      appendAudit(
+        store,
+        adminUser.uid,
+        'update_commercial_config',
+        'commercialConfig',
+        `Actualizó tarifas: Local=${store.commercialConfig.localAdFreePlan.priceCop}, ProMes=${store.commercialConfig.proPlan.monthlyPriceCop}, MaxDisp=${store.commercialConfig.proPlan.maxDevices}`
+      );
+      writeLicensingStore(licensingStorePath, store);
+      return store.commercialConfig;
+    });
+
+    res.json({ ok: true, commercialConfig: updated });
+  });
+
+  return app;
+}
+
+async function startServer() {
+  const app = createServerApp();
   const isProd = process.env.NODE_ENV === 'production';
+
+  if (isProd && !getPersistentEntitlementSecret()) {
+    console.warn(
+      'Advertencia de seguridad: PAYMENT_ENTITLEMENT_SECRET no está configurado o es menor a 32 caracteres.'
+    );
+  }
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -255,7 +1868,15 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+const isEntrypoint =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(import.meta.dirname, 'server.ts');
+
+if (isEntrypoint) {
+  startServer().catch(() => {
+    console.error('Error iniciando el servidor de Comandero.');
+    process.exit(1);
+  });
+}

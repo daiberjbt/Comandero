@@ -6,12 +6,13 @@ export function generateReceiptPDF(
   order: OrderRecord,
   restaurant: RestaurantConfig,
   format: PrintFormat = restaurant.printFormat,
-  isPreBill = false
+  isPreBill = false,
+  options?: { pendingSync?: boolean }
 ): void {
   const widthMm = format === '58mm' ? 58 : format === '80mm' ? 80 : 215.9;
   const activeItems = order.items.filter((i) => i.kitchenStatus !== 'cancelled');
   const estimatedHeightMm =
-    format === 'letter' ? 279.4 : Math.max(135, 95 + activeItems.length * 10 + order.payments.length * 7);
+    format === 'letter' ? 279.4 : Math.max(145, 105 + activeItems.length * 10 + order.payments.length * 7);
 
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -58,7 +59,14 @@ export function generateReceiptPDF(
   y += 1;
   divider();
 
-  centerText(isPreBill ? 'CUENTA DE COBRO (PRE-CUENTA)' : 'COMPROBANTE DE PAGO', baseFont + 0.5, true);
+  centerText(
+    isPreBill ? 'CUENTA DE COBRO (DOCUMENTO INTERNO)' : 'COMPROBANTE DE CONTROL INTERNO',
+    baseFont + 0.5,
+    true
+  );
+  if (options?.pendingSync) {
+    centerText('PENDIENTE DE SINCRONIZACIÓN EN LA NUBE', baseFont - 0.5, true);
+  }
   rowText(`Pedido #${order.orderNumber}`, formatDateTimeCO(order.closedAtMs || order.openedAtMs));
   rowText(
     order.tableName ? `Mesa: ${order.tableName}` : order.orderType === 'takeaway' ? 'Para llevar' : 'Atención directa',
@@ -83,7 +91,14 @@ export function generateReceiptPDF(
   if (order.discount > 0) {
     rowText('Descuento', `-${formatCOP(order.discount)}`);
   }
-  if (order.tax > 0) {
+  const hasExplicitBreakdown =
+    typeof order.ivaTax === 'number' || typeof order.incTax === 'number';
+  const ivaVal = hasExplicitBreakdown ? order.ivaTax || 0 : 0;
+  const incVal = hasExplicitBreakdown ? order.incTax || 0 : 0;
+  if (hasExplicitBreakdown && (ivaVal > 0 || incVal > 0)) {
+    if (ivaVal > 0) rowText(`IVA (${restaurant.taxRate || 0}%)`, formatCOP(ivaVal));
+    if (incVal > 0) rowText(`INC (${restaurant.incRate || 0}%)`, formatCOP(incVal));
+  } else if (order.tax > 0) {
     rowText(`Impuestos (${(restaurant.taxRate || 0) + (restaurant.incRate || 0)}%)`, formatCOP(order.tax));
   }
   if (order.tip > 0) {
@@ -110,7 +125,7 @@ export function generateReceiptPDF(
   y += 2;
   divider();
   centerText(
-    'Documento de control interno. NO reemplaza la factura electrónica de venta validada ante la DIAN.',
+    'DOCUMENTO DE CONTROL INTERNO — NO ES FACTURA ELECTRÓNICA DE VENTA NI DOCUMENTO EQUIVALENTE DIAN.',
     baseFont - 1.2
   );
   centerText('¡Gracias por su visita!', baseFont, true);
@@ -123,12 +138,16 @@ export function printReceiptBrowser(
   order: OrderRecord,
   restaurant: RestaurantConfig,
   format: PrintFormat = restaurant.printFormat,
-  isPreBill = false
+  isPreBill = false,
+  options?: { pendingSync?: boolean }
 ): void {
-  const widthCss = format === '58mm' ? '58mm' : format === '80mm' ? '80mm' : '210mm';
+  const safeFmt: PrintFormat =
+    format === '58mm' || format === '80mm' || format === 'letter' ? format : '80mm';
+  const widthCss = safeFmt === '58mm' ? '58mm' : safeFmt === '80mm' ? '80mm' : '210mm';
   const activeItems = order.items.filter((i) => i.kitchenStatus !== 'cancelled');
 
   const printFrame = document.createElement('iframe');
+  printFrame.setAttribute('sandbox', 'allow-same-origin allow-modals');
   printFrame.style.position = 'fixed';
   printFrame.style.right = '0';
   printFrame.style.bottom = '0';
@@ -138,7 +157,12 @@ export function printReceiptBrowser(
   document.body.appendChild(printFrame);
 
   const esc = (s: string) =>
-    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
 
   const itemsHtml = activeItems
     .map(
@@ -170,9 +194,10 @@ export function printReceiptBrowser(
   <html lang="es">
     <head>
       <meta charset="utf-8" />
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';" />
       <style>
         @page { margin: 4mm; size: ${widthCss} auto; }
-        body { font-family: 'Inter', monospace, sans-serif; width: ${widthCss}; margin: 0 auto; font-size: ${format === '58mm' ? '11px' : '12px'}; color: #111; }
+        body { font-family: 'Inter', monospace, sans-serif; width: ${widthCss}; margin: 0 auto; font-size: ${safeFmt === '58mm' ? '11px' : '12px'}; color: #111; }
         .center { text-align: center; }
         .bold { font-weight: 700; }
         .hr { border-top: 1px dashed #666; margin: 6px 0; }
@@ -188,7 +213,8 @@ export function printReceiptBrowser(
       ${restaurant.address ? `<div class="center">${esc(restaurant.address)}</div>` : ''}
       ${restaurant.phone ? `<div class="center">Tel: ${esc(restaurant.phone)}</div>` : ''}
       <div class="hr"></div>
-      <div class="center bold">${isPreBill ? 'CUENTA DE COBRO' : 'COMPROBANTE DE PAGO'}</div>
+      <div class="center bold">${isPreBill ? 'CUENTA DE COBRO (INTERNO)' : 'COMPROBANTE DE CONTROL INTERNO'}</div>
+      ${options?.pendingSync ? `<div class="center bold" style="font-size:10px;margin:2px 0;">PENDIENTE DE SINCRONIZACIÓN</div>` : ''}
       <div class="row"><span>Pedido #${order.orderNumber}</span><span>${esc(formatDateTimeCO(order.closedAtMs || order.openedAtMs))}</span></div>
       <div class="row"><span>${esc(order.tableName || (order.orderType === 'takeaway' ? 'Para llevar' : 'Directo'))}</span><span>${esc(order.waiterName)}</span></div>
       <div class="hr"></div>
@@ -196,12 +222,18 @@ export function printReceiptBrowser(
       <div class="hr"></div>
       <div class="row"><span>Subtotal</span><span class="num">${esc(formatCOP(order.subtotal))}</span></div>
       ${order.discount > 0 ? `<div class="row"><span>Descuento</span><span class="num">-${esc(formatCOP(order.discount))}</span></div>` : ''}
-      ${order.tax > 0 ? `<div class="row"><span>Impuestos</span><span class="num">${esc(formatCOP(order.tax))}</span></div>` : ''}
+      ${
+        typeof order.ivaTax === 'number' || typeof order.incTax === 'number'
+          ? `${(order.ivaTax || 0) > 0 ? `<div class="row"><span>IVA (${restaurant.taxRate || 0}%)</span><span class="num">${esc(formatCOP(order.ivaTax || 0))}</span></div>` : ''}${(order.incTax || 0) > 0 ? `<div class="row"><span>INC (${restaurant.incRate || 0}%)</span><span class="num">${esc(formatCOP(order.incTax || 0))}</span></div>` : ''}`
+          : order.tax > 0
+          ? `<div class="row"><span>Impuestos</span><span class="num">${esc(formatCOP(order.tax))}</span></div>`
+          : ''
+      }
       ${order.tip > 0 ? `<div class="row"><span>Propina voluntaria</span><span class="num">${esc(formatCOP(order.tip))}</span></div>` : ''}
       <div class="row bold"><span>TOTAL</span><span class="num">${esc(formatCOP(order.total))}</span></div>
       ${order.payments.length > 0 ? `<div class="hr"></div>${paymentsHtml}` : ''}
       <div class="hr"></div>
-      <div class="disclaimer">Documento interno de control. No es factura electrónica válida ante la DIAN.</div>
+      <div class="disclaimer">DOCUMENTO DE CONTROL INTERNO. NO reemplaza factura electrónica de venta ni documento equivalente DIAN.</div>
     </body>
   </html>`;
 

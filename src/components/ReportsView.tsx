@@ -20,6 +20,8 @@ export const ReportsView: React.FC<{
   const [customEnd, setCustomEnd] = useState(() => new Date().toISOString().slice(0, 10));
   const [cloudLoading, setCloudLoading] = useState(false);
   const [cloudFeedback, setCloudFeedback] = useState('');
+  const [historyCursorMs, setHistoryCursorMs] = useState<number | null>(null);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
 
   const { startMs, endMs } = useMemo(() => {
     const now = new Date();
@@ -143,12 +145,22 @@ export const ReportsView: React.FC<{
     );
   };
 
-  const handlePullCloud = async () => {
+  const handlePullCloud = async (loadMore = false) => {
     setCloudLoading(true);
     setCloudFeedback('');
     try {
-      const count = await pullHistoricalOrders(startMs, endMs);
-      setCloudFeedback(`Se sincronizaron ${count} pedidos históricos del rango seleccionado.`);
+      const page = await pullHistoricalOrders(
+        startMs,
+        endMs,
+        loadMore ? historyCursorMs : null
+      );
+      setHistoryHasMore(page.hasMore);
+      setHistoryCursorMs(page.nextCursorMs);
+      setCloudFeedback(
+        page.orders.length > 0
+          ? `Se sincronizaron ${page.orders.length} pedidos históricos${page.hasMore ? ' (hay más páginas disponibles)' : ''}.`
+          : 'No se encontraron pedidos históricos adicionales en este rango.'
+      );
     } catch (err) {
       setCloudFeedback(err instanceof Error ? err.message : 'Error descargando histórico');
     } finally {
@@ -160,7 +172,7 @@ export const ReportsView: React.FC<{
     <div className="space-y-6">
       <KpiHeaderRow
         title="Reportes y estadísticas"
-        subtitle="Métricas locales de ventas, productos y métodos de pago."
+        subtitle="Resumen de ventas, platos y medios de pago."
         onNavigate={onNavigate}
         onOpenConflicts={onOpenConflicts}
         showKpis={false}
@@ -168,14 +180,25 @@ export const ReportsView: React.FC<{
 
       <div className="flex flex-wrap items-center justify-end gap-2 no-print">
         {isCloudLinked && isOnline && (
-          <button
-            disabled={cloudLoading}
-            onClick={handlePullCloud}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E6E0D4] dark:border-[#35302A] text-xs font-semibold"
-          >
-            <CloudDownload className="w-4 h-4 text-[#D99B16]" />
-            <span>{cloudLoading ? 'Consultando...' : 'Sincronizar histórico'}</span>
-          </button>
+          <>
+            <button
+              disabled={cloudLoading}
+              onClick={() => handlePullCloud(false)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E6E0D4] dark:border-[#35302A] text-xs font-semibold"
+            >
+              <CloudDownload className="w-4 h-4 text-[#D99B16]" />
+              <span>{cloudLoading ? 'Consultando...' : 'Traer historial guardado'}</span>
+            </button>
+            {historyHasMore && historyCursorMs !== null && (
+              <button
+                disabled={cloudLoading}
+                onClick={() => handlePullCloud(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-[#FEF3C7] text-[#92400E] border border-[#F5C64A]/50 text-xs font-semibold"
+              >
+                <span>{cloudLoading ? 'Cargando...' : 'Cargar más'}</span>
+              </button>
+            )}
+          </>
         )}
         <button
           onClick={handleExportCsv}

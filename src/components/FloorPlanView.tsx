@@ -1,18 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowRightLeft,
-  BellRing,
   Check,
   Clock,
   Copy,
-  CreditCard,
-  Edit2,
   Expand,
   Grid3X3,
   LayoutGrid,
   List,
   Maximize2,
-  Merge,
   Minimize2,
   Minus,
   Plus,
@@ -20,7 +15,6 @@ import {
   Save,
   Search,
   Settings,
-  ShoppingBag,
   Sparkles,
   Trash2,
   Undo2,
@@ -38,142 +32,18 @@ import type {
 import { formatCOP, formatDuration, generateLocalId } from '../utils/currency';
 import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
-
-const STATUS_META: Record<
-  TableStatus,
-  {
-    label: string;
-    innerBg: string;
-    outerRing: string;
-    text: string;
-    dot: string;
-  }
-> = {
-  available: {
-    label: 'Libre',
-    innerBg: 'bg-[#EAE5DC] dark:bg-[#2E2A25]',
-    outerRing: 'border-transparent',
-    text: 'text-[#1C1917] dark:text-[#F4EFE6]',
-    dot: 'bg-[#DDD6C9]',
-  },
-  occupied: {
-    label: 'Ocupada',
-    innerBg: 'bg-[#D8EAD6] dark:bg-[#1E3926]',
-    outerRing: 'border-2 border-[#D9A73E] bg-white/40 dark:bg-transparent',
-    text: 'text-[#1C1917] dark:text-emerald-50',
-    dot: 'bg-[#C4DEC1]',
-  },
-  preparing: {
-    label: 'Preparando',
-    innerBg: 'bg-[#FEF0C3] dark:bg-[#493A15]',
-    outerRing: 'border-2 border-[#E5A820]',
-    text: 'text-[#1C1917] dark:text-amber-50',
-    dot: 'bg-[#FCD34D]',
-  },
-  ready: {
-    label: 'Listo',
-    innerBg: 'bg-[#DFF1FD] dark:bg-sky-950/60',
-    outerRing: 'border-2 border-[#38BDF8]',
-    text: 'text-[#1C1917] dark:text-sky-50',
-    dot: 'bg-[#7DD3FC]',
-  },
-  pending_payment: {
-    label: 'Por cobrar',
-    innerBg: 'bg-[#FFD768] dark:bg-[#664C12]',
-    outerRing: 'border-2 border-[#C88A14]',
-    text: 'text-[#1C1917] dark:text-amber-50',
-    dot: 'bg-[#FFD768]',
-  },
-  out_of_service: {
-    label: 'Fuera servicio',
-    innerBg: 'bg-[#E5E0D7] dark:bg-[#262320] opacity-70',
-    outerRing: 'border border-dashed border-[#B5ADA0]',
-    text: 'text-[#575049] dark:text-[#A8A095]',
-    dot: 'bg-[#B5ADA0]',
-  },
-  reserved: {
-    label: 'Reservada',
-    innerBg: 'bg-[#ECE4FB] dark:bg-[#2F2544]',
-    outerRing: 'border-2 border-[#9F84EA]',
-    text: 'text-[#1C1917] dark:text-purple-50',
-    dot: 'bg-[#C4B5FD]',
-  },
-};
-
-const LOGICAL_WIDTH = 1040;
-const LOGICAL_HEIGHT = 640;
-
-function clamp(val: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, val));
-}
-
-function renderTableChairs(node: TableNode) {
-  if (node.kind !== 'table' || node.capacity <= 0) return null;
-  const count = Math.min(node.capacity, 10);
-  const chairs: React.ReactNode[] = [];
-  const chairCls =
-    'absolute bg-[#E8E3D9] dark:bg-[#3B362F] border border-[#C6BFB2] dark:border-[#554E45] rounded-[6px] pointer-events-none';
-
-  if (node.shape === 'circle') {
-    const cx = node.width / 2;
-    const cy = node.height / 2;
-    const rx = node.width / 2 + 12;
-    const ry = node.height / 2 + 12;
-    for (let i = 0; i < count; i++) {
-      const angle = (i / count) * Math.PI * 2 - Math.PI / 2;
-      const x = cx + Math.cos(angle) * rx - 12;
-      const y = cy + Math.sin(angle) * ry - 7;
-      const deg = (angle * 180) / Math.PI + 90;
-      chairs.push(
-        <span
-          key={i}
-          style={{ left: x, top: y, width: 24, height: 14, transform: `rotate(${deg}deg)` }}
-          className={chairCls}
-        />
-      );
-    }
-    return chairs;
-  }
-
-  if (count <= 2) {
-    chairs.push(
-      <span key="l" style={{ left: -16, top: node.height / 2 - 12, width: 12, height: 24 }} className={chairCls} />,
-      <span key="r" style={{ right: -16, top: node.height / 2 - 12, width: 12, height: 24 }} className={chairCls} />
-    );
-    return chairs;
-  }
-
-  if (count <= 4) {
-    chairs.push(
-      <span key="t" style={{ left: node.width / 2 - 12, top: -15, width: 24, height: 12 }} className={chairCls} />,
-      <span key="b" style={{ left: node.width / 2 - 12, bottom: -15, width: 24, height: 12 }} className={chairCls} />,
-      <span key="l" style={{ left: -16, top: node.height / 2 - 12, width: 12, height: 24 }} className={chairCls} />,
-      <span key="r" style={{ right: -16, top: node.height / 2 - 12, width: 12, height: 24 }} className={chairCls} />
-    );
-    return chairs;
-  }
-
-  const topCount = count >= 8 ? 3 : 2;
-  const bottomCount = count >= 7 ? (count >= 8 ? 3 : 2) : 2;
-
-  for (let i = 0; i < topCount; i++) {
-    const pos = ((i + 1) / (topCount + 1)) * node.width - 12;
-    chairs.push(
-      <span key={`t_${i}`} style={{ left: pos, top: -15, width: 24, height: 12 }} className={chairCls} />
-    );
-  }
-  for (let i = 0; i < bottomCount; i++) {
-    const pos = ((i + 1) / (bottomCount + 1)) * node.width - 12;
-    chairs.push(
-      <span key={`b_${i}`} style={{ left: pos, bottom: -15, width: 24, height: 12 }} className={chairCls} />
-    );
-  }
-  chairs.push(
-    <span key="l" style={{ left: -16, top: node.height / 2 - 12, width: 12, height: 24 }} className={chairCls} />,
-    <span key="r" style={{ right: -16, top: node.height / 2 - 12, width: 12, height: 24 }} className={chairCls} />
-  );
-  return chairs;
-}
+import { SpaceManagerModal } from './floorplan/SpaceManagerModal';
+import { TableCanvasNode } from './floorplan/TableCanvasNode';
+import { TableInspectorModal } from './floorplan/TableInspectorModal';
+import {
+  canDeleteFloorNode,
+  canDeleteZone,
+  clamp,
+  clampPanToViewport,
+  LOGICAL_HEIGHT,
+  LOGICAL_WIDTH,
+  STATUS_META,
+} from './floorplan/floorPlanConstants';
 
 export const FloorPlanView: React.FC<{
   onOpenOrder: (orderId: string) => void;
@@ -223,11 +93,16 @@ export const FloorPlanView: React.FC<{
   const [editingSpaceName, setEditingSpaceName] = useState('');
   const [confirmDeleteZoneId, setConfirmDeleteZoneId] = useState<string | null>(null);
   const [zoneError, setZoneError] = useState('');
+  const [deleteNodeError, setDeleteNodeError] = useState('');
+  const [confirmDiscardEdit, setConfirmDiscardEdit] = useState(false);
+  const [isUserPanAdjusted, setIsUserPanAdjusted] = useState(false);
 
   // Operation mode selected table modal / sheet
   const [inspectedTableId, setInspectedTableId] = useState<string | null>(null);
   const [guestPromptCount, setGuestPromptCount] = useState(2);
   const [transferMode, setTransferMode] = useState<'transfer' | 'merge' | null>(null);
+  const [tableActionBusy, setTableActionBusy] = useState(false);
+  const [tableActionError, setTableActionError] = useState('');
 
   // Pointer drag / pan / pinch refs
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -313,6 +188,11 @@ export const FloorPlanView: React.FC<{
     [draftTables, selectedEditId]
   );
 
+  const selectedDeleteBlockedReason = useMemo(
+    () => (selectedEditNode ? canDeleteFloorNode(selectedEditNode) : ''),
+    [selectedEditNode]
+  );
+
   const inspectedTable = useMemo(
     () => tables.find((t) => t.id === inspectedTableId) || null,
     [tables, inspectedTableId]
@@ -368,6 +248,7 @@ export const FloorPlanView: React.FC<{
   // Auto-fit when zone switches, view layout switches back to canvas, or container resizes
   useEffect(() => {
     userAdjustedViewportRef.current = false;
+    setIsUserPanAdjusted(false);
   }, [effectiveZoneId, viewLayout]);
 
   useEffect(() => {
@@ -391,6 +272,7 @@ export const FloorPlanView: React.FC<{
 
   const handleFitView = () => {
     userAdjustedViewportRef.current = false;
+    setIsUserPanAdjusted(false);
     fitZoneToViewport(zoneNodes);
   };
 
@@ -406,6 +288,7 @@ export const FloorPlanView: React.FC<{
       if (selectedEditId && !last.some((t) => t.id === selectedEditId)) {
         setSelectedEditId(null);
       }
+      setDeleteNodeError('');
       return prev.slice(0, -1);
     });
   };
@@ -419,6 +302,8 @@ export const FloorPlanView: React.FC<{
     setStatusFilter('all');
     setSearchQuery('');
     setZoneError('');
+    setDeleteNodeError('');
+    setConfirmDiscardEdit(false);
     setConfirmDeleteZoneId(null);
     setEditMode(true);
   };
@@ -429,6 +314,8 @@ export const FloorPlanView: React.FC<{
     setUndoStack([]);
     setSelectedEditId(null);
     setZoneError('');
+    setDeleteNodeError('');
+    setConfirmDiscardEdit(false);
     setConfirmDeleteZoneId(null);
   };
 
@@ -562,6 +449,7 @@ export const FloorPlanView: React.FC<{
           pan0: { ...pan },
         };
         userAdjustedViewportRef.current = true;
+        setIsUserPanAdjusted(true);
       }
       return;
     }
@@ -570,6 +458,7 @@ export const FloorPlanView: React.FC<{
     const clickedBg = e.target === e.currentTarget || target.dataset.canvasBg === 'true';
     if (editMode && clickedBg) {
       setSelectedEditId(null);
+      setDeleteNodeError('');
     }
 
     // In operation mode, allow panning starting anywhere on canvas (including over tables)
@@ -588,48 +477,54 @@ export const FloorPlanView: React.FC<{
     }
   };
 
-  const handleNodePointerDown = (e: React.PointerEvent, node: TableNode) => {
-    if (!editMode) {
-      // Let canvas handle potential pan while tracking pointer tap
-      return;
-    }
-    e.stopPropagation();
-    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (activePointersRef.current.size >= 2) return;
+  const handleNodePointerDown = useCallback(
+    (e: React.PointerEvent, node: TableNode) => {
+      if (!editMode) {
+        return;
+      }
+      e.stopPropagation();
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activePointersRef.current.size >= 2) return;
 
-    setSelectedEditId(node.id);
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    dragStateRef.current = {
-      type: 'node',
-      nodeId: node.id,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      origX: node.x,
-      origY: node.y,
-      origW: node.width,
-      origH: node.height,
-      didMove: false,
-      undoSaved: false,
-    };
-  };
+      setSelectedEditId(node.id);
+      setDeleteNodeError('');
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      dragStateRef.current = {
+        type: 'node',
+        nodeId: node.id,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origX: node.x,
+        origY: node.y,
+        origW: node.width,
+        origH: node.height,
+        didMove: false,
+        undoSaved: false,
+      };
+    },
+    [editMode]
+  );
 
-  const handleResizePointerDown = (e: React.PointerEvent, node: TableNode) => {
-    if (!editMode) return;
-    e.stopPropagation();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    dragStateRef.current = {
-      type: 'resize',
-      nodeId: node.id,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      origX: node.x,
-      origY: node.y,
-      origW: node.width,
-      origH: node.height,
-      didMove: false,
-      undoSaved: false,
-    };
-  };
+  const handleResizePointerDown = useCallback(
+    (e: React.PointerEvent, node: TableNode) => {
+      if (!editMode) return;
+      e.stopPropagation();
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      dragStateRef.current = {
+        type: 'resize',
+        nodeId: node.id,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origX: node.x,
+        origY: node.y,
+        origW: node.width,
+        origH: node.height,
+        didMove: false,
+        undoSaved: false,
+      };
+    },
+    [editMode]
+  );
 
   const handlePointerMove = (e: React.PointerEvent) => {
     if (activePointersRef.current.has(e.pointerId)) {
@@ -641,10 +536,16 @@ export const FloorPlanView: React.FC<{
       if (!metrics) return;
       const p = pinchStateRef.current;
       const nextZoom = clamp(Number((p.zoom0 * (metrics.dist / p.dist0)).toFixed(2)), 0.4, 1.8);
-      const nextPanX = Math.round(metrics.mid.x - ((p.mid0.x - p.pan0.x) / p.zoom0) * nextZoom);
-      const nextPanY = Math.round(metrics.mid.y - ((p.mid0.y - p.pan0.y) / p.zoom0) * nextZoom);
+      const rawPan = {
+        x: Math.round(metrics.mid.x - ((p.mid0.x - p.pan0.x) / p.zoom0) * nextZoom),
+        y: Math.round(metrics.mid.y - ((p.mid0.y - p.pan0.y) / p.zoom0) * nextZoom),
+      };
+      const rect = viewportRef.current?.getBoundingClientRect();
+      const clampedPan = rect
+        ? clampPanToViewport(rawPan, nextZoom, rect.width, rect.height)
+        : rawPan;
       setZoom(nextZoom);
-      setPan({ x: nextPanX, y: nextPanY });
+      setPan(clampedPan);
       suppressNextTapRef.current = true;
       return;
     }
@@ -654,15 +555,21 @@ export const FloorPlanView: React.FC<{
 
     const dx = e.clientX - drag.startClientX;
     const dy = e.clientY - drag.startClientY;
-    if (Math.hypot(dx, dy) > 5) {
+    const moveThreshold = drag.type === 'pan' && !editMode ? 8 : 4;
+    if (Math.hypot(dx, dy) > moveThreshold) {
       drag.didMove = true;
     }
 
     if (drag.type === 'pan') {
       if (drag.didMove) {
         userAdjustedViewportRef.current = true;
+        setIsUserPanAdjusted(true);
         suppressNextTapRef.current = true;
-        setPan({ x: drag.origX + dx, y: drag.origY + dy });
+        const rect = viewportRef.current?.getBoundingClientRect();
+        const rawPan = { x: drag.origX + dx, y: drag.origY + dy };
+        setPan(
+          rect ? clampPanToViewport(rawPan, zoom, rect.width, rect.height) : rawPan
+        );
       }
       return;
     }
@@ -744,22 +651,6 @@ export const FloorPlanView: React.FC<{
     setZoneError('');
   };
 
-  const canDeleteZone = (zoneId: string, zoneList: ZoneDefinition[], tableList: TableNode[]) => {
-    if (zoneList.length <= 1) {
-      return 'Debe quedar al menos un espacio en el plano.';
-    }
-    const busy = tableList.some(
-      (t) =>
-        t.zoneId === zoneId &&
-        t.kind === 'table' &&
-        (Boolean(t.currentOrderId) || t.status !== 'available')
-    );
-    if (busy) {
-      return 'No puedes eliminar este espacio porque tiene mesas ocupadas o con pedidos activos.';
-    }
-    return '';
-  };
-
   const executeDeleteDraftZone = (zoneId: string) => {
     const err = canDeleteZone(zoneId, draftZones, draftTables);
     if (err) {
@@ -827,16 +718,52 @@ export const FloorPlanView: React.FC<{
 
   const deleteSelectedNode = () => {
     if (!selectedEditNode) return;
+    const blocked = canDeleteFloorNode(selectedEditNode);
+    if (blocked) {
+      setDeleteNodeError(blocked);
+      return;
+    }
+    setDeleteNodeError('');
     pushUndoSnapshot(draftTables);
     setDraftTables((prev) => prev.filter((t) => t.id !== selectedEditNode.id));
     setSelectedEditId(null);
   };
 
-  const openTableModal = (node: TableNode) => {
+  const openTableModal = useCallback((node: TableNode) => {
     setInspectedTableId(node.id);
     setGuestPromptCount(node.guestCount || node.capacity || 2);
     setTransferMode(null);
-  };
+    setTableActionError('');
+    setTableActionBusy(false);
+  }, []);
+
+  const handleCanvasNodeTap = useCallback(
+    (node: TableNode) => {
+      if (suppressNextTapRef.current) return;
+      if (!editMode) {
+        openTableModal(node);
+      }
+    },
+    [editMode, openTableModal]
+  );
+
+  const handleRotateCanvasNode = useCallback(
+    (node: TableNode) => {
+      pushUndoSnapshot(draftTables);
+      setDraftTables((prev) =>
+        prev.map((t) => (t.id === node.id ? { ...t, rotation: (t.rotation + 45) % 360 } : t))
+      );
+    },
+    [draftTables, pushUndoSnapshot]
+  );
+
+  const orderTotalsById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const o of orders) {
+      map.set(o.id, o.total);
+    }
+    return map;
+  }, [orders]);
 
   const searchLower = searchQuery.trim().toLowerCase();
 
@@ -911,9 +838,14 @@ export const FloorPlanView: React.FC<{
                 <button
                   type="button"
                   onClick={() => {
+                    if (undoStack.length > 0) {
+                      setConfirmDiscardEdit(true);
+                      return;
+                    }
                     setEditMode(false);
                     setUndoStack([]);
                     setSelectedEditId(null);
+                    setDeleteNodeError('');
                   }}
                   className="px-3.5 py-2 rounded-2xl border border-[#E6E0D4] dark:border-[#35302A] bg-white dark:bg-[#26221E] text-xs font-semibold"
                 >
@@ -1058,9 +990,48 @@ export const FloorPlanView: React.FC<{
         {zoneError && !spaceModalOpen && (
           <div className="rounded-xl bg-[#FDECEC] border border-[#FCA5A5] text-[#991B1B] px-3.5 py-2 text-xs font-medium flex items-center justify-between gap-2">
             <span>{zoneError}</span>
-            <button type="button" onClick={() => setZoneError('')}>
+            <button type="button" onClick={() => setZoneError('')} aria-label="Cerrar aviso">
               <X className="w-3.5 h-3.5" />
             </button>
+          </div>
+        )}
+
+        {editMode && deleteNodeError && (
+          <div className="rounded-xl bg-[#FDECEC] border border-[#FCA5A5] text-[#991B1B] px-3.5 py-2 text-xs font-medium flex items-center justify-between gap-2">
+            <span>{deleteNodeError}</span>
+            <button type="button" onClick={() => setDeleteNodeError('')} aria-label="Cerrar aviso">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {editMode && confirmDiscardEdit && (
+          <div className="rounded-xl bg-[#FFFBEB] dark:bg-[#2E2616] border border-[#FFD768] px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-[#1C1917] dark:text-[#F4EFE6]">
+              Tienes cambios sin guardar en el plano. ¿Deseas descartarlos?
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscardEdit(false)}
+                className="px-3 py-1 rounded-lg bg-white dark:bg-[#201D1A] border border-[#E6E0D4] dark:border-[#35302A] font-medium"
+              >
+                Seguir editando
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDiscardEdit(false);
+                  setEditMode(false);
+                  setUndoStack([]);
+                  setSelectedEditId(null);
+                  setDeleteNodeError('');
+                }}
+                className="px-3 py-1 rounded-lg bg-[#991B1B] text-white font-semibold"
+              >
+                Sí, descartar
+              </button>
+            </div>
           </div>
         )}
 
@@ -1276,10 +1247,16 @@ export const FloorPlanView: React.FC<{
                   type="button"
                   onClick={() => {
                     userAdjustedViewportRef.current = true;
-                    setZoom((z) => Math.max(0.4, Number((z - 0.1).toFixed(2))));
+                    setIsUserPanAdjusted(true);
+                    const nextZ = Math.max(0.4, Number((zoom - 0.1).toFixed(2)));
+                    setZoom(nextZ);
+                    const rect = viewportRef.current?.getBoundingClientRect();
+                    if (rect) {
+                      setPan((p) => clampPanToViewport(p, nextZ, rect.width, rect.height));
+                    }
                   }}
                   aria-label="Alejar"
-                  className="w-8 h-8 rounded-xl bg-[#F3EFE7] dark:bg-[#292521] flex items-center justify-center text-[#1C1917] dark:text-[#F4EFE6]"
+                  className="w-9 h-9 rounded-xl bg-[#F3EFE7] dark:bg-[#292521] flex items-center justify-center text-[#1C1917] dark:text-[#F4EFE6]"
                 >
                   <Minus className="w-4 h-4" />
                 </button>
@@ -1290,10 +1267,16 @@ export const FloorPlanView: React.FC<{
                   type="button"
                   onClick={() => {
                     userAdjustedViewportRef.current = true;
-                    setZoom((z) => Math.min(1.8, Number((z + 0.1).toFixed(2))));
+                    setIsUserPanAdjusted(true);
+                    const nextZ = Math.min(1.8, Number((zoom + 0.1).toFixed(2)));
+                    setZoom(nextZ);
+                    const rect = viewportRef.current?.getBoundingClientRect();
+                    if (rect) {
+                      setPan((p) => clampPanToViewport(p, nextZ, rect.width, rect.height));
+                    }
                   }}
                   aria-label="Acercar"
-                  className="w-8 h-8 rounded-xl bg-[#F3EFE7] dark:bg-[#292521] flex items-center justify-center text-[#1C1917] dark:text-[#F4EFE6]"
+                  className="w-9 h-9 rounded-xl bg-[#F3EFE7] dark:bg-[#292521] flex items-center justify-center text-[#1C1917] dark:text-[#F4EFE6]"
                 >
                   <Plus className="w-4 h-4" />
                 </button>
@@ -1302,7 +1285,7 @@ export const FloorPlanView: React.FC<{
                   onClick={handleFitView}
                   aria-label="Ajustar vista"
                   title="Centrar y ajustar todas las mesas"
-                  className="w-8 h-8 rounded-xl bg-[#F3EFE7] dark:bg-[#292521] flex items-center justify-center text-[#575049] dark:text-[#BFB7AC]"
+                  className="w-9 h-9 rounded-xl bg-[#F3EFE7] dark:bg-[#292521] flex items-center justify-center text-[#575049] dark:text-[#BFB7AC]"
                 >
                   <Maximize2 className="w-3.5 h-3.5" />
                 </button>
@@ -1311,7 +1294,7 @@ export const FloorPlanView: React.FC<{
                   onClick={() => setExpandedCanvas(!expandedCanvas)}
                   aria-label={expandedCanvas ? 'Reducir alto del plano' : 'Ampliar alto del plano'}
                   title={expandedCanvas ? 'Tamaño normal' : 'Ampliar espacio de trabajo'}
-                  className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center ${
                     expandedCanvas
                       ? 'bg-[#FFD768] text-[#1C1917]'
                       : 'bg-[#F3EFE7] dark:bg-[#292521] text-[#575049] dark:text-[#BFB7AC]'
@@ -1332,8 +1315,22 @@ export const FloorPlanView: React.FC<{
         {viewLayout === 'list' && !editMode ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {filteredZoneTablesList.length === 0 ? (
-              <div className="sm:col-span-2 lg:col-span-3 rounded-2xl bg-[#FAF7F2] dark:bg-[#26221E] border border-dashed border-[#DFD8CB] dark:border-[#35302A] p-8 text-center text-xs text-[#78716C]">
-                No hay mesas que coincidan con el filtro en este espacio.
+              <div className="sm:col-span-2 lg:col-span-3 rounded-2xl bg-[#FAF7F2] dark:bg-[#26221E] border border-dashed border-[#DFD8CB] dark:border-[#35302A] p-8 text-center space-y-2.5">
+                <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
+                  No hay mesas que coincidan con el filtro en este espacio.
+                </p>
+                {(statusFilter !== 'all' || searchQuery) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter('all');
+                      setSearchQuery('');
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-[#FFD768] text-[#1C1917] text-xs font-semibold"
+                  >
+                    Ver todas las mesas
+                  </button>
+                )}
               </div>
             ) : (
               filteredZoneTablesList.map((node) => {
@@ -1347,7 +1344,7 @@ export const FloorPlanView: React.FC<{
                     key={node.id}
                     type="button"
                     onClick={() => openTableModal(node)}
-                    className="rounded-2xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E6E0D4] dark:border-[#35302A] hover:border-[#FFD768] p-3.5 flex items-center justify-between gap-3 text-left transition-colors"
+                    className="min-h-[72px] rounded-2xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E6E0D4] dark:border-[#35302A] hover:border-[#FFD768] p-3.5 flex items-center justify-between gap-3 text-left transition-colors"
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div
@@ -1357,7 +1354,7 @@ export const FloorPlanView: React.FC<{
                       </div>
                       <div className="min-w-0">
                         <div className="font-bold text-sm truncate">{node.name}</div>
-                        <div className="text-[11px] text-[#78716C] dark:text-[#A8A095] flex items-center gap-1.5 flex-wrap">
+                        <div className="text-[11px] text-[#6E675F] dark:text-[#A8A095] flex items-center gap-1.5 flex-wrap">
                           <span>
                             {node.guestCount && node.status !== 'available'
                               ? `${node.guestCount}/${node.capacity} puestos`
@@ -1402,8 +1399,14 @@ export const FloorPlanView: React.FC<{
                 if (e.ctrlKey || e.metaKey) {
                   e.preventDefault();
                   userAdjustedViewportRef.current = true;
+                  setIsUserPanAdjusted(true);
                   const delta = e.deltaY < 0 ? 0.08 : -0.08;
-                  setZoom((z) => clamp(Number((z + delta).toFixed(2)), 0.4, 1.8));
+                  const nextZ = clamp(Number((zoom + delta).toFixed(2)), 0.4, 1.8);
+                  setZoom(nextZ);
+                  const rect = viewportRef.current?.getBoundingClientRect();
+                  if (rect) {
+                    setPan((p) => clampPanToViewport(p, nextZ, rect.width, rect.height));
+                  }
                 }
               }}
               className={`flex-1 rounded-[20px] border border-[#EAE5DA] dark:border-[#35302A] bg-[#F5F2EB] dark:bg-[#191614] overflow-hidden touch-none select-none relative cursor-grab active:cursor-grabbing transition-[height] duration-200 ${
@@ -1413,8 +1416,42 @@ export const FloorPlanView: React.FC<{
               }`}
               data-canvas-bg="true"
             >
+              {/* Floating Quick-Center & Empty Filter Controls */}
+              {isUserPanAdjusted && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={handleFitView}
+                  className="absolute top-2.5 right-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-[#201D1A]/95 border border-[#E6E0D4] dark:border-[#35302A] shadow-sm text-xs font-semibold text-[#1C1917] dark:text-[#F4EFE6] hover:border-[#FFD768]"
+                >
+                  <Maximize2 className="w-3.5 h-3.5 text-[#B78103]" />
+                  <span>Centrar vista</span>
+                </button>
+              )}
+
+              {!editMode &&
+                filteredZoneTablesList.length === 0 &&
+                (statusFilter !== 'all' || Boolean(searchLower)) && (
+                  <div className="absolute top-2.5 left-3 z-20 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/95 dark:bg-[#201D1A]/95 border border-[#FFD768] shadow-sm text-xs">
+                    <span className="font-medium text-[#1C1917] dark:text-[#F4EFE6]">
+                      Sin mesas para ese filtro
+                    </span>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => {
+                        setStatusFilter('all');
+                        setSearchQuery('');
+                      }}
+                      className="font-bold text-[#92400E] dark:text-[#FFD768] underline"
+                    >
+                      Mostrar todas
+                    </button>
+                  </div>
+                )}
+
               {/* Subtle Gesture Helper Chip */}
-              <div className="absolute bottom-2.5 left-3 z-10 pointer-events-none hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/80 dark:bg-[#201D1A]/80 border border-[#E6E0D4] dark:border-[#35302A] text-[10px] font-medium text-[#78716C] dark:text-[#A8A095]">
+              <div className="absolute bottom-2.5 left-3 z-10 pointer-events-none hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/80 dark:bg-[#201D1A]/80 border border-[#E6E0D4] dark:border-[#35302A] text-[10px] font-medium text-[#6E675F] dark:text-[#A8A095]">
                 <span>
                   {editMode
                     ? 'Arrastra mesas o usa la esquina para redimensionar'
@@ -1439,9 +1476,10 @@ export const FloorPlanView: React.FC<{
               >
                 {zoneNodes.map((node) => {
                   const isSelected = editMode && selectedEditId === node.id;
-                  const linkedOrder = node.currentOrderId
-                    ? orders.find((o) => o.id === node.currentOrderId)
-                    : undefined;
+                  const linkedOrderTotal =
+                    node.currentOrderId && orderTotalsById.has(node.currentOrderId)
+                      ? orderTotalsById.get(node.currentOrderId) ?? null
+                      : null;
 
                   const matchesFilter =
                     editMode ||
@@ -1450,134 +1488,29 @@ export const FloorPlanView: React.FC<{
                         node.name.toLowerCase().includes(searchLower) ||
                         (node.number || '').toLowerCase().includes(searchLower)));
 
-                  // Architectural elements
-                  if (node.kind !== 'table') {
-                    return (
-                      <div
-                        key={node.id}
-                        onPointerDown={(e) => handleNodePointerDown(e, node)}
-                        style={{
-                          left: node.x,
-                          top: node.y,
-                          width: node.width,
-                          height: node.height,
-                          transform: `rotate(${node.rotation}deg)`,
-                        }}
-                        className={`absolute flex items-center justify-center text-[11px] font-medium select-none ${
-                          node.shape === 'circle' ? 'rounded-full' : 'rounded-2xl'
-                        } ${
-                          node.kind === 'wall'
-                            ? 'bg-[#D8D1C5] dark:bg-[#3A342D] text-[#575049] dark:text-[#BFB7AC]'
-                            : node.kind === 'bar'
-                            ? 'bg-[#E9DEC9] dark:bg-[#352C21] border border-[#C9B79C] dark:border-[#524534] text-[#5C482C] dark:text-amber-200'
-                            : 'bg-[#E7E0D5] dark:bg-[#2E2924] text-[#6E675F] dark:text-[#A8A095]'
-                        } ${isSelected ? 'ring-2 ring-[#FFD768] shadow-lg z-20' : ''} ${
-                          editMode ? 'cursor-move' : ''
-                        }`}
-                      >
-                        <span className="truncate px-2">{node.name}</span>
-
-                        {isSelected && (
-                          <button
-                            type="button"
-                            onPointerDown={(e) => handleResizePointerDown(e, node)}
-                            aria-label="Redimensionar elemento"
-                            className="absolute -bottom-2 -right-2 w-5 h-5 rounded-full bg-[#FFD768] border-2 border-white dark:border-[#201D1A] shadow-md cursor-nwse-resize"
-                          />
-                        )}
-                      </div>
-                    );
-                  }
-
-                  const meta = STATUS_META[node.status];
-                  const isHighlighted = node.status !== 'available' && node.status !== 'out_of_service';
-                  const elapsed = node.occupiedAt ? formatDuration(nowTick - node.occupiedAt) : null;
+                  const elapsedLabel =
+                    node.kind === 'table' &&
+                    node.occupiedAt &&
+                    node.status !== 'available' &&
+                    linkedOrderTotal === null &&
+                    !editMode
+                      ? formatDuration(nowTick - node.occupiedAt)
+                      : null;
 
                   return (
-                    <div
+                    <TableCanvasNode
                       key={node.id}
-                      onPointerDown={(e) => handleNodePointerDown(e, node)}
-                      onClick={() => {
-                        if (suppressNextTapRef.current) return;
-                        if (!editMode) {
-                          openTableModal(node);
-                        }
-                      }}
-                      style={{
-                        left: node.x,
-                        top: node.y,
-                        width: node.width,
-                        height: node.height,
-                        transform: `rotate(${node.rotation}deg)`,
-                      }}
-                      className={`absolute select-none transition-opacity ${
-                        editMode ? 'cursor-move' : 'cursor-pointer hover:scale-[1.02]'
-                      } ${isSelected ? 'z-20' : ''} ${
-                        matchesFilter ? 'opacity-100' : 'opacity-30'
-                      }`}
-                    >
-                      {renderTableChairs(node)}
-
-                      <div
-                        className={`w-full h-full p-[3px] transition-all ${
-                          node.shape === 'circle' ? 'rounded-full' : 'rounded-[22px]'
-                        } ${isHighlighted ? meta.outerRing : 'border border-transparent'} ${
-                          isSelected ? 'ring-3 ring-[#FFD768] shadow-xl' : ''
-                        }`}
-                      >
-                        <div
-                          className={`w-full h-full px-2 py-1.5 flex flex-col items-center justify-center text-center ${
-                            node.shape === 'circle' ? 'rounded-full' : 'rounded-[17px]'
-                          } ${meta.innerBg} ${meta.text}`}
-                        >
-                          <div className="font-bold text-sm leading-tight truncate max-w-full">
-                            {node.name}
-                          </div>
-                          <div className="text-[11px] opacity-75 mt-0.5 tabular-nums">
-                            {node.guestCount && node.status !== 'available'
-                              ? `${node.guestCount}/${node.capacity} puestos`
-                              : `${node.capacity} puestos`}
-                          </div>
-                          {linkedOrder && !editMode && (
-                            <div className="mt-1 text-xs font-bold tabular-nums">
-                              {formatCOP(linkedOrder.total)}
-                            </div>
-                          )}
-                          {elapsed && node.status !== 'available' && !linkedOrder && !editMode && (
-                            <div className="mt-0.5 text-[10px] opacity-75 inline-flex items-center gap-0.5 tabular-nums">
-                              <Clock className="w-2.5 h-2.5" />
-                              <span>{elapsed}</span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Direct Touch/Mouse Resize & Rotate Handles on Selected Element */}
-                      {isSelected && (
-                        <>
-                          <button
-                            type="button"
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              updateSelectedNode({ rotation: (node.rotation + 45) % 360 }, true);
-                            }}
-                            aria-label="Rotar 45 grados"
-                            title="Rotar +45°"
-                            className="absolute -top-3 -right-3 w-7 h-7 rounded-full bg-white dark:bg-[#201D1A] border border-[#E6E0D4] shadow-md flex items-center justify-center text-[#1C1917] dark:text-[#F4EFE6]"
-                          >
-                            <RotateCw className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onPointerDown={(e) => handleResizePointerDown(e, node)}
-                            aria-label="Redimensionar mesa"
-                            title="Arrastra para cambiar tamaño"
-                            className="absolute -bottom-2.5 -right-2.5 w-6 h-6 rounded-full bg-[#FFD768] border-2 border-white dark:border-[#201D1A] shadow-md cursor-nwse-resize"
-                          />
-                        </>
-                      )}
-                    </div>
+                      node={node}
+                      editMode={editMode}
+                      isSelected={isSelected}
+                      matchesFilter={matchesFilter}
+                      linkedOrderTotal={linkedOrderTotal}
+                      elapsedLabel={elapsedLabel}
+                      onPointerDown={handleNodePointerDown}
+                      onResizePointerDown={handleResizePointerDown}
+                      onRotateClick={handleRotateCanvasNode}
+                      onTapTable={handleCanvasNodeTap}
+                    />
                   );
                 })}
               </div>
@@ -1766,12 +1699,19 @@ export const FloorPlanView: React.FC<{
                       <button
                         type="button"
                         onClick={deleteSelectedNode}
-                        className="inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#FDECEC] text-[#991B1B] font-semibold"
+                        disabled={Boolean(selectedDeleteBlockedReason)}
+                        title={selectedDeleteBlockedReason || 'Eliminar elemento'}
+                        className="inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#FDECEC] text-[#991B1B] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>Eliminar</span>
                       </button>
                     </div>
+                    {selectedDeleteBlockedReason && (
+                      <p className="text-[11px] text-[#991B1B] dark:text-red-300 leading-snug">
+                        {selectedDeleteBlockedReason}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -1890,410 +1830,135 @@ export const FloorPlanView: React.FC<{
               <button
                 type="button"
                 onClick={deleteSelectedNode}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#FDECEC] text-[#991B1B] font-semibold"
+                disabled={Boolean(selectedDeleteBlockedReason)}
+                title={selectedDeleteBlockedReason || 'Eliminar elemento'}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#FDECEC] text-[#991B1B] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Eliminar</span>
               </button>
             </div>
+            {selectedDeleteBlockedReason && (
+              <p className="text-[11px] text-[#991B1B] dark:text-red-300 leading-snug">
+                {selectedDeleteBlockedReason}
+              </p>
+            )}
           </div>
         )}
       </div>
 
-      {/* Operation Mode Table Inspector (Bottom Sheet on Mobile, Centered Modal on Desktop) */}
-      {inspectedTable && !editMode && (
-        <div
-          className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/50 sm:p-4"
-          onClick={() => setInspectedTableId(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md max-h-[88vh] overflow-y-auto rounded-t-[28px] sm:rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] shadow-2xl p-5 space-y-4"
-          >
-            <div className="sm:hidden flex justify-center -mt-2 mb-1">
-              <div className="w-10 h-1 rounded-full bg-[#DFD8CB] dark:bg-[#3A342D]" />
-            </div>
+      <TableInspectorModal
+        inspectedTable={!editMode ? inspectedTable : null}
+        inspectedOrder={inspectedOrder}
+        tables={tables}
+        zones={restaurant.zones}
+        role={role}
+        nowTick={nowTick}
+        guestPromptCount={guestPromptCount}
+        transferMode={transferMode}
+        tableActionBusy={tableActionBusy}
+        tableActionError={tableActionError}
+        onClose={() => setInspectedTableId(null)}
+        onChangeGuestCount={(delta) =>
+          setGuestPromptCount((c) => clamp(c + delta, 1, 25))
+        }
+        onSetTransferMode={setTransferMode}
+        onTransferOrMerge={async (targetId) => {
+          if (!inspectedTable || tableActionBusy) return;
+          setTableActionError('');
+          setTableActionBusy(true);
+          try {
+            if (transferMode === 'transfer') {
+              await transferTableOrder(inspectedTable.id, targetId);
+            } else {
+              await mergeTableOrders(inspectedTable.id, targetId);
+            }
+            setInspectedTableId(null);
+          } catch (err) {
+            setTableActionError(
+              err instanceof Error ? err.message : 'No se pudo completar la operación.'
+            );
+          } finally {
+            setTableActionBusy(false);
+          }
+        }}
+        onOpenOrderAction={async () => {
+          if (!inspectedTable || tableActionBusy) return;
+          setTableActionError('');
+          setTableActionBusy(true);
+          try {
+            const ord = await openOrGetTableOrder(inspectedTable.id, guestPromptCount);
+            setInspectedTableId(null);
+            onOpenOrder(ord.id);
+          } catch (err) {
+            setTableActionError(
+              err instanceof Error ? err.message : 'No se pudo abrir la mesa.'
+            );
+          } finally {
+            setTableActionBusy(false);
+          }
+        }}
+        onRequestBillAction={async () => {
+          if (!inspectedTable || tableActionBusy) return;
+          setTableActionError('');
+          setTableActionBusy(true);
+          try {
+            await requestTableBill(inspectedTable.id);
+            setInspectedTableId(null);
+          } catch (err) {
+            setTableActionError(
+              err instanceof Error ? err.message : 'No se pudo solicitar la cuenta.'
+            );
+          } finally {
+            setTableActionBusy(false);
+          }
+        }}
+        onOpenCheckoutAction={(orderId) => {
+          setInspectedTableId(null);
+          onOpenCheckout(orderId);
+        }}
+        onUpdateStatusAction={async (nextStatus) => {
+          if (!inspectedTable || tableActionBusy) return;
+          setTableActionBusy(true);
+          try {
+            await updateTableStatus(inspectedTable.id, nextStatus);
+            setInspectedTableId(null);
+          } catch (err) {
+            setTableActionError(
+              err instanceof Error ? err.message : 'No se pudo actualizar la mesa.'
+            );
+          } finally {
+            setTableActionBusy(false);
+          }
+        }}
+      />
 
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-lg font-bold">{inspectedTable.name}</h3>
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${STATUS_META[inspectedTable.status].innerBg} ${STATUS_META[inspectedTable.status].text}`}
-                  >
-                    {STATUS_META[inspectedTable.status].label}
-                  </span>
-                </div>
-                <p className="text-xs text-[#78716C] dark:text-[#A8A095] mt-0.5">
-                  Capacidad: {inspectedTable.capacity} puestos
-                  {inspectedTable.occupiedAt && inspectedTable.status !== 'available'
-                    ? ` · Ocupada hace ${formatDuration(nowTick - inspectedTable.occupiedAt)}`
-                    : ''}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setInspectedTableId(null)}
-                className="p-1.5 rounded-lg hover:bg-[#F3EDE2] dark:hover:bg-[#2D2924] shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {inspectedOrder ? (
-              <div className="rounded-2xl bg-[#F6F3EC] dark:bg-[#26221E] p-3.5 space-y-2">
-                <div className="flex items-center justify-between text-xs font-bold">
-                  <span>Cuenta #{inspectedOrder.orderNumber}</span>
-                  <span className="tabular-nums text-sm">{formatCOP(inspectedOrder.total)}</span>
-                </div>
-                <div className="text-xs text-[#6E675F] dark:text-[#A8A095]">
-                  {inspectedOrder.items.filter((i) => i.kitchenStatus !== 'cancelled').length} productos ·{' '}
-                  Mesero: {inspectedOrder.waiterName}
-                </div>
-                {inspectedOrder.items.filter((i) => i.kitchenStatus !== 'cancelled').length > 0 && (
-                  <div className="pt-2 border-t border-[#E6E0D4] dark:border-[#35302A] space-y-1 max-h-28 overflow-y-auto text-[11px]">
-                    {inspectedOrder.items
-                      .filter((i) => i.kitchenStatus !== 'cancelled')
-                      .slice(0, 5)
-                      .map((it) => (
-                        <div key={it.itemId} className="flex items-center justify-between gap-2">
-                          <span className="truncate">
-                            <strong>{it.quantity}×</strong> {it.productName}
-                          </span>
-                          <span className="tabular-nums text-[#6E675F] shrink-0">
-                            {formatCOP(
-                              (it.unitPrice +
-                                (it.variantPrice || 0) +
-                                (it.addons?.reduce((sum, a) => sum + a.extraPrice, 0) ?? 0)) *
-                                it.quantity,
-                            )}
-                          </span>
-                        </div>
-                      ))}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="rounded-2xl bg-[#F6F3EC] dark:bg-[#26221E] p-3.5 flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold">Comensales al abrir mesa:</span>
-                <div className="inline-flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setGuestPromptCount((c) => Math.max(1, c - 1))}
-                    className="w-7 h-7 rounded-lg bg-white dark:bg-[#201D1A] border border-[#E6E0D4] dark:border-[#35302A] font-bold"
-                  >
-                    -
-                  </button>
-                  <span className="w-8 text-center text-sm font-bold tabular-nums">
-                    {guestPromptCount}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setGuestPromptCount((c) => Math.min(25, c + 1))}
-                    className="w-7 h-7 rounded-lg bg-white dark:bg-[#201D1A] border border-[#E6E0D4] dark:border-[#35302A] font-bold"
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {transferMode && (
-              <div className="rounded-2xl border border-[#FFD768] bg-[#FFFBEB] dark:bg-[#2A2418] p-3 space-y-2">
-                <div className="text-xs font-semibold">
-                  {transferMode === 'transfer'
-                    ? 'Selecciona mesa destino libre:'
-                    : 'Selecciona mesa ocupada para unir cuenta:'}
-                </div>
-                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
-                  {tables
-                    .filter(
-                      (t) =>
-                        t.kind === 'table' &&
-                        t.id !== inspectedTable.id &&
-                        (transferMode === 'transfer' ? !t.currentOrderId : Boolean(t.currentOrderId))
-                    )
-                    .map((target) => {
-                      const zName = restaurant.zones.find((z) => z.id === target.zoneId)?.name;
-                      return (
-                        <button
-                          key={target.id}
-                          type="button"
-                          onClick={async () => {
-                            if (transferMode === 'transfer') {
-                              await transferTableOrder(inspectedTable.id, target.id);
-                            } else {
-                              await mergeTableOrders(inspectedTable.id, target.id);
-                            }
-                            setInspectedTableId(null);
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#201D1A] border border-[#E6E0D4] dark:border-[#35302A] text-xs font-semibold hover:border-[#FFD768]"
-                        >
-                          {target.name}
-                          {zName && target.zoneId !== inspectedTable.zoneId ? ` · ${zName}` : ''}
-                        </button>
-                      );
-                    })}
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-2.5">
-              {inspectedTable.status !== 'out_of_service' && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const ord = await openOrGetTableOrder(inspectedTable.id, guestPromptCount);
-                    setInspectedTableId(null);
-                    onOpenOrder(ord.id);
-                  }}
-                  className="col-span-2 inline-flex items-center justify-center gap-2 py-3 rounded-2xl bg-[#FFD768] hover:bg-[#F5C64A] text-[#1C1917] font-semibold text-sm"
-                >
-                  <ShoppingBag className="w-4 h-4" />
-                  <span>{inspectedOrder ? 'Continuar pedido' : 'Abrir mesa y tomar pedido'}</span>
-                </button>
-              )}
-
-              {inspectedOrder && (
-                <>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await requestTableBill(inspectedTable.id);
-                      setInspectedTableId(null);
-                    }}
-                    className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-2xl bg-[#FFF4D6] text-[#8C5B00] text-xs font-semibold"
-                  >
-                    <BellRing className="w-3.5 h-3.5" />
-                    <span>Pedir cuenta</span>
-                  </button>
-
-                  {(role === 'admin' || role === 'cajero') && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setInspectedTableId(null);
-                        onOpenCheckout(inspectedOrder.id);
-                      }}
-                      className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-2xl bg-[#1C1917] text-white text-xs font-semibold"
-                    >
-                      <CreditCard className="w-3.5 h-3.5" />
-                      <span>Cobrar ahora</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setTransferMode(transferMode === 'transfer' ? null : 'transfer')}
-                    className="inline-flex items-center justify-center gap-1.5 py-2 rounded-2xl border border-[#E6E0D4] dark:border-[#35302A] text-xs font-medium"
-                  >
-                    <ArrowRightLeft className="w-3.5 h-3.5" />
-                    <span>Trasladar mesa</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setTransferMode(transferMode === 'merge' ? null : 'merge')}
-                    className="inline-flex items-center justify-center gap-1.5 py-2 rounded-2xl border border-[#E6E0D4] dark:border-[#35302A] text-xs font-medium"
-                  >
-                    <Merge className="w-3.5 h-3.5" />
-                    <span>Unir mesas</span>
-                  </button>
-                </>
-              )}
-
-              {!inspectedOrder && (
-                <>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await updateTableStatus(
-                        inspectedTable.id,
-                        inspectedTable.status === 'reserved' ? 'available' : 'reserved'
-                      );
-                      setInspectedTableId(null);
-                    }}
-                    className="py-2 rounded-2xl bg-[#E7DEFA] text-[#312847] text-xs font-semibold"
-                  >
-                    {inspectedTable.status === 'reserved' ? 'Quitar reserva' : 'Marcar reservada'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await updateTableStatus(
-                        inspectedTable.id,
-                        inspectedTable.status === 'out_of_service' ? 'available' : 'out_of_service'
-                      );
-                      setInspectedTableId(null);
-                    }}
-                    className="py-2 rounded-2xl bg-[#EAE5DC] text-[#575049] text-xs font-semibold"
-                  >
-                    {inspectedTable.status === 'out_of_service' ? 'Habilitar mesa' : 'Fuera de servicio'}
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Space Manager Modal */}
-      {spaceModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md max-h-[90vh] flex flex-col rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] shadow-2xl p-5 space-y-4 overflow-hidden">
-            <div className="flex items-start justify-between gap-2 shrink-0">
-              <div className="min-w-0">
-                <h3 className="text-lg font-bold">Espacios del restaurante</h3>
-                <p className="text-xs text-[#78716C] dark:text-[#A8A095] mt-0.5">
-                  Agrega, renombra o elimina zonas como Principal, Terraza, Barra o VIP.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSpaceModalOpen(false);
-                  setConfirmDeleteZoneId(null);
-                  setZoneError('');
-                }}
-                className="p-1.5 rounded-lg hover:bg-[#F3EDE2] dark:hover:bg-[#2D2924] shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {zoneError && (
-              <div className="rounded-xl bg-[#FDECEC] border border-[#FCA5A5] text-[#991B1B] px-3 py-2 text-xs font-medium shrink-0">
-                {zoneError}
-              </div>
-            )}
-
-            <form onSubmit={handleModalAddSpace} className="flex gap-2 shrink-0">
-              <input
-                type="text"
-                required
-                value={modalNewSpaceName}
-                onChange={(e) => setModalNewSpaceName(e.target.value)}
-                placeholder="Nuevo espacio (ej: Principal, Terraza)..."
-                className="min-w-0 flex-1 px-3 py-2 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412] text-xs"
-              />
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#FFD768] hover:bg-[#F5C64A] text-[#1C1917] text-xs font-semibold shrink-0 whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Añadir</span>
-              </button>
-            </form>
-
-            <div className="space-y-2 flex-1 min-h-0 overflow-y-auto">
-              {restaurant.zones.map((z) => {
-                const count = tables.filter((t) => t.zoneId === z.id && t.kind === 'table').length;
-                const isEditing = editingSpaceId === z.id;
-                const isConfirmingDel = confirmDeleteZoneId === z.id;
-
-                return (
-                  <div
-                    key={z.id}
-                    className="rounded-2xl bg-[#F6F3EC] dark:bg-[#26221E] p-3 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      {isEditing ? (
-                        <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                          <input
-                            type="text"
-                            value={editingSpaceName}
-                            onChange={(e) => setEditingSpaceName(e.target.value)}
-                            className="min-w-0 flex-1 px-2.5 py-1 rounded-lg border border-[#E6E0D4] dark:border-[#35302A] bg-white dark:bg-[#161412] text-xs font-medium"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleModalRenameSpace(z.id)}
-                            className="p-1.5 rounded-lg bg-[#FFD768] text-[#1C1917]"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingSpaceId(null)}
-                            className="p-1.5 rounded-lg bg-white dark:bg-[#201D1A]"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="min-w-0">
-                            <div className="text-sm font-bold truncate">{z.name}</div>
-                            <div className="text-[11px] text-[#78716C] dark:text-[#A8A095]">
-                              {count} {count === 1 ? 'mesa' : 'mesas'}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingSpaceId(z.id);
-                                setEditingSpaceName(z.name);
-                                setConfirmDeleteZoneId(null);
-                              }}
-                              aria-label={`Renombrar ${z.name}`}
-                              className="p-1.5 rounded-lg bg-white dark:bg-[#201D1A] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC]"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            {restaurant.zones.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const err = canDeleteZone(z.id, restaurant.zones, tables);
-                                  if (err) {
-                                    setZoneError(err);
-                                    return;
-                                  }
-                                  setZoneError('');
-                                  setConfirmDeleteZoneId(isConfirmingDel ? null : z.id);
-                                }}
-                                aria-label={`Eliminar ${z.name}`}
-                                className="p-1.5 rounded-lg bg-[#FDECEC] text-[#991B1B]"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </>
-                      )}
-                    </div>
-
-                    {isConfirmingDel && (
-                      <div className="pt-2 border-t border-[#E6E0D4] dark:border-[#35302A] flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="text-[#991B1B] font-medium">
-                          ¿Eliminar espacio{count > 0 ? ` y sus ${count} mesas` : ''}?
-                        </span>
-                        <div className="flex gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteZoneId(null)}
-                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#201D1A] border border-[#E6E0D4] font-medium"
-                          >
-                            No
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleModalDeleteSpace(z.id)}
-                            className="px-2.5 py-1 rounded-lg bg-[#991B1B] text-white font-semibold"
-                          >
-                            Eliminar
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
+      <SpaceManagerModal
+        open={spaceModalOpen}
+        zones={restaurant.zones}
+        tables={tables}
+        zoneError={zoneError}
+        modalNewSpaceName={modalNewSpaceName}
+        editingSpaceId={editingSpaceId}
+        editingSpaceName={editingSpaceName}
+        confirmDeleteZoneId={confirmDeleteZoneId}
+        onClose={() => {
+          setSpaceModalOpen(false);
+          setConfirmDeleteZoneId(null);
+          setZoneError('');
+        }}
+        onNewSpaceNameChange={setModalNewSpaceName}
+        onEditingSpaceNameChange={setEditingSpaceName}
+        onSetEditingSpace={(id, name) => {
+          setEditingSpaceId(id);
+          if (name !== undefined) setEditingSpaceName(name);
+        }}
+        onSetConfirmDeleteZoneId={setConfirmDeleteZoneId}
+        onSetZoneError={setZoneError}
+        onAddSpace={handleModalAddSpace}
+        onRenameSpace={handleModalRenameSpace}
+        onDeleteSpace={handleModalDeleteSpace}
+      />
     </div>
   );
 };

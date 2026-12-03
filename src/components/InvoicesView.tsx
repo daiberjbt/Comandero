@@ -1,26 +1,95 @@
-import React, { useMemo, useState } from 'react';
-import { BarChart3, ChevronRight, Coins, FileDown, Printer, ReceiptText, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { BarChart3, ChevronRight, Clock, Coins, FileDown, Plus, Printer, ReceiptText, X } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
-import type { OrderRecord, PrintFormat } from '../types/models';
-import { calcItemLineTotal, formatCOP, formatDateTimeCO } from '../utils/currency';
-import { generateReceiptPDF, printReceiptBrowser } from '../utils/receiptPdf';
+import type { OrderAdjustment, OrderAdjustmentType, OrderRecord, PrintFormat } from '../types/models';
+import { calcItemLineTotal, formatCOP, formatDateTimeCO, roundCOP } from '../utils/currency';
 import { AdBanner } from './AdBanner';
 import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
+
+const ADJUSTMENT_LABELS: Record<OrderAdjustmentType, string> = {
+  refund: 'Devolución / reembolso',
+  void_reversal: 'Reversión total',
+  tip_correction: 'Corrección de propina',
+  discount_correction: 'Corrección de descuento',
+  payment_method_correction: 'Cambio medio de pago',
+};
 
 export const InvoicesView: React.FC<{
   onNavigate: (tab: NavTab) => void;
   onOpenConflicts: () => void;
 }> = ({ onNavigate, onOpenConflicts }) => {
-  const { orders, restaurant, role } = useComandero();
+  const {
+    orders,
+    restaurant,
+    role,
+    isCloudLinked,
+    isOnline,
+    pendingEntityIds,
+    createOrderAdjustmentAction,
+    fetchOrderAdjustmentsAction,
+  } = useComandero();
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
   const [printFmt, setPrintFmt] = useState<PrintFormat>(restaurant.printFormat);
+  const [adjustments, setAdjustments] = useState<OrderAdjustment[]>([]);
+  const [showAdjForm, setShowAdjForm] = useState(false);
+  const [adjType, setAdjType] = useState<OrderAdjustmentType>('refund');
+  const [adjAmount, setAdjAmount] = useState('');
+  const [adjReason, setAdjReason] = useState('');
+  const [adjError, setAdjError] = useState('');
 
   const paidOrders = useMemo(() => {
     return orders
       .filter((o) => o.status === 'paid')
       .sort((a, b) => (b.closedAtMs || b.openedAtMs) - (a.closedAtMs || a.openedAtMs));
   }, [orders]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedOrder || !isCloudLinked || !isOnline) {
+      setAdjustments([]);
+      return;
+    }
+    fetchOrderAdjustmentsAction(selectedOrder.id)
+      .then((list) => {
+        if (!cancelled) setAdjustments(list);
+      })
+      .catch(() => {
+        if (!cancelled) setAdjustments([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedOrder, isCloudLinked, isOnline]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!selectedOrder) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedOrder(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedOrder]);
+
+  const handleAddAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedOrder) return;
+    setAdjError('');
+    try {
+      const created = await createOrderAdjustmentAction(
+        selectedOrder.id,
+        adjType,
+        roundCOP(Number(adjAmount || 0)),
+        adjReason
+      );
+      setAdjustments((prev) => [created, ...prev]);
+      setAdjAmount('');
+      setAdjReason('');
+      setShowAdjForm(false);
+    } catch (err) {
+      setAdjError(err instanceof Error ? err.message : 'No se pudo registrar el ajuste.');
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -31,7 +100,6 @@ export const InvoicesView: React.FC<{
         onOpenConflicts={onOpenConflicts}
       />
 
-      {/* Main White Card matching MagicPath Screenshot 3 */}
       <div className="rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -39,7 +107,7 @@ export const InvoicesView: React.FC<{
               Facturas y cuentas
             </h2>
             <p className="text-sm text-[#78716C] dark:text-[#A8A095] mt-0.5">
-              Comprobantes internos de control
+              Comprobantes internos inmutables con registro auditable de ajustes
             </p>
           </div>
 
@@ -69,43 +137,60 @@ export const InvoicesView: React.FC<{
           </div>
         ) : (
           <div className="divide-y divide-[#F2EDE4] dark:divide-[#2F2A25]">
-            {paidOrders.map((ord) => (
-              <button
-                key={ord.id}
-                onClick={() => {
-                  setPrintFmt(restaurant.printFormat);
-                  setSelectedOrder(ord);
-                }}
-                className="w-full py-3.5 px-1.5 flex items-center justify-between gap-2 sm:gap-3 text-left hover:bg-[#FAF7F2] dark:hover:bg-[#26221E] rounded-xl transition-colors"
-              >
-                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-                  <ReceiptText className="w-5 h-5 text-[#1C1917] dark:text-[#F4EFE6] shrink-0" />
-                  <span className="font-semibold text-sm sm:text-[15px] text-[#1C1917] dark:text-[#F4EFE6] truncate">
-                    Cuenta #{ord.orderNumber}
-                  </span>
-                </div>
+            {paidOrders.map((ord) => {
+              const isPendingSync = isCloudLinked && pendingEntityIds.has(ord.id);
+              return (
+                <button
+                  key={ord.id}
+                  onClick={() => {
+                    setPrintFmt(restaurant.printFormat);
+                    setShowAdjForm(false);
+                    setAdjError('');
+                    setSelectedOrder(ord);
+                  }}
+                  className="w-full py-3.5 px-1.5 flex items-center justify-between gap-2 sm:gap-3 text-left hover:bg-[#FAF7F2] dark:hover:bg-[#26221E] rounded-xl transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                    <ReceiptText className="w-5 h-5 text-[#1C1917] dark:text-[#F4EFE6] shrink-0" />
+                    <div className="min-w-0">
+                      <span className="font-semibold text-sm sm:text-[15px] text-[#1C1917] dark:text-[#F4EFE6] truncate block">
+                        Cuenta #{ord.orderNumber}
+                      </span>
+                      {isPendingSync && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#92400E] dark:text-amber-300">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>Por subir a la nube</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
 
-                <span className="text-xs sm:text-sm text-[#575049] dark:text-[#BFB7AC] truncate max-w-[100px] sm:max-w-[180px] px-1 sm:px-2">
-                  {ord.tableName || (ord.orderType === 'takeaway' ? 'Para llevar' : 'Directo')}
-                </span>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-bold text-[15px] tabular-nums text-[#1C1917] dark:text-[#F4EFE6]">
-                    {formatCOP(ord.total)}
+                  <span className="text-xs sm:text-sm text-[#575049] dark:text-[#BFB7AC] truncate max-w-[100px] sm:max-w-[180px] px-1 sm:px-2">
+                    {ord.tableName || (ord.orderType === 'takeaway' ? 'Para llevar' : 'Directo')}
                   </span>
-                  <ChevronRight className="w-4 h-4 text-[#78716C]" />
-                </div>
-              </button>
-            ))}
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-bold text-[15px] tabular-nums text-[#1C1917] dark:text-[#F4EFE6]">
+                      {formatCOP(ord.total)}
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-[#78716C]" />
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
 
       <AdBanner slotIndex={1} onUpgradeClick={() => onNavigate('settings')} />
 
-      {/* Receipt Preview & Export Modal */}
       {selectedOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Cuenta número ${selectedOrder.orderNumber}`}
+        >
           <div className="w-full max-w-md rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
             <div className="px-5 py-4 border-b border-[#EFE9DF] dark:border-[#35302A] flex items-center justify-between">
               <div>
@@ -116,14 +201,22 @@ export const InvoicesView: React.FC<{
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setSelectedOrder(null)}
-                className="p-1.5 rounded-lg hover:bg-[#F3EDE2] dark:hover:bg-[#292521]"
+                aria-label="Cerrar detalle de cuenta"
+                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F3EDE2] dark:hover:bg-[#292521]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {isCloudLinked && pendingEntityIds.has(selectedOrder.id) && (
+                <div className="rounded-xl bg-[#FEF3C7] dark:bg-amber-950/40 border border-[#F2D388] dark:border-amber-800 px-3 py-2 text-[#92400E] dark:text-amber-200 flex items-center gap-2 font-medium">
+                  <Clock className="w-4 h-4 shrink-0" />
+                  <span>Comprobante guardado en este dispositivo. Pendiente por subir a la nube.</span>
+                </div>
+              )}
               <div className="rounded-2xl bg-[#F6F3EC] dark:bg-[#26221E] p-4 space-y-2">
                 {selectedOrder.items
                   .filter((i) => i.kitchenStatus !== 'cancelled')
@@ -149,11 +242,28 @@ export const InvoicesView: React.FC<{
                       <span className="tabular-nums">-{formatCOP(selectedOrder.discount)}</span>
                     </div>
                   )}
-                  {selectedOrder.tax > 0 && (
-                    <div className="flex justify-between text-[#6E675F]">
-                      <span>Impuestos</span>
-                      <span className="tabular-nums">{formatCOP(selectedOrder.tax)}</span>
-                    </div>
+                  {typeof selectedOrder.ivaTax === 'number' || typeof selectedOrder.incTax === 'number' ? (
+                    <>
+                      {(selectedOrder.ivaTax || 0) > 0 && (
+                        <div className="flex justify-between text-[#6E675F]">
+                          <span>IVA</span>
+                          <span className="tabular-nums">{formatCOP(selectedOrder.ivaTax || 0)}</span>
+                        </div>
+                      )}
+                      {(selectedOrder.incTax || 0) > 0 && (
+                        <div className="flex justify-between text-[#6E675F]">
+                          <span>INC</span>
+                          <span className="tabular-nums">{formatCOP(selectedOrder.incTax || 0)}</span>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    selectedOrder.tax > 0 && (
+                      <div className="flex justify-between text-[#6E675F]">
+                        <span>Impuestos</span>
+                        <span className="tabular-nums">{formatCOP(selectedOrder.tax)}</span>
+                      </div>
+                    )
                   )}
                   {selectedOrder.tip > 0 && (
                     <div className="flex justify-between text-[#6E675F]">
@@ -177,6 +287,84 @@ export const InvoicesView: React.FC<{
                       <span className="tabular-nums font-medium">{formatCOP(p.amount)}</span>
                     </div>
                   ))}
+                </div>
+              )}
+
+              {/* Auditable Adjustments (append-only for Admin) */}
+              {isCloudLinked && (
+                <div className="rounded-xl border border-[#E6E0D4] dark:border-[#35302A] p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#575049] dark:text-[#BFB7AC]">
+                      Ajustes / reversiones auditables ({adjustments.length})
+                    </span>
+                    {role === 'admin' && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAdjForm(!showAdjForm)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FAF7F2] dark:bg-[#292521] border border-[#E6E0D4] dark:border-[#35302A] font-semibold"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Registrar ajuste</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {showAdjForm && role === 'admin' && (
+                    <form onSubmit={handleAddAdjustment} className="space-y-2 pt-1">
+                      <select
+                        value={adjType}
+                        onChange={(e) => setAdjType(e.target.value as OrderAdjustmentType)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]"
+                      >
+                        {Object.entries(ADJUSTMENT_LABELS).map(([k, label]) => (
+                          <option key={k} value={k}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        required
+                        value={adjAmount}
+                        onChange={(e) => setAdjAmount(e.target.value)}
+                        placeholder="Variación en COP (ej: -15000 o 5000)"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412] tabular-nums"
+                      />
+                      <input
+                        type="text"
+                        required
+                        minLength={3}
+                        maxLength={300}
+                        value={adjReason}
+                        onChange={(e) => setAdjReason(e.target.value)}
+                        placeholder="Motivo obligatorio (auditoría)"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]"
+                      />
+                      {adjError && <p className="text-[11px] text-[#991B1B]">{adjError}</p>}
+                      <button
+                        type="submit"
+                        className="w-full py-1.5 rounded-lg bg-[#1E1B18] text-white font-semibold"
+                      >
+                        Guardar ajuste auditable
+                      </button>
+                    </form>
+                  )}
+
+                  {adjustments.length > 0 && (
+                    <div className="divide-y divide-[#EFE9DF] dark:divide-[#2F2A25]">
+                      {adjustments.map((adj) => (
+                        <div key={adj.id} className="py-1.5 space-y-0.5">
+                          <div className="flex justify-between font-semibold">
+                            <span>{ADJUSTMENT_LABELS[adj.type]}</span>
+                            <span className="tabular-nums">{formatCOP(adj.amountDelta)}</span>
+                          </div>
+                          <div className="text-[11px] text-[#6E675F] dark:text-[#A8A095]">
+                            {adj.reason} · {adj.createdByName} · {formatDateTimeCO(adj.createdAtMs)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -206,14 +394,24 @@ export const InvoicesView: React.FC<{
 
             <div className="p-4 border-t border-[#EFE9DF] dark:border-[#35302A] grid grid-cols-2 gap-2.5">
               <button
-                onClick={() => generateReceiptPDF(selectedOrder, restaurant, printFmt, false)}
+                onClick={async () => {
+                  const { generateReceiptPDF } = await import('../utils/receiptPdf');
+                  generateReceiptPDF(selectedOrder, restaurant, printFmt, false, {
+                    pendingSync: isCloudLinked && pendingEntityIds.has(selectedOrder.id),
+                  });
+                }}
                 className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#F6F3EC] dark:bg-[#292521] border border-[#E6E0D4] dark:border-[#35302A] text-xs font-semibold"
               >
                 <FileDown className="w-4 h-4" />
                 <span>Descargar PDF</span>
               </button>
               <button
-                onClick={() => printReceiptBrowser(selectedOrder, restaurant, printFmt)}
+                onClick={async () => {
+                  const { printReceiptBrowser } = await import('../utils/receiptPdf');
+                  printReceiptBrowser(selectedOrder, restaurant, printFmt, false, {
+                    pendingSync: isCloudLinked && pendingEntityIds.has(selectedOrder.id),
+                  });
+                }}
                 className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#FFD768] hover:bg-[#F5C64A] text-[#1C1917] text-xs font-semibold"
               >
                 <Printer className="w-4 h-4" />

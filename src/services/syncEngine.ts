@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -7,8 +8,10 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   updateDoc,
   where,
@@ -17,21 +20,23 @@ import {
 } from 'firebase/firestore';
 import { APP_CONFIG } from '../config/appConfig';
 import {
-  enqueueOutboxOp,
+  commitLocalMutation,
   getDb,
-  putCashSessionLocal,
-  putConflictLocal,
-  putOrderLocal,
-  putProductLocal,
-  putRestaurantLocal,
-  putTableLocal,
+  makeTenantKey,
   removeOutboxOp,
   setMeta,
   updateOutboxOp,
+  type LocalDeltaPayload,
 } from '../db/indexedDb';
+import { LOCAL_RESTAURANT_ID } from '../db/seedData';
 import type {
   CashSession,
+  CashSessionAdjustment,
+  CashSessionAdjustmentType,
+  DeviceSession,
   MenuProduct,
+  OrderAdjustment,
+  OrderAdjustmentType,
   OrderItem,
   OrderPayment,
   OrderRecord,
@@ -39,11 +44,65 @@ import type {
   RestaurantConfig,
   RestaurantInvitation,
   RestaurantMember,
+  SyncConflict,
   TableNode,
+  TableStatus,
   UserRole,
 } from '../types/models';
-import { calculateOrderTotals, generateLocalId } from '../utils/currency';
+import {
+  calculateOrderTotals,
+  generateLocalId,
+  generateSecureCode,
+  isSafeHttpUrl,
+  roundCOP,
+} from '../utils/currency';
+import {
+  applyPaymentsToCashSessionIdempotent,
+  mergeDraftItemsIntoRemoteOrder,
+  mergeOrderItemsConcurrent,
+  mergeOrderPaymentsIdempotent,
+  mergeOrderRecords,
+  mergeOrValidateCashSession,
+} from '../utils/syncMerge';
+import {
+  assertNoHeavyBlobPayload,
+  buildHistoricalPageResult,
+  classifySyncError,
+  getRoleSubscriptionPlan,
+  isSameEntityVersion,
+  type HistoricalOrdersPageResult,
+} from '../utils/syncPolicy';
 import { auth, db, handleFirestoreError, OperationType } from './firebaseClient';
+import {
+  recordDocsSkipped,
+  recordHistoryQuery,
+  recordOutboxRetry,
+  recordPermanentError,
+  recordQueryExecuted,
+  recordSkippedPreRead,
+  recordSyncRunDuration,
+  recordWriteExecuted,
+  setActiveListenerSummary,
+} from './firebaseMetrics';
+
+export {
+  assertNoHeavyBlobPayload,
+  buildHistoricalPageResult,
+  classifySyncError,
+  getRoleSubscriptionPlan,
+  isSameEntityVersion,
+  mergeOrderRecords,
+  type HistoricalOrdersPageResult,
+};
+
+const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+const DEFAULT_INVITE_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours
+
+let outboxProcessingPromise: Promise<{
+  processed: number;
+  conflicts: number;
+  failed: number;
+}> | null = null;
 
 function toMillis(val: unknown, fallback = Date.now()): number {
   if (val instanceof Timestamp) return val.toMillis();
@@ -54,35 +113,180 @@ function toMillis(val: unknown, fallback = Date.now()): number {
   return fallback;
 }
 
-/**
- * Strips local-only Base64 image fields before sending documents to Firestore,
- * guaranteeing zero Base64 blobs are stored in cloud documents.
- */
-function sanitizeRestaurantForCloud(r: RestaurantConfig) {
+function isPermissionDeniedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  return code.includes('permission-denied') || msg.toLowerCase().includes('insufficient permissions');
+}
+
+function isNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = 'code' in err ? String((err as { code?: unknown }).code || '').toLowerCase() : '';
+  return code === 'not-found' || code === 'firestore/not-found';
+}
+
+export function getDefaultDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Dispositivo web';
+  const ua = navigator.userAgent || '';
+  const isMobile = /Android|iPhone|iPad|Mobile/i.test(ua);
+  const browser = /Edg/i.test(ua)
+    ? 'Edge'
+    : /Chrome/i.test(ua)
+    ? 'Chrome'
+    : /Firefox/i.test(ua)
+    ? 'Firefox'
+    : /Safari/i.test(ua)
+    ? 'Safari'
+    : 'Navegador';
+  return `${isMobile ? 'Móvil/Tablet' : 'Escritorio'} · ${browser}`.slice(0, 80);
+}
+
+export function mapFirestoreTable(data: Record<string, unknown>): TableNode {
   return {
-    id: r.id,
-    ownerId: r.ownerId,
+    id: String(data.id),
+    restaurantId: String(data.restaurantId),
+    zoneId: String(data.zoneId),
+    name: String(data.name),
+    number: data.number ? String(data.number) : undefined,
+    kind: data.kind as TableNode['kind'],
+    shape: data.shape as TableNode['shape'],
+    x: Number(data.x),
+    y: Number(data.y),
+    width: Number(data.width),
+    height: Number(data.height),
+    rotation: Number(data.rotation || 0),
+    capacity: Number(data.capacity || 0),
+    status: data.status as TableNode['status'],
+    currentOrderId: data.currentOrderId ? String(data.currentOrderId) : undefined,
+    guestCount: typeof data.guestCount === 'number' ? data.guestCount : undefined,
+    occupiedAt: typeof data.occupiedAt === 'number' ? data.occupiedAt : undefined,
+    deleted: Boolean(data.deleted),
+    version: Number(data.version || 1),
+    updatedAtMs: toMillis(data.updatedAt),
+  };
+}
+
+export function mapFirestoreOrder(data: Record<string, unknown>): OrderRecord {
+  return {
+    id: String(data.id),
+    restaurantId: String(data.restaurantId),
+    orderNumber: Number(data.orderNumber),
+    tableId: data.tableId ? String(data.tableId) : undefined,
+    tableName: data.tableName ? String(data.tableName) : undefined,
+    orderType: data.orderType as OrderRecord['orderType'],
+    status: data.status as OrderRecord['status'],
+    items: (data.items || []) as OrderItem[],
+    subtotal: Number(data.subtotal || 0),
+    discount: Number(data.discount || 0),
+    ...(typeof data.ivaTax === 'number' ? { ivaTax: Number(data.ivaTax) } : {}),
+    ...(typeof data.incTax === 'number' ? { incTax: Number(data.incTax) } : {}),
+    tax: Number(data.tax || 0),
+    tip: Number(data.tip || 0),
+    total: Number(data.total || 0),
+    paidAmount: Number(data.paidAmount || 0),
+    payments: (data.payments || []) as OrderPayment[],
+    waiterId: String(data.waiterId),
+    waiterName: String(data.waiterName),
+    guestCount: typeof data.guestCount === 'number' ? data.guestCount : undefined,
+    openedAtMs: Number(data.openedAtMs),
+    closedAtMs: typeof data.closedAtMs === 'number' ? data.closedAtMs : undefined,
+    version: Number(data.version || 1),
+    updatedAtMs: toMillis(data.updatedAt),
+  };
+}
+
+export function mapFirestoreCashSession(data: Record<string, unknown>): CashSession {
+  return {
+    id: String(data.id),
+    restaurantId: String(data.restaurantId),
+    status: data.status as CashSession['status'],
+    openedBy: String(data.openedBy),
+    openedByName: String(data.openedByName),
+    openedAtMs: Number(data.openedAtMs),
+    initialBase: Number(data.initialBase || 0),
+    movements: (data.movements || []) as CashSession['movements'],
+    expectedCash: Number(data.expectedCash || 0),
+    countedCash: typeof data.countedCash === 'number' ? data.countedCash : undefined,
+    difference: typeof data.difference === 'number' ? data.difference : undefined,
+    totalSales: Number(data.totalSales || 0),
+    salesByMethod:
+      data.salesByMethod && typeof data.salesByMethod === 'object'
+        ? (data.salesByMethod as Record<string, number>)
+        : undefined,
+    appliedPaymentIds: Array.isArray(data.appliedPaymentIds)
+      ? (data.appliedPaymentIds as string[])
+      : undefined,
+    closedBy: data.closedBy ? String(data.closedBy) : undefined,
+    closedByName: data.closedByName ? String(data.closedByName) : undefined,
+    closedAtMs: typeof data.closedAtMs === 'number' ? data.closedAtMs : undefined,
+    version: Number(data.version || 1),
+    updatedAtMs: toMillis(data.updatedAt),
+  };
+}
+
+function mapFirestoreRestaurant(
+  data: Record<string, unknown>,
+  existingLocalLogo?: string
+): RestaurantConfig {
+  return {
+    id: String(data.id),
+    ownerId: String(data.ownerId),
+    name: String(data.name),
+    nit: data.nit ? String(data.nit) : undefined,
+    address: data.address ? String(data.address) : undefined,
+    phone: data.phone ? String(data.phone) : undefined,
+    logoDataUrl: existingLocalLogo,
+    currency: String(data.currency || 'COP'),
+    taxRate: Number(data.taxRate || 0),
+    incRate: Number(data.incRate || 0),
+    suggestedTipRate: Number(data.suggestedTipRate || 0),
+    printFormat: data.printFormat as RestaurantConfig['printFormat'],
+    plan: data.plan as RestaurantConfig['plan'],
+    zones: (data.zones as RestaurantConfig['zones']) || APP_CONFIG.defaultZones,
+    paymentMethods:
+      (data.paymentMethods as RestaurantConfig['paymentMethods']) ||
+      APP_CONFIG.defaultPaymentMethods,
+    categories:
+      (data.categories as RestaurantConfig['categories']) || APP_CONFIG.defaultCategories,
+    version: Number(data.version || 1),
+    updatedAtMs: toMillis(data.updatedAt),
+  };
+}
+
+function sanitizeRestaurantForCloud(r: RestaurantConfig, isCreate: boolean) {
+  const base = {
     name: r.name.slice(0, 120),
     nit: (r.nit || '').slice(0, 40),
     address: (r.address || '').slice(0, 200),
     phone: (r.phone || '').slice(0, 40),
     currency: (r.currency || 'COP').slice(0, 10),
-    taxRate: Number(r.taxRate || 0),
-    incRate: Number(r.incRate || 0),
-    suggestedTipRate: Number(r.suggestedTipRate || 0),
+    taxRate: Math.max(0, Math.min(100, Number(r.taxRate || 0))),
+    incRate: Math.max(0, Math.min(100, Number(r.incRate || 0))),
+    suggestedTipRate: Math.max(0, Math.min(100, Number(r.suggestedTipRate || 0))),
     printFormat: r.printFormat,
-    plan: r.plan,
     zones: r.zones.slice(0, 20),
     paymentMethods: r.paymentMethods.slice(0, 15),
     categories: r.categories.slice(0, 30),
-    version: Number(r.version || 1),
+    version: Math.max(1, Number(r.version || 1)),
   };
+
+  assertNoHeavyBlobPayload(base, 'restaurant');
+
+  if (isCreate) {
+    return {
+      id: r.id,
+      ownerId: r.ownerId,
+      plan: 'free' as const,
+      ...base,
+    };
+  }
+
+  return base;
 }
 
-function sanitizeTableForCloud(t: TableNode) {
-  return {
-    id: t.id,
-    restaurantId: t.restaurantId,
+function sanitizeTableForCloud(t: TableNode, isCreate: boolean) {
+  const base = {
     zoneId: t.zoneId.slice(0, 128),
     name: t.name.slice(0, 60),
     ...(t.number ? { number: t.number.slice(0, 20) } : {}),
@@ -95,147 +299,227 @@ function sanitizeTableForCloud(t: TableNode) {
     rotation: Number(t.rotation || 0),
     capacity: Math.min(50, Math.max(0, Number(t.capacity || 0))),
     status: t.status,
-    ...(t.currentOrderId ? { currentOrderId: t.currentOrderId.slice(0, 128) } : {}),
-    ...(typeof t.guestCount === 'number' ? { guestCount: t.guestCount } : {}),
-    ...(typeof t.occupiedAt === 'number' ? { occupiedAt: t.occupiedAt } : {}),
     deleted: Boolean(t.deleted),
-    version: Number(t.version || 1),
+    version: Math.max(1, Number(t.version || 1)),
+  };
+
+  assertNoHeavyBlobPayload(base, 'table');
+
+  if (isCreate) {
+    return {
+      id: t.id,
+      restaurantId: t.restaurantId,
+      ...base,
+      ...(t.currentOrderId ? { currentOrderId: t.currentOrderId.slice(0, 128) } : {}),
+      ...(typeof t.guestCount === 'number' ? { guestCount: t.guestCount } : {}),
+      ...(typeof t.occupiedAt === 'number' ? { occupiedAt: t.occupiedAt } : {}),
+    };
+  }
+
+  return {
+    ...base,
+    currentOrderId: t.currentOrderId ? t.currentOrderId.slice(0, 128) : deleteField(),
+    guestCount: typeof t.guestCount === 'number' ? t.guestCount : deleteField(),
+    occupiedAt: typeof t.occupiedAt === 'number' ? t.occupiedAt : deleteField(),
   };
 }
 
-function sanitizeProductForCloud(p: MenuProduct) {
-  return {
-    id: p.id,
-    restaurantId: p.restaurantId,
+function sanitizeProductForCloud(p: MenuProduct, isCreate: boolean) {
+  const safeImageUrl = isSafeHttpUrl(p.imageUrl) ? p.imageUrl!.trim().slice(0, 400) : undefined;
+  const base = {
     name: p.name.slice(0, 100),
     ...(p.description ? { description: p.description.slice(0, 300) } : {}),
     categoryId: p.categoryId.slice(0, 64),
-    price: Math.max(0, Math.round(p.price)),
+    price: Math.max(0, roundCOP(p.price)),
     available: Boolean(p.available),
     favorite: Boolean(p.favorite),
     variants: (p.variants || []).slice(0, 20),
     addons: (p.addons || []).slice(0, 30),
-    ...(p.imageUrl && p.imageUrl.startsWith('https://') ? { imageUrl: p.imageUrl.slice(0, 400) } : {}),
+    ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
     deleted: Boolean(p.deleted),
-    version: Number(p.version || 1),
+    version: Math.max(1, Number(p.version || 1)),
   };
+
+  assertNoHeavyBlobPayload(base, 'product');
+
+  if (isCreate) {
+    return {
+      id: p.id,
+      restaurantId: p.restaurantId,
+      ...base,
+    };
+  }
+
+  return base;
 }
 
-function sanitizeOrderForCloud(o: OrderRecord) {
-  return {
-    id: o.id,
-    restaurantId: o.restaurantId,
-    orderNumber: Number(o.orderNumber),
+function sanitizeOrderForCloud(o: OrderRecord, isCreate: boolean) {
+  const base = {
     ...(o.tableId ? { tableId: o.tableId.slice(0, 128) } : {}),
     ...(o.tableName ? { tableName: o.tableName.slice(0, 80) } : {}),
-    orderType: o.orderType,
     status: o.status,
     items: (o.items || []).slice(0, 100),
-    subtotal: Math.max(0, Math.round(o.subtotal)),
-    discount: Math.max(0, Math.round(o.discount)),
-    tax: Math.max(0, Math.round(o.tax)),
-    tip: Math.max(0, Math.round(o.tip)),
-    total: Math.max(0, Math.round(o.total)),
-    paidAmount: Math.max(0, Math.round(o.paidAmount)),
+    subtotal: Math.max(0, roundCOP(o.subtotal)),
+    discount: Math.max(0, roundCOP(o.discount)),
+    ...(typeof o.ivaTax === 'number' ? { ivaTax: Math.max(0, roundCOP(o.ivaTax)) } : {}),
+    ...(typeof o.incTax === 'number' ? { incTax: Math.max(0, roundCOP(o.incTax)) } : {}),
+    tax: Math.max(0, roundCOP(o.tax)),
+    tip: Math.max(0, roundCOP(o.tip)),
+    total: Math.max(0, roundCOP(o.total)),
+    paidAmount: Math.max(0, roundCOP(o.paidAmount)),
     payments: (o.payments || []).slice(0, 20),
-    waiterId: o.waiterId.slice(0, 128),
-    waiterName: o.waiterName.slice(0, 100),
     ...(typeof o.guestCount === 'number' ? { guestCount: o.guestCount } : {}),
-    openedAtMs: Number(o.openedAtMs),
     ...(typeof o.closedAtMs === 'number' ? { closedAtMs: o.closedAtMs } : {}),
-    version: Number(o.version || 1),
+    version: Math.max(1, Number(o.version || 1)),
   };
+
+  assertNoHeavyBlobPayload(base, 'order');
+
+  if (isCreate) {
+    return {
+      id: o.id,
+      restaurantId: o.restaurantId,
+      orderNumber: Math.max(1, Math.min(999_999_999, Math.round(Number(o.orderNumber)))),
+      orderType: o.orderType,
+      waiterId: o.waiterId.slice(0, 128),
+      waiterName: o.waiterName.slice(0, 100),
+      openedAtMs: Number(o.openedAtMs),
+      ...base,
+    };
+  }
+
+  return base;
 }
 
-function sanitizeCashSessionForCloud(s: CashSession) {
-  return {
-    id: s.id,
-    restaurantId: s.restaurantId,
+function sanitizeCashSessionForCloud(s: CashSession, isCreate: boolean) {
+  const cleanSalesByMethod = s.salesByMethod
+    ? Object.fromEntries(
+        Object.entries(s.salesByMethod)
+          .slice(0, 20)
+          .map(([k, v]) => [k.slice(0, 40), Math.max(0, roundCOP(Number(v || 0)))])
+      )
+    : undefined;
+
+  const base = {
     status: s.status,
-    openedBy: s.openedBy.slice(0, 128),
-    openedByName: s.openedByName.slice(0, 100),
-    openedAtMs: Number(s.openedAtMs),
-    initialBase: Math.max(0, Math.round(s.initialBase)),
     movements: (s.movements || []).slice(0, 150),
-    expectedCash: Math.round(s.expectedCash),
-    ...(typeof s.countedCash === 'number' ? { countedCash: Math.round(s.countedCash) } : {}),
-    ...(typeof s.difference === 'number' ? { difference: Math.round(s.difference) } : {}),
-    totalSales: Math.max(0, Math.round(s.totalSales)),
+    expectedCash: roundCOP(s.expectedCash),
+    ...(typeof s.countedCash === 'number' ? { countedCash: roundCOP(s.countedCash) } : {}),
+    ...(typeof s.difference === 'number' ? { difference: roundCOP(s.difference) } : {}),
+    totalSales: Math.max(0, roundCOP(s.totalSales)),
+    ...(cleanSalesByMethod ? { salesByMethod: cleanSalesByMethod } : {}),
+    ...(s.appliedPaymentIds
+      ? { appliedPaymentIds: s.appliedPaymentIds.slice(-300) }
+      : {}),
     ...(s.closedBy ? { closedBy: s.closedBy.slice(0, 128) } : {}),
     ...(s.closedByName ? { closedByName: s.closedByName.slice(0, 100) } : {}),
     ...(typeof s.closedAtMs === 'number' ? { closedAtMs: s.closedAtMs } : {}),
-    version: Number(s.version || 1),
+    version: Math.max(1, Number(s.version || 1)),
+  };
+
+  assertNoHeavyBlobPayload(base, 'cashSession');
+
+  if (isCreate) {
+    return {
+      id: s.id,
+      restaurantId: s.restaurantId,
+      openedBy: s.openedBy.slice(0, 128),
+      openedByName: s.openedByName.slice(0, 100),
+      openedAtMs: Number(s.openedAtMs),
+      initialBase: Math.max(0, roundCOP(s.initialBase)),
+      ...base,
+    };
+  }
+
+  return base;
+}
+
+function buildRoleOrderUpdatePayload(finalOrder: OrderRecord, activeRole: UserRole) {
+  if (activeRole === 'cajero') {
+    const payload = {
+      status: finalOrder.status,
+      discount: Math.max(0, roundCOP(finalOrder.discount)),
+      ...(typeof finalOrder.ivaTax === 'number'
+        ? { ivaTax: Math.max(0, roundCOP(finalOrder.ivaTax)) }
+        : {}),
+      ...(typeof finalOrder.incTax === 'number'
+        ? { incTax: Math.max(0, roundCOP(finalOrder.incTax)) }
+        : {}),
+      tax: Math.max(0, roundCOP(finalOrder.tax)),
+      tip: Math.max(0, roundCOP(finalOrder.tip)),
+      total: Math.max(0, roundCOP(finalOrder.total)),
+      paidAmount: Math.max(0, roundCOP(finalOrder.paidAmount)),
+      payments: (finalOrder.payments || []).slice(0, 20),
+      ...(typeof finalOrder.closedAtMs === 'number' ? { closedAtMs: finalOrder.closedAtMs } : {}),
+      version: Math.max(1, Number(finalOrder.version || 1)),
+      updatedAt: serverTimestamp(),
+    };
+    assertNoHeavyBlobPayload(payload, 'order.cajero');
+    return payload;
+  }
+  if (activeRole === 'mesero') {
+    const payload = {
+      ...(finalOrder.tableId ? { tableId: finalOrder.tableId.slice(0, 128) } : {}),
+      ...(finalOrder.tableName ? { tableName: finalOrder.tableName.slice(0, 80) } : {}),
+      status: finalOrder.status,
+      items: (finalOrder.items || []).slice(0, 100),
+      subtotal: Math.max(0, roundCOP(finalOrder.subtotal)),
+      ...(typeof finalOrder.ivaTax === 'number'
+        ? { ivaTax: Math.max(0, roundCOP(finalOrder.ivaTax)) }
+        : {}),
+      ...(typeof finalOrder.incTax === 'number'
+        ? { incTax: Math.max(0, roundCOP(finalOrder.incTax)) }
+        : {}),
+      tax: Math.max(0, roundCOP(finalOrder.tax)),
+      total: Math.max(0, roundCOP(finalOrder.total)),
+      ...(typeof finalOrder.guestCount === 'number' ? { guestCount: finalOrder.guestCount } : {}),
+      ...(typeof finalOrder.closedAtMs === 'number' ? { closedAtMs: finalOrder.closedAtMs } : {}),
+      version: Math.max(1, Number(finalOrder.version || 1)),
+      updatedAt: serverTimestamp(),
+    };
+    assertNoHeavyBlobPayload(payload, 'order.mesero');
+    return payload;
+  }
+  return {
+    ...sanitizeOrderForCloud(finalOrder, false),
+    updatedAt: serverTimestamp(),
   };
 }
 
 /**
- * Merges two concurrent OrderRecords without losing items added by two waiters simultaneously,
- * and preserves idempotent payment records by paymentId.
+ * Read-only lookup for an existing cloud restaurant link.
+ * Creates ZERO Firestore documents when a user stays in local-only mode.
  */
-export function mergeOrderRecords(
-  localOrder: OrderRecord,
-  remoteOrder: OrderRecord,
-  taxRate: number,
-  incRate: number
-): OrderRecord {
-  const itemMap = new Map<string, OrderItem>();
-  for (const rItem of remoteOrder.items) {
-    itemMap.set(rItem.itemId, rItem);
+export async function fetchUserCloudLink(uid: string): Promise<{
+  exists: boolean;
+  restaurantId: string;
+  role: UserRole | 'none';
+}> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) {
+    return { exists: false, restaurantId: '', role: 'none' };
   }
-  for (const lItem of localOrder.items) {
-    const existing = itemMap.get(lItem.itemId);
-    if (!existing) {
-      itemMap.set(lItem.itemId, lItem);
-    } else {
-      // Keep cancelled or most advanced kitchen state
-      const rank: Record<string, number> = {
-        draft: 1,
-        pending: 2,
-        preparing: 3,
-        ready: 4,
-        delivered: 5,
-        cancelled: 6,
-      };
-      const picked =
-        (rank[lItem.kitchenStatus] || 0) >= (rank[existing.kitchenStatus] || 0)
-          ? lItem
-          : existing;
-      itemMap.set(lItem.itemId, picked);
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    recordQueryExecuted(snap.exists() ? 1 : 0);
+    if (!snap.exists()) {
+      return { exists: false, restaurantId: '', role: 'none' };
     }
+    const data = snap.data();
+    return {
+      exists: true,
+      restaurantId: String(data.restaurantId || ''),
+      role: (data.role || 'none') as UserRole | 'none',
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `users/${uid}`);
   }
-
-  const payMap = new Map<string, OrderPayment>();
-  for (const rp of remoteOrder.payments) payMap.set(rp.paymentId, rp);
-  for (const lp of localOrder.payments) {
-    if (!payMap.has(lp.paymentId)) payMap.set(lp.paymentId, lp);
-  }
-
-  const mergedItems = Array.from(itemMap.values());
-  const mergedPayments = Array.from(payMap.values());
-  const paidAmount = mergedPayments.reduce((s, p) => s + p.amount, 0);
-  const totals = calculateOrderTotals({
-    items: mergedItems,
-    discount: Math.max(localOrder.discount, remoteOrder.discount),
-    taxRate,
-    incRate,
-    tipAmount: Math.max(localOrder.tip, remoteOrder.tip),
-  });
-
-  return {
-    ...remoteOrder,
-    items: mergedItems,
-    payments: mergedPayments,
-    paidAmount,
-    ...totals,
-    version: Math.max(localOrder.version, remoteOrder.version) + 1,
-    updatedAtMs: Date.now(),
-  };
 }
 
 export async function ensureUserAccountDoc(uid: string, displayName: string, email: string) {
   const userRef = doc(db, 'users', uid);
   try {
     const snap = await getDoc(userRef);
+    recordQueryExecuted(snap.exists() ? 1 : 0);
     if (!snap.exists()) {
       await setDoc(userRef, {
         uid,
@@ -250,6 +534,7 @@ export async function ensureUserAccountDoc(uid: string, displayName: string, ema
         email: (email || '').slice(0, 200),
         updatedAt: serverTimestamp(),
       });
+      recordWriteExecuted(2);
       return { restaurantId: '', role: 'none' as const };
     }
     const data = snap.data();
@@ -262,31 +547,212 @@ export async function ensureUserAccountDoc(uid: string, displayName: string, ema
   }
 }
 
+export async function resolveVerifiedMembership(
+  uid: string,
+  candidateRestaurantId: string,
+  deviceId: string
+): Promise<{
+  active: boolean;
+  role: UserRole | null;
+  reason?: 'member_revoked' | 'device_revoked' | 'not_member';
+}> {
+  if (!candidateRestaurantId || !VALID_ID_REGEX.test(candidateRestaurantId) || !VALID_ID_REGEX.test(uid)) {
+    return { active: false, role: null, reason: 'not_member' };
+  }
+
+  try {
+    const memberSnap = await getDoc(doc(db, 'restaurants', candidateRestaurantId, 'members', uid));
+    recordQueryExecuted(memberSnap.exists() ? 1 : 0);
+    if (!memberSnap.exists()) {
+      return { active: false, role: null, reason: 'not_member' };
+    }
+    const memberData = memberSnap.data();
+    if (memberData.status !== 'active') {
+      return { active: false, role: null, reason: 'member_revoked' };
+    }
+
+    if (deviceId && VALID_ID_REGEX.test(deviceId)) {
+      const devSnap = await getDoc(doc(db, 'restaurants', candidateRestaurantId, 'devices', deviceId));
+      recordQueryExecuted(devSnap.exists() ? 1 : 0);
+      if (devSnap.exists() && devSnap.data().status === 'revoked') {
+        return { active: false, role: null, reason: 'device_revoked' };
+      }
+    }
+
+    const verifiedRole = memberData.role as UserRole;
+    if (!['admin', 'mesero', 'cocina', 'cajero'].includes(verifiedRole)) {
+      return { active: false, role: null, reason: 'not_member' };
+    }
+    return { active: true, role: verifiedRole };
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      return { active: false, role: null, reason: 'member_revoked' };
+    }
+    handleFirestoreError(err, OperationType.GET, `restaurants/${candidateRestaurantId}/members/${uid}`);
+  }
+}
+
+export async function clearUserActiveRestaurantLink(uid: string): Promise<void> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      restaurantId: '',
+      role: 'none',
+      updatedAt: serverTimestamp(),
+    });
+    recordWriteExecuted(1);
+  } catch {
+    // Best-effort pointer reset on revocation
+  }
+}
+
+export async function registerOrHeartbeatDevice(params: {
+  restaurantId: string;
+  deviceId: string;
+  uid: string;
+  userName: string;
+  role?: UserRole;
+  deviceLabel?: string;
+}): Promise<'active' | 'revoked'> {
+  const { restaurantId, deviceId, uid, userName, role } = params;
+  if (!VALID_ID_REGEX.test(restaurantId) || !VALID_ID_REGEX.test(deviceId) || !VALID_ID_REGEX.test(uid)) {
+    return 'revoked';
+  }
+  const ref = doc(db, 'restaurants', restaurantId, 'devices', deviceId);
+  const label = (params.deviceLabel || getDefaultDeviceLabel()).slice(0, 80);
+  const cleanUser = (userName || 'Usuario').slice(0, 100);
+
+  try {
+    const snap = await getDoc(ref);
+    recordQueryExecuted(snap.exists() ? 1 : 0);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        id: deviceId,
+        restaurantId,
+        uid,
+        userName: cleanUser,
+        ...(role ? { role } : {}),
+        deviceLabel: label,
+        status: 'active',
+        lastSeenAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      recordWriteExecuted(1);
+      return 'active';
+    }
+    const data = snap.data();
+    if (data.status === 'revoked') {
+      return 'revoked';
+    }
+    const lastSeenMs = toMillis(data.lastSeenAt, 0);
+    const sameMeta =
+      data.uid === uid &&
+      data.userName === cleanUser &&
+      data.deviceLabel === label &&
+      (!role || data.role === role);
+    if (data.uid === uid && (!sameMeta || Date.now() - lastSeenMs > 12 * 60 * 60 * 1000)) {
+      await updateDoc(ref, {
+        userName: cleanUser,
+        ...(role ? { role } : {}),
+        deviceLabel: label,
+        lastSeenAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      recordWriteExecuted(1);
+    }
+    return 'active';
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      return 'revoked';
+    }
+    handleFirestoreError(err, OperationType.WRITE, `restaurants/${restaurantId}/devices/${deviceId}`);
+  }
+}
+
+export async function fetchRestaurantDevices(restaurantId: string): Promise<DeviceSession[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'restaurants', restaurantId, 'devices'), where('restaurantId', '==', restaurantId))
+    );
+    recordQueryExecuted(snap.docs.length);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id),
+        restaurantId: String(data.restaurantId),
+        uid: String(data.uid),
+        userName: String(data.userName),
+        role: data.role as UserRole | undefined,
+        deviceLabel: String(data.deviceLabel),
+        status: data.status as 'active' | 'revoked',
+        lastSeenAtMs: toMillis(data.lastSeenAt),
+        updatedAtMs: toMillis(data.updatedAt),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/devices`);
+  }
+}
+
+export async function fetchIsPlatformAdmin(uid: string): Promise<boolean> {
+  if (!uid || !VALID_ID_REGEX.test(uid)) return false;
+  try {
+    const snap = await getDoc(doc(db, 'admins', uid));
+    if (!snap.exists()) return false;
+    const data = snap.data();
+    return data.role === 'platform_admin' && data.status === 'active';
+  } catch {
+    return false;
+  }
+}
+
+export async function revokeCloudDevice(
+  restaurantId: string,
+  deviceId: string,
+  status: 'active' | 'revoked'
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'restaurants', restaurantId, 'devices', deviceId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    recordWriteExecuted(1);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `restaurants/${restaurantId}/devices/${deviceId}`);
+  }
+}
+
 export async function createCloudRestaurantAndMigrate(params: {
   uid: string;
   displayName: string;
+  email: string;
   localRestaurant: RestaurantConfig;
   localTables: TableNode[];
   localProducts: MenuProduct[];
   localOrders: OrderRecord[];
   localCashSessions: CashSession[];
 }): Promise<string> {
+  await ensureUserAccountDoc(params.uid, params.displayName, params.email);
   const newRestId = generateLocalId('rest');
   const batch = writeBatch(db);
+  let writeOpsCount = 0;
 
   const cloudRestaurant: RestaurantConfig = {
     ...params.localRestaurant,
     id: newRestId,
     ownerId: params.uid,
+    plan: 'free',
     version: 1,
     updatedAtMs: Date.now(),
   };
 
   batch.set(doc(db, 'restaurants', newRestId), {
-    ...sanitizeRestaurantForCloud(cloudRestaurant),
+    ...sanitizeRestaurantForCloud(cloudRestaurant, true),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
+  writeOpsCount += 1;
 
   batch.set(doc(db, 'restaurants', newRestId, 'members', params.uid), {
     uid: params.uid,
@@ -297,14 +763,15 @@ export async function createCloudRestaurantAndMigrate(params: {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
+  writeOpsCount += 1;
 
   batch.update(doc(db, 'users', params.uid), {
     restaurantId: newRestId,
     role: 'admin',
     updatedAt: serverTimestamp(),
   });
+  writeOpsCount += 1;
 
-  // Migrate local tables, products, and active/recent orders
   const migratedTables = params.localTables.map((t) => ({
     ...t,
     restaurantId: newRestId,
@@ -313,10 +780,11 @@ export async function createCloudRestaurantAndMigrate(params: {
   }));
   for (const t of migratedTables) {
     batch.set(doc(db, 'restaurants', newRestId, 'tables', t.id), {
-      ...sanitizeTableForCloud(t),
+      ...sanitizeTableForCloud(t, true),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    writeOpsCount += 1;
   }
 
   const migratedProducts = params.localProducts.map((p) => ({
@@ -327,13 +795,13 @@ export async function createCloudRestaurantAndMigrate(params: {
   }));
   for (const p of migratedProducts) {
     batch.set(doc(db, 'restaurants', newRestId, 'products', p.id), {
-      ...sanitizeProductForCloud(p),
+      ...sanitizeProductForCloud(p, true),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    writeOpsCount += 1;
   }
 
-  // Only push up to 100 most recent orders in initial migration batch
   const migratedOrders = params.localOrders.slice(0, 100).map((o) => ({
     ...o,
     restaurantId: newRestId,
@@ -343,19 +811,20 @@ export async function createCloudRestaurantAndMigrate(params: {
   }));
   for (const o of migratedOrders) {
     batch.set(doc(db, 'restaurants', newRestId, 'orders', o.id), {
-      ...sanitizeOrderForCloud(o),
+      ...sanitizeOrderForCloud(o, true),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    writeOpsCount += 1;
   }
 
   try {
     await batch.commit();
+    recordWriteExecuted(writeOpsCount);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `restaurants/${newRestId}`);
   }
 
-  // Update local IndexedDB to point to the new cloud restaurant ID
   const idb = await getDb();
   const tx = idb.transaction(
     ['restaurant', 'tables', 'products', 'orders', 'cashSessions', 'meta', 'outbox'],
@@ -372,7 +841,13 @@ export async function createCloudRestaurantAndMigrate(params: {
       openedBy: s.openedBy === 'local_user' ? params.uid : s.openedBy,
     });
   }
-  await tx.objectStore('outbox').clear();
+  const outboxStore = tx.objectStore('outbox');
+  for (const tKey of [makeTenantKey(LOCAL_RESTAURANT_ID, 'local'), makeTenantKey(LOCAL_RESTAURANT_ID, params.uid)]) {
+    const keys = await outboxStore.index('by-tenant').getAllKeys(tKey);
+    for (const k of keys) {
+      await outboxStore.delete(k);
+    }
+  }
   await tx.objectStore('meta').put({ key: 'activeRestaurantId', value: newRestId });
   await tx.done;
 
@@ -384,9 +859,14 @@ export async function createCloudInvitation(params: {
   restaurantName: string;
   role: UserRole;
   createdBy: string;
+  ttlMs?: number;
 }): Promise<RestaurantInvitation> {
-  const code = `INV_${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+  const code = generateSecureCode('INV', 12);
+  const now = Date.now();
+  const ttl = Math.min(14 * 24 * 60 * 60 * 1000, Math.max(60 * 60 * 1000, params.ttlMs ?? DEFAULT_INVITE_TTL_MS));
+  const expiresAtMs = now + ttl;
   const path = `restaurants/${params.restaurantId}/invitations/${code}`;
+
   try {
     await setDoc(doc(db, 'restaurants', params.restaurantId, 'invitations', code), {
       code,
@@ -395,12 +875,15 @@ export async function createCloudInvitation(params: {
       role: params.role,
       createdBy: params.createdBy,
       status: 'pending',
+      expiresAt: Timestamp.fromMillis(expiresAtMs),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    recordWriteExecuted(1);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
+
   return {
     code,
     restaurantId: params.restaurantId,
@@ -408,43 +891,106 @@ export async function createCloudInvitation(params: {
     role: params.role,
     createdBy: params.createdBy,
     status: 'pending',
-    createdAtMs: Date.now(),
-    updatedAtMs: Date.now(),
+    expiresAtMs,
+    createdAtMs: now,
+    updatedAtMs: now,
   };
+}
+
+export async function fetchRestaurantInvitations(restaurantId: string): Promise<RestaurantInvitation[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'restaurants', restaurantId, 'invitations'), where('restaurantId', '==', restaurantId))
+    );
+    recordQueryExecuted(snap.docs.length);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          code: String(data.code),
+          restaurantId: String(data.restaurantId),
+          restaurantName: String(data.restaurantName),
+          role: data.role as UserRole,
+          createdBy: String(data.createdBy),
+          status: data.status as 'pending' | 'accepted' | 'revoked',
+          acceptedBy: data.acceptedBy ? String(data.acceptedBy) : undefined,
+          expiresAtMs: toMillis(data.expiresAt, 0),
+          createdAtMs: toMillis(data.createdAt),
+          updatedAtMs: toMillis(data.updatedAt),
+        };
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/invitations`);
+  }
+}
+
+export async function revokeCloudInvitation(restaurantId: string, inviteCode: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'restaurants', restaurantId, 'invitations', inviteCode), {
+      status: 'revoked',
+      updatedAt: serverTimestamp(),
+    });
+    recordWriteExecuted(1);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `restaurants/${restaurantId}/invitations/${inviteCode}`);
+  }
 }
 
 export async function acceptCloudInvitation(params: {
   uid: string;
   displayName: string;
+  email: string;
   restaurantId: string;
   inviteCode: string;
 }): Promise<{ role: UserRole; restaurantName: string }> {
-  const invRef = doc(db, 'restaurants', params.restaurantId, 'invitations', params.inviteCode);
+  const cleanRestId = params.restaurantId.trim();
+  const cleanCode = params.inviteCode.trim().toUpperCase();
+
+  if (!VALID_ID_REGEX.test(cleanRestId)) {
+    throw new Error('El ID del restaurante tiene un formato inválido.');
+  }
+  if (!/^[A-Z0-9_-]{10,64}$/.test(cleanCode)) {
+    throw new Error('El código de invitación tiene un formato inválido.');
+  }
+
+  await ensureUserAccountDoc(params.uid, params.displayName, params.email);
+
+  const invRef = doc(db, 'restaurants', cleanRestId, 'invitations', cleanCode);
   let invData: Record<string, unknown> | undefined;
   try {
     const snap = await getDoc(invRef);
+    recordQueryExecuted(snap.exists() ? 1 : 0);
     if (!snap.exists()) {
       throw new Error('El código de invitación no existe para ese restaurante.');
     }
     invData = snap.data();
   } catch (err) {
-    if (err instanceof Error && err.message.includes('código')) throw err;
-    handleFirestoreError(err, OperationType.GET, `restaurants/${params.restaurantId}/invitations/${params.inviteCode}`);
+    if (isPermissionDeniedError(err)) {
+      throw new Error('La invitación no existe, ya venció o fue utilizada/revocada.');
+    }
+    if (err instanceof Error && err.message.includes('invitación')) throw err;
+    handleFirestoreError(err, OperationType.GET, `restaurants/${cleanRestId}/invitations/${cleanCode}`);
   }
 
   if (!invData || invData.status !== 'pending') {
     throw new Error('Esta invitación ya fue utilizada o revocada.');
   }
 
+  const expiresAtMs = toMillis(invData.expiresAt, 0);
+  if (expiresAtMs <= Date.now()) {
+    throw new Error('Esta invitación ya venció. Solicita un nuevo código al administrador.');
+  }
+
   const role = invData.role as UserRole;
   const batch = writeBatch(db);
-  batch.set(doc(db, 'restaurants', params.restaurantId, 'members', params.uid), {
+  batch.set(doc(db, 'restaurants', cleanRestId, 'members', params.uid), {
     uid: params.uid,
-    restaurantId: params.restaurantId,
+    restaurantId: cleanRestId,
     displayName: (params.displayName || 'Empleado').slice(0, 100),
     role,
     status: 'active',
-    inviteCode: params.inviteCode,
+    inviteCode: cleanCode,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -454,18 +1000,22 @@ export async function acceptCloudInvitation(params: {
     updatedAt: serverTimestamp(),
   });
   batch.update(doc(db, 'users', params.uid), {
-    restaurantId: params.restaurantId,
+    restaurantId: cleanRestId,
     role,
     updatedAt: serverTimestamp(),
   });
 
   try {
     await batch.commit();
+    recordWriteExecuted(3);
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `restaurants/${params.restaurantId}/members/${params.uid}`);
+    if (isPermissionDeniedError(err)) {
+      throw new Error('No fue posible aceptar esta invitación (puede haber vencido o haber sido revocada).');
+    }
+    handleFirestoreError(err, OperationType.WRITE, `restaurants/${cleanRestId}/members/${params.uid}`);
   }
 
-  await setMeta('activeRestaurantId', params.restaurantId);
+  await setMeta('activeRestaurantId', cleanRestId);
   return { role, restaurantName: String(invData.restaurantName || 'Restaurante') };
 }
 
@@ -474,6 +1024,7 @@ export async function fetchRestaurantMembers(restaurantId: string): Promise<Rest
     const snap = await getDocs(
       query(collection(db, 'restaurants', restaurantId, 'members'), where('restaurantId', '==', restaurantId))
     );
+    recordQueryExecuted(snap.docs.length);
     return snap.docs.map((d) => {
       const data = d.data();
       return {
@@ -503,8 +1054,174 @@ export async function updateCloudMemberRole(
       status,
       updatedAt: serverTimestamp(),
     });
+    recordWriteExecuted(1);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `restaurants/${restaurantId}/members/${memberId}`);
+  }
+}
+
+export async function createOrderAdjustment(params: {
+  restaurantId: string;
+  orderId: string;
+  type: OrderAdjustmentType;
+  amountDelta: number;
+  reason: string;
+  createdBy: string;
+  createdByName: string;
+}): Promise<OrderAdjustment> {
+  const adjId = generateLocalId('oadj');
+  const cleanReason = params.reason.trim().slice(0, 300);
+  if (cleanReason.length < 3) {
+    throw new Error('Ingresa un motivo descriptivo (mínimo 3 caracteres).');
+  }
+  const cleanDelta = roundCOP(params.amountDelta);
+  const path = `restaurants/${params.restaurantId}/orders/${params.orderId}/adjustments/${adjId}`;
+  try {
+    await setDoc(doc(db, 'restaurants', params.restaurantId, 'orders', params.orderId, 'adjustments', adjId), {
+      id: adjId,
+      restaurantId: params.restaurantId,
+      orderId: params.orderId,
+      type: params.type,
+      amountDelta: cleanDelta,
+      reason: cleanReason,
+      createdBy: params.createdBy,
+      createdByName: params.createdByName.slice(0, 100),
+      createdAt: serverTimestamp(),
+    });
+    recordWriteExecuted(1);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+  return {
+    id: adjId,
+    restaurantId: params.restaurantId,
+    orderId: params.orderId,
+    type: params.type,
+    amountDelta: cleanDelta,
+    reason: cleanReason,
+    createdBy: params.createdBy,
+    createdByName: params.createdByName.slice(0, 100),
+    createdAtMs: Date.now(),
+  };
+}
+
+export async function fetchOrderAdjustments(
+  restaurantId: string,
+  orderId: string
+): Promise<OrderAdjustment[]> {
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'restaurants', restaurantId, 'orders', orderId, 'adjustments'),
+        where('restaurantId', '==', restaurantId),
+        where('orderId', '==', orderId)
+      )
+    );
+    recordQueryExecuted(snap.docs.length);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id),
+          restaurantId: String(data.restaurantId),
+          orderId: String(data.orderId),
+          type: data.type as OrderAdjustmentType,
+          amountDelta: Number(data.amountDelta || 0),
+          reason: String(data.reason),
+          createdBy: String(data.createdBy),
+          createdByName: String(data.createdByName),
+          createdAtMs: toMillis(data.createdAt),
+        };
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/orders/${orderId}/adjustments`);
+  }
+}
+
+export async function createCashSessionAdjustment(params: {
+  restaurantId: string;
+  cashSessionId: string;
+  type: CashSessionAdjustmentType;
+  amountDelta: number;
+  reason: string;
+  createdBy: string;
+  createdByName: string;
+}): Promise<CashSessionAdjustment> {
+  const adjId = generateLocalId('cadj');
+  const cleanReason = params.reason.trim().slice(0, 300);
+  if (cleanReason.length < 3) {
+    throw new Error('Ingresa un motivo descriptivo (mínimo 3 caracteres).');
+  }
+  const cleanDelta = roundCOP(params.amountDelta);
+  const path = `restaurants/${params.restaurantId}/cashSessions/${params.cashSessionId}/adjustments/${adjId}`;
+  try {
+    await setDoc(
+      doc(db, 'restaurants', params.restaurantId, 'cashSessions', params.cashSessionId, 'adjustments', adjId),
+      {
+        id: adjId,
+        restaurantId: params.restaurantId,
+        cashSessionId: params.cashSessionId,
+        type: params.type,
+        amountDelta: cleanDelta,
+        reason: cleanReason,
+        createdBy: params.createdBy,
+        createdByName: params.createdByName.slice(0, 100),
+        createdAt: serverTimestamp(),
+      }
+    );
+    recordWriteExecuted(1);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+  return {
+    id: adjId,
+    restaurantId: params.restaurantId,
+    cashSessionId: params.cashSessionId,
+    type: params.type,
+    amountDelta: cleanDelta,
+    reason: cleanReason,
+    createdBy: params.createdBy,
+    createdByName: params.createdByName.slice(0, 100),
+    createdAtMs: Date.now(),
+  };
+}
+
+export async function fetchCashSessionAdjustments(
+  restaurantId: string,
+  cashSessionId: string
+): Promise<CashSessionAdjustment[]> {
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'restaurants', restaurantId, 'cashSessions', cashSessionId, 'adjustments'),
+        where('restaurantId', '==', restaurantId),
+        where('cashSessionId', '==', cashSessionId)
+      )
+    );
+    recordQueryExecuted(snap.docs.length);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id),
+          restaurantId: String(data.restaurantId),
+          cashSessionId: String(data.cashSessionId),
+          type: data.type as CashSessionAdjustmentType,
+          amountDelta: Number(data.amountDelta || 0),
+          reason: String(data.reason),
+          createdBy: String(data.createdBy),
+          createdByName: String(data.createdByName),
+          createdAtMs: toMillis(data.createdAt),
+        };
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.LIST,
+      `restaurants/${restaurantId}/cashSessions/${cashSessionId}/adjustments`
+    );
   }
 }
 
@@ -512,488 +1229,1555 @@ export async function fetchHistoricalOrdersFromCloud(
   restaurantId: string,
   startMs: number,
   endMs: number,
-  pageSize = APP_CONFIG.sync.historyPageSize
-): Promise<OrderRecord[]> {
+  pageSize = APP_CONFIG.sync.historyPageSize,
+  cursorOpenedAtMs?: number | null
+): Promise<HistoricalOrdersPageResult> {
   try {
-    const q = query(
-      collection(db, 'restaurants', restaurantId, 'orders'),
+    const constraints = [
       where('restaurantId', '==', restaurantId),
       where('openedAtMs', '>=', startMs),
       where('openedAtMs', '<=', endMs),
       orderBy('openedAtMs', 'desc'),
-      limit(pageSize)
-    );
+      ...(typeof cursorOpenedAtMs === 'number' ? [startAfter(cursorOpenedAtMs)] : []),
+      limit(pageSize + 1),
+    ];
+    const q = query(collection(db, 'restaurants', restaurantId, 'orders'), ...constraints);
     const snap = await getDocs(q);
-    const results: OrderRecord[] = [];
-    for (const d of snap.docs) {
-      const data = d.data();
-      const order: OrderRecord = {
-        id: String(data.id),
-        restaurantId: String(data.restaurantId),
-        orderNumber: Number(data.orderNumber),
-        tableId: data.tableId ? String(data.tableId) : undefined,
-        tableName: data.tableName ? String(data.tableName) : undefined,
-        orderType: data.orderType,
-        status: data.status,
-        items: (data.items || []) as OrderItem[],
-        subtotal: Number(data.subtotal || 0),
-        discount: Number(data.discount || 0),
-        tax: Number(data.tax || 0),
-        tip: Number(data.tip || 0),
-        total: Number(data.total || 0),
-        paidAmount: Number(data.paidAmount || 0),
-        payments: (data.payments || []) as OrderPayment[],
-        waiterId: String(data.waiterId),
-        waiterName: String(data.waiterName),
-        guestCount: typeof data.guestCount === 'number' ? data.guestCount : undefined,
-        openedAtMs: Number(data.openedAtMs),
-        closedAtMs: typeof data.closedAtMs === 'number' ? data.closedAtMs : undefined,
-        version: Number(data.version || 1),
-        updatedAtMs: toMillis(data.updatedAt),
-      };
-      await putOrderLocal(order);
-      results.push(order);
+    recordHistoryQuery(snap.docs.length);
+
+    const mapped = snap.docs.map((d) => mapFirestoreOrder(d.data()));
+    const page = buildHistoricalPageResult(mapped, pageSize);
+    if (page.orders.length > 0) {
+      await commitLocalMutation({ orders: page.orders });
     }
-    return results;
+    return page;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/orders`);
   }
 }
 
+async function remapLocalPendingOrderId(
+  tenantKey: string,
+  oldOrderId: string,
+  canonicalOrder: OrderRecord,
+  tableId: string,
+  updatedTable: TableNode
+): Promise<void> {
+  const idb = await getDb();
+  const tx = idb.transaction(['orders', 'tables', 'outbox'], 'readwrite');
+  await tx.objectStore('orders').delete(oldOrderId);
+  await tx.objectStore('orders').put(canonicalOrder);
+  if (tableId) {
+    await tx.objectStore('tables').put(updatedTable);
+  }
+  const outboxStore = tx.objectStore('outbox');
+  const tenantOps = await outboxStore.index('by-tenant').getAll(tenantKey);
+  for (const op of tenantOps) {
+    if (op.entityType === 'order' && op.entityId === oldOrderId) {
+      const oldPayload = op.payload as OrderRecord;
+      await outboxStore.put({
+        ...op,
+        entityId: canonicalOrder.id,
+        payload: {
+          ...oldPayload,
+          id: canonicalOrder.id,
+          orderNumber: canonicalOrder.orderNumber,
+          waiterId: canonicalOrder.waiterId,
+          waiterName: canonicalOrder.waiterName,
+          openedAtMs: canonicalOrder.openedAtMs,
+        },
+      });
+    } else if (op.entityType === 'table' && op.entityId === tableId) {
+      const tblPayload = op.payload as TableNode;
+      if (tblPayload.currentOrderId === oldOrderId) {
+        await outboxStore.put({
+          ...op,
+          payload: { ...tblPayload, currentOrderId: canonicalOrder.id },
+        });
+      }
+    }
+  }
+  await tx.done;
+}
+
+function mergeDelta(target: LocalDeltaPayload, incoming?: LocalDeltaPayload) {
+  if (!incoming) return;
+  if (incoming.restaurant) target.restaurant = incoming.restaurant;
+  if (incoming.tables && incoming.tables.length > 0) {
+    target.tables = [...(target.tables || []), ...incoming.tables];
+  }
+  if (incoming.products && incoming.products.length > 0) {
+    target.products = [...(target.products || []), ...incoming.products];
+  }
+  if (incoming.orders && incoming.orders.length > 0) {
+    target.orders = [...(target.orders || []), ...incoming.orders];
+  }
+  if (incoming.cashSessions && incoming.cashSessions.length > 0) {
+    target.cashSessions = [...(target.cashSessions || []), ...incoming.cashSessions];
+  }
+  if (incoming.conflicts && incoming.conflicts.length > 0) {
+    target.conflicts = [...(target.conflicts || []), ...incoming.conflicts];
+  }
+}
+
 /**
- * Processes pending outbox mutations in FIFO order with exponential backoff and conflict detection.
+ * Processes pending outbox mutations for ONLY the active (restaurantId, uid) tenant in FIFO order,
+ * preserving permanent failures safely without infinite retries and returning granular deltas.
  */
 export async function processOutboxQueue(
   restaurantId: string,
+  uid: string,
   taxRate: number,
   incRate: number,
-  onReloadLocal: () => Promise<void>
+  cashMethodIds: Set<string>,
+  activeRole: UserRole,
+  onLocalDelta: (delta: LocalDeltaPayload) => Promise<void>
 ): Promise<{ processed: number; conflicts: number; failed: number }> {
   if (!auth.currentUser || !auth.currentUser.emailVerified || !navigator.onLine) {
     return { processed: 0, conflicts: 0, failed: 0 };
   }
-  if (restaurantId.startsWith('local_')) {
+  if (restaurantId.startsWith('local_') || !uid) {
     return { processed: 0, conflicts: 0, failed: 0 };
   }
 
-  const idb = await getDb();
-  const ops = await idb.getAllFromIndex('outbox', 'by-created');
-  const now = Date.now();
-  let processed = 0;
-  let conflicts = 0;
-  let failed = 0;
+  if (outboxProcessingPromise) {
+    return outboxProcessingPromise;
+  }
 
-  // Sort high priority (orders, kitchen, cash) first
-  const readyOps = ops
-    .filter((o) => o.nextRetryAt <= now)
-    .sort((a, b) => (a.priority === 'high' && b.priority !== 'high' ? -1 : 1));
+  const run = async (): Promise<{ processed: number; conflicts: number; failed: number }> => {
+    const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const tenantKey = makeTenantKey(restaurantId, uid);
+    const idb = await getDb();
+    const ops = await idb.getAllFromIndex('outbox', 'by-tenant', tenantKey);
+    const now = Date.now();
+    let processed = 0;
+    let conflicts = 0;
+    let failed = 0;
+    const accumulatedDelta: LocalDeltaPayload = {};
 
-  for (const op of readyOps) {
-    try {
-      const result = await syncSingleOutboxOp(op, restaurantId, taxRate, incRate);
-      if (result === 'conflict') {
-        conflicts++;
-      } else {
-        processed++;
+    const readyOps = ops
+      .filter((o) => !o.failedPermanent && o.nextRetryAt <= now)
+      .sort((a, b) => {
+        const pDiff = (a.priority === 'high' ? 0 : 1) - (b.priority === 'high' ? 0 : 1);
+        return pDiff !== 0 ? pDiff : a.createdAtMs - b.createdAtMs;
+      });
+
+    if (readyOps.length === 0) {
+      return { processed: 0, conflicts: 0, failed: 0 };
+    }
+
+    for (const op of readyOps) {
+      const freshOp = (await idb.get('outbox', op.id)) || op;
+      if (freshOp.failedPermanent) continue;
+      try {
+        const res = await syncSingleOutboxOp(
+          freshOp,
+          restaurantId,
+          uid,
+          tenantKey,
+          taxRate,
+          incRate,
+          cashMethodIds,
+          activeRole
+        );
+        if (res.outcome === 'conflict') {
+          conflicts++;
+        } else {
+          processed++;
+        }
+        mergeDelta(accumulatedDelta, res.delta);
+        await removeOutboxOp(freshOp.id);
+      } catch (err) {
+        failed++;
+        const classification = classifySyncError(err);
+        const retryCount = freshOp.retryCount + 1;
+        const reachedCap = retryCount >= APP_CONFIG.sync.maxOutboxRetries;
+
+        if (classification.permanent || reachedCap) {
+          recordPermanentError();
+          await updateOutboxOp({
+            ...freshOp,
+            retryCount,
+            failedPermanent: true,
+            permanentReason: classification.reason,
+            lastError: classification.reason,
+          });
+        } else {
+          recordOutboxRetry();
+          const delay = Math.min(
+            APP_CONFIG.sync.maxBackoffMs,
+            APP_CONFIG.sync.initialBackoffMs * Math.pow(2, retryCount - 1)
+          );
+          await updateOutboxOp({
+            ...freshOp,
+            retryCount,
+            nextRetryAt: Date.now() + delay,
+            lastError: classification.reason,
+          });
+        }
       }
-      await removeOutboxOp(op.id);
-    } catch (err) {
-      failed++;
-      const retryCount = op.retryCount + 1;
-      const delay = Math.min(
-        APP_CONFIG.sync.maxBackoffMs,
-        APP_CONFIG.sync.initialBackoffMs * Math.pow(2, retryCount - 1)
-      );
-      await updateOutboxOp({
-        ...op,
-        retryCount,
-        nextRetryAt: Date.now() + delay,
-        lastError: err instanceof Error ? err.message : String(err),
+    }
+
+    const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    recordSyncRunDuration(endMs - startMs);
+
+    if (processed > 0 || conflicts > 0 || failed > 0) {
+      await onLocalDelta({
+        ...accumulatedDelta,
+        outboxUpdatedForTenant: true,
       });
     }
-  }
 
-  if (processed > 0 || conflicts > 0) {
-    await onReloadLocal();
-  }
+    return { processed, conflicts, failed };
+  };
 
-  return { processed, conflicts, failed };
+  outboxProcessingPromise = run().finally(() => {
+    outboxProcessingPromise = null;
+  });
+
+  return outboxProcessingPromise;
 }
 
 async function syncSingleOutboxOp(
   op: OutboxOp,
   restaurantId: string,
+  uid: string,
+  tenantKey: string,
   taxRate: number,
-  incRate: number
-): Promise<'ok' | 'conflict'> {
+  incRate: number,
+  cashMethodIds: Set<string>,
+  activeRole: UserRole
+): Promise<{ outcome: 'ok' | 'conflict'; delta?: LocalDeltaPayload }> {
   if (op.entityType === 'restaurant') {
     const local = op.payload as RestaurantConfig;
     const ref = doc(db, 'restaurants', restaurantId);
-    const snap = await getDoc(ref);
-    const clean = sanitizeRestaurantForCloud(local);
-    if (!snap.exists()) {
-      await setDoc(ref, { ...clean, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-    } else {
-      await updateDoc(ref, { ...clean, updatedAt: serverTimestamp() });
+    if (op.baseVersion >= 1) {
+      recordSkippedPreRead(1);
+      try {
+        await updateDoc(ref, {
+          ...sanitizeRestaurantForCloud(local, false),
+          updatedAt: serverTimestamp(),
+        });
+        recordWriteExecuted(1);
+        return { outcome: 'ok' };
+      } catch (err) {
+        if (!isNotFoundError(err)) throw err;
+      }
     }
-    return 'ok';
+    await setDoc(ref, {
+      ...sanitizeRestaurantForCloud(local, true),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    recordWriteExecuted(1);
+    return { outcome: 'ok' };
   }
 
   if (op.entityType === 'table') {
     const local = op.payload as TableNode;
     const ref = doc(db, 'restaurants', restaurantId, 'tables', local.id);
-    const snap = await getDoc(ref);
-    const clean = sanitizeTableForCloud(local);
-    if (!snap.exists()) {
-      await setDoc(ref, { ...clean, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-    } else {
-      await updateDoc(ref, { ...clean, updatedAt: serverTimestamp() });
+
+    // Non-transactional fast path for admin layout edits with no active order lock
+    if (
+      activeRole === 'admin' &&
+      op.baseVersion >= 1 &&
+      !op.meta?.kind &&
+      !local.currentOrderId &&
+      local.status === 'available'
+    ) {
+      recordSkippedPreRead(1);
+      try {
+        await updateDoc(ref, {
+          ...sanitizeTableForCloud(local, false),
+          updatedAt: serverTimestamp(),
+        });
+        recordWriteExecuted(1);
+        return { outcome: 'ok' };
+      } catch (err) {
+        if (!isNotFoundError(err)) throw err;
+      }
     }
-    return 'ok';
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      recordQueryExecuted(snap.exists() ? 1 : 0);
+      if (!snap.exists()) {
+        tx.set(ref, {
+          ...sanitizeTableForCloud(local, true),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+      const remoteVersion = Number(snap.data().version || 1);
+      const nextVersion = Math.max(remoteVersion + 1, Number(local.version || 1));
+      if (activeRole === 'cocina') {
+        tx.update(ref, {
+          status: local.status,
+          version: nextVersion,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (activeRole === 'mesero' || activeRole === 'cajero') {
+        tx.update(ref, {
+          status: local.status,
+          currentOrderId: local.currentOrderId ? local.currentOrderId.slice(0, 128) : deleteField(),
+          guestCount: typeof local.guestCount === 'number' ? local.guestCount : deleteField(),
+          occupiedAt: typeof local.occupiedAt === 'number' ? local.occupiedAt : deleteField(),
+          version: nextVersion,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(ref, {
+          ...sanitizeTableForCloud({ ...local, version: nextVersion }, false),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+    recordWriteExecuted(1);
+    return { outcome: 'ok' };
   }
 
   if (op.entityType === 'product') {
     const local = op.payload as MenuProduct;
     const ref = doc(db, 'restaurants', restaurantId, 'products', local.id);
-    const snap = await getDoc(ref);
-    const clean = sanitizeProductForCloud(local);
-    if (!snap.exists()) {
-      await setDoc(ref, { ...clean, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-    } else {
-      await updateDoc(ref, { ...clean, updatedAt: serverTimestamp() });
+    if (op.baseVersion >= 1) {
+      recordSkippedPreRead(1);
+      try {
+        await updateDoc(ref, {
+          ...sanitizeProductForCloud(local, false),
+          updatedAt: serverTimestamp(),
+        });
+        recordWriteExecuted(1);
+        return { outcome: 'ok' };
+      } catch (err) {
+        if (!isNotFoundError(err)) throw err;
+      }
     }
-    return 'ok';
+    await setDoc(ref, {
+      ...sanitizeProductForCloud(local, true),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    recordWriteExecuted(1);
+    return { outcome: 'ok' };
   }
 
   if (op.entityType === 'order') {
     const local = op.payload as OrderRecord;
-    const ref = doc(db, 'restaurants', restaurantId, 'orders', local.id);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        ...sanitizeOrderForCloud(local),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+
+    // 1) Atomic Table-Order Lock
+    if (op.meta?.kind === 'open_table_order' && local.tableId) {
+      const tableRef = doc(db, 'restaurants', restaurantId, 'tables', local.tableId);
+      const localOrderRef = doc(db, 'restaurants', restaurantId, 'orders', local.id);
+
+      const lockOutcome = await runTransaction(db, async (tx) => {
+        const tableSnap = await tx.get(tableRef);
+        const localOrderSnap = await tx.get(localOrderRef);
+        recordQueryExecuted((tableSnap.exists() ? 1 : 0) + (localOrderSnap.exists() ? 1 : 0));
+
+        if (tableSnap.exists()) {
+          const tableData = tableSnap.data();
+          const remoteCurrentOrderId = tableData.currentOrderId ? String(tableData.currentOrderId) : '';
+          if (remoteCurrentOrderId && remoteCurrentOrderId !== local.id) {
+            const existingOrderRef = doc(db, 'restaurants', restaurantId, 'orders', remoteCurrentOrderId);
+            const existingOrderSnap = await tx.get(existingOrderRef);
+            recordQueryExecuted(existingOrderSnap.exists() ? 1 : 0);
+            if (existingOrderSnap.exists()) {
+              const existingRemoteOrder = mapFirestoreOrder(existingOrderSnap.data());
+              if (
+                existingRemoteOrder.status !== 'paid' &&
+                existingRemoteOrder.status !== 'cancelled'
+              ) {
+                const mergedOrder = mergeDraftItemsIntoRemoteOrder(
+                  local,
+                  existingRemoteOrder,
+                  taxRate,
+                  incRate
+                );
+                if (local.items.length > 0 && activeRole !== 'cocina') {
+                  tx.update(existingOrderRef, buildRoleOrderUpdatePayload(mergedOrder, activeRole));
+                }
+                const canonicalTable = mapFirestoreTable(tableData);
+                return {
+                  reusedRemote: true as const,
+                  canonicalOrder: mergedOrder,
+                  canonicalTable,
+                };
+              }
+            }
+          }
+        }
+
+        if (!localOrderSnap.exists()) {
+          tx.set(localOrderRef, {
+            ...sanitizeOrderForCloud(local, true),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        if (tableSnap.exists() && activeRole !== 'cocina') {
+          const remoteVer = Number(tableSnap.data().version || 1);
+          tx.update(tableRef, {
+            status: 'occupied',
+            currentOrderId: local.id,
+            guestCount: local.guestCount || 2,
+            occupiedAt: local.openedAtMs,
+            version: remoteVer + 1,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        return { reusedRemote: false as const };
       });
-      return 'ok';
+      recordWriteExecuted(2);
+
+      if (lockOutcome.reusedRemote) {
+        await remapLocalPendingOrderId(
+          tenantKey,
+          local.id,
+          lockOutcome.canonicalOrder,
+          local.tableId,
+          lockOutcome.canonicalTable
+        );
+        return {
+          outcome: 'ok',
+          delta: {
+            orders: [lockOutcome.canonicalOrder],
+            tables: [lockOutcome.canonicalTable],
+          },
+        };
+      }
+      return { outcome: 'ok' };
     }
 
-    const remoteData = snap.data();
-    const remoteOrder: OrderRecord = {
-      id: String(remoteData.id),
-      restaurantId: String(remoteData.restaurantId),
-      orderNumber: Number(remoteData.orderNumber),
-      tableId: remoteData.tableId ? String(remoteData.tableId) : undefined,
-      tableName: remoteData.tableName ? String(remoteData.tableName) : undefined,
-      orderType: remoteData.orderType,
-      status: remoteData.status,
-      items: (remoteData.items || []) as OrderItem[],
-      subtotal: Number(remoteData.subtotal || 0),
-      discount: Number(remoteData.discount || 0),
-      tax: Number(remoteData.tax || 0),
-      tip: Number(remoteData.tip || 0),
-      total: Number(remoteData.total || 0),
-      paidAmount: Number(remoteData.paidAmount || 0),
-      payments: (remoteData.payments || []) as OrderPayment[],
-      waiterId: String(remoteData.waiterId),
-      waiterName: String(remoteData.waiterName),
-      guestCount: typeof remoteData.guestCount === 'number' ? remoteData.guestCount : undefined,
-      openedAtMs: Number(remoteData.openedAtMs),
-      closedAtMs: typeof remoteData.closedAtMs === 'number' ? remoteData.closedAtMs : undefined,
-      version: Number(remoteData.version || 1),
-      updatedAtMs: toMillis(remoteData.updatedAt),
-    };
+    // 1b) Atomic Table Transfer
+    if (op.meta?.kind === 'table_transfer' && op.meta.tableId && op.meta.targetTableId) {
+      const orderRef = doc(db, 'restaurants', restaurantId, 'orders', local.id);
+      const fromTableRef = doc(db, 'restaurants', restaurantId, 'tables', op.meta.tableId);
+      const toTableRef = doc(db, 'restaurants', restaurantId, 'tables', op.meta.targetTableId);
 
-    // Conflict guard: terminal order closed remotely while edited offline
+      type TransferResult =
+        | { status: 'ok'; order: OrderRecord; fromTable: TableNode; toTable: TableNode }
+        | { status: 'conflict'; conflict: SyncConflict; remoteOrder?: OrderRecord };
+
+      const transferOutcome = await runTransaction<TransferResult>(db, async (tx) => {
+        const orderSnap = await tx.get(orderRef);
+        const fromSnap = await tx.get(fromTableRef);
+        const toSnap = await tx.get(toTableRef);
+        recordQueryExecuted(
+          (orderSnap.exists() ? 1 : 0) + (fromSnap.exists() ? 1 : 0) + (toSnap.exists() ? 1 : 0)
+        );
+
+        if (!orderSnap.exists() || !fromSnap.exists() || !toSnap.exists()) {
+          return { status: 'ok', order: local, fromTable: {} as TableNode, toTable: {} as TableNode };
+        }
+        const remoteOrder = mapFirestoreOrder(orderSnap.data());
+        const remoteFrom = mapFirestoreTable(fromSnap.data());
+        const remoteTo = mapFirestoreTable(toSnap.data());
+
+        if (remoteOrder.status === 'paid' || remoteOrder.status === 'cancelled') {
+          return {
+            status: 'conflict',
+            remoteOrder,
+            conflict: {
+              id: generateLocalId('conf'),
+              restaurantId,
+              uid,
+              tenantKey,
+              entityType: 'order',
+              entityId: local.id,
+              title: `Conflicto al transferir Pedido #${local.orderNumber}`,
+              description: `El pedido fue marcado como "${remoteOrder.status}" en otro dispositivo y no puede transferirse.`,
+              localSnapshot: local,
+              remoteSnapshot: remoteOrder,
+              createdAtMs: Date.now(),
+            },
+          };
+        }
+
+        if (remoteTo.currentOrderId && remoteTo.currentOrderId !== remoteOrder.id) {
+          return {
+            status: 'conflict',
+            remoteOrder,
+            conflict: {
+              id: generateLocalId('conf'),
+              restaurantId,
+              uid,
+              tenantKey,
+              entityType: 'table',
+              entityId: remoteTo.id,
+              title: `Mesa destino "${remoteTo.name}" ocupada`,
+              description:
+                'La mesa destino fue ocupada desde otro dispositivo mientras transferías el pedido.',
+              localSnapshot: local,
+              remoteSnapshot: remoteOrder,
+              createdAtMs: Date.now(),
+            },
+          };
+        }
+
+        const now = Date.now();
+        const nextOrder: OrderRecord = {
+          ...remoteOrder,
+          tableId: remoteTo.id,
+          tableName: remoteTo.name,
+          version: remoteOrder.version + 1,
+          updatedAtMs: now,
+        };
+        const nextTo: TableNode = {
+          ...remoteTo,
+          status: remoteFrom.status === 'available' ? 'occupied' : remoteFrom.status,
+          currentOrderId: nextOrder.id,
+          guestCount: remoteFrom.guestCount || nextOrder.guestCount,
+          occupiedAt: remoteFrom.occupiedAt || nextOrder.openedAtMs,
+          version: remoteTo.version + 1,
+          updatedAtMs: now,
+        };
+        const nextFrom: TableNode = {
+          ...remoteFrom,
+          status: 'available',
+          currentOrderId: undefined,
+          guestCount: undefined,
+          occupiedAt: undefined,
+          version: remoteFrom.version + 1,
+          updatedAtMs: now,
+        };
+
+        tx.update(orderRef, buildRoleOrderUpdatePayload(nextOrder, activeRole));
+        tx.update(toTableRef, {
+          status: nextTo.status,
+          currentOrderId: nextTo.currentOrderId,
+          ...(typeof nextTo.guestCount === 'number' ? { guestCount: nextTo.guestCount } : {}),
+          ...(typeof nextTo.occupiedAt === 'number' ? { occupiedAt: nextTo.occupiedAt } : {}),
+          version: nextTo.version,
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(fromTableRef, {
+          status: 'available',
+          currentOrderId: deleteField(),
+          guestCount: deleteField(),
+          occupiedAt: deleteField(),
+          version: nextFrom.version,
+          updatedAt: serverTimestamp(),
+        });
+        return { status: 'ok', order: nextOrder, fromTable: nextFrom, toTable: nextTo };
+      });
+
+      if (transferOutcome.status === 'conflict') {
+        await commitLocalMutation({
+          ...(transferOutcome.remoteOrder ? { orders: [transferOutcome.remoteOrder] } : {}),
+          conflicts: [transferOutcome.conflict],
+        });
+        return {
+          outcome: 'conflict',
+          delta: {
+            ...(transferOutcome.remoteOrder ? { orders: [transferOutcome.remoteOrder] } : {}),
+            conflicts: [transferOutcome.conflict],
+          },
+        };
+      }
+      recordWriteExecuted(3);
+      if (transferOutcome.fromTable.id && transferOutcome.toTable.id) {
+        await commitLocalMutation({
+          orders: [transferOutcome.order],
+          tables: [transferOutcome.fromTable, transferOutcome.toTable],
+        });
+        return {
+          outcome: 'ok',
+          delta: {
+            orders: [transferOutcome.order],
+            tables: [transferOutcome.fromTable, transferOutcome.toTable],
+          },
+        };
+      }
+      return { outcome: 'ok' };
+    }
+
+    // 1c) Atomic Table Merge
     if (
-      (remoteOrder.status === 'paid' || remoteOrder.status === 'cancelled') &&
-      local.version <= remoteOrder.version &&
-      local.items.length !== remoteOrder.items.length
+      op.meta?.kind === 'table_merge' &&
+      op.meta.tableId &&
+      op.meta.targetTableId &&
+      op.meta.relatedOrderId
     ) {
-      await putConflictLocal({
-        id: generateLocalId('conf'),
-        entityType: 'order',
-        entityId: local.id,
-        title: `Conflicto en Pedido #${local.orderNumber}`,
-        description: `El pedido fue marcado como "${remoteOrder.status}" en otro dispositivo mientras tenía cambios sin conexión.`,
-        localSnapshot: local,
-        remoteSnapshot: remoteOrder,
-        createdAtMs: Date.now(),
+      const dstOrderRef = doc(db, 'restaurants', restaurantId, 'orders', local.id);
+      const srcOrderRef = doc(db, 'restaurants', restaurantId, 'orders', op.meta.relatedOrderId);
+      const srcTableRef = doc(db, 'restaurants', restaurantId, 'tables', op.meta.tableId);
+
+      type MergeTxResult =
+        | { status: 'ok'; dstOrder: OrderRecord; srcOrder: OrderRecord; srcTable: TableNode }
+        | { status: 'conflict'; conflict: SyncConflict; remoteOrders: OrderRecord[] };
+
+      const mergeOutcome = await runTransaction<MergeTxResult>(db, async (tx) => {
+        const dstSnap = await tx.get(dstOrderRef);
+        const srcSnap = await tx.get(srcOrderRef);
+        const srcTableSnap = await tx.get(srcTableRef);
+        recordQueryExecuted(
+          (dstSnap.exists() ? 1 : 0) + (srcSnap.exists() ? 1 : 0) + (srcTableSnap.exists() ? 1 : 0)
+        );
+
+        if (!dstSnap.exists() || !srcSnap.exists() || !srcTableSnap.exists()) {
+          return {
+            status: 'ok',
+            dstOrder: local,
+            srcOrder: {} as OrderRecord,
+            srcTable: {} as TableNode,
+          };
+        }
+
+        const remoteDst = mapFirestoreOrder(dstSnap.data());
+        const remoteSrc = mapFirestoreOrder(srcSnap.data());
+        const remoteSrcTable = mapFirestoreTable(srcTableSnap.data());
+
+        if (
+          remoteDst.status === 'paid' ||
+          remoteDst.status === 'cancelled' ||
+          remoteSrc.status === 'paid' ||
+          remoteSrc.status === 'cancelled'
+        ) {
+          return {
+            status: 'conflict',
+            remoteOrders: [remoteDst, remoteSrc],
+            conflict: {
+              id: generateLocalId('conf'),
+              restaurantId,
+              uid,
+              tenantKey,
+              entityType: 'order',
+              entityId: local.id,
+              title: `Conflicto al unir Pedido #${remoteSrc.orderNumber} con #${remoteDst.orderNumber}`,
+              description:
+                'Uno de los pedidos involucrados ya fue pagado o cancelado en otro dispositivo.',
+              localSnapshot: local,
+              remoteSnapshot: remoteDst,
+              createdAtMs: Date.now(),
+            },
+          };
+        }
+
+        const now = Date.now();
+        const combinedItems = mergeOrderItemsConcurrent(remoteSrc.items, remoteDst.items);
+        const { payments: combinedPayments, paidAmount } = mergeOrderPaymentsIdempotent(
+          remoteDst.payments,
+          remoteSrc.payments
+        );
+        const totals = calculateOrderTotals({
+          items: combinedItems,
+          discount: roundCOP(remoteDst.discount + remoteSrc.discount),
+          taxRate,
+          incRate,
+          tipAmount: roundCOP(remoteDst.tip + remoteSrc.tip),
+        });
+
+        const nextDst: OrderRecord = {
+          ...remoteDst,
+          items: combinedItems,
+          payments: combinedPayments,
+          paidAmount,
+          guestCount: (remoteDst.guestCount || 0) + (remoteSrc.guestCount || 0),
+          ...totals,
+          version: remoteDst.version + 1,
+          updatedAtMs: now,
+        };
+        const nextSrc: OrderRecord = {
+          ...remoteSrc,
+          status: 'cancelled',
+          closedAtMs: now,
+          version: remoteSrc.version + 1,
+          updatedAtMs: now,
+        };
+        const nextSrcTable: TableNode = {
+          ...remoteSrcTable,
+          status: 'available',
+          currentOrderId: undefined,
+          guestCount: undefined,
+          occupiedAt: undefined,
+          version: remoteSrcTable.version + 1,
+          updatedAtMs: now,
+        };
+
+        tx.update(dstOrderRef, buildRoleOrderUpdatePayload(nextDst, activeRole));
+        tx.update(srcOrderRef, buildRoleOrderUpdatePayload(nextSrc, activeRole));
+        tx.update(srcTableRef, {
+          status: 'available',
+          currentOrderId: deleteField(),
+          guestCount: deleteField(),
+          occupiedAt: deleteField(),
+          version: nextSrcTable.version,
+          updatedAt: serverTimestamp(),
+        });
+
+        return { status: 'ok', dstOrder: nextDst, srcOrder: nextSrc, srcTable: nextSrcTable };
       });
-      await putOrderLocal(remoteOrder);
-      return 'conflict';
+
+      if (mergeOutcome.status === 'conflict') {
+        await commitLocalMutation({
+          orders: mergeOutcome.remoteOrders,
+          conflicts: [mergeOutcome.conflict],
+        });
+        return {
+          outcome: 'conflict',
+          delta: {
+            orders: mergeOutcome.remoteOrders,
+            conflicts: [mergeOutcome.conflict],
+          },
+        };
+      }
+      recordWriteExecuted(3);
+      if (mergeOutcome.srcOrder.id && mergeOutcome.srcTable.id) {
+        await commitLocalMutation({
+          orders: [mergeOutcome.dstOrder, mergeOutcome.srcOrder],
+          tables: [mergeOutcome.srcTable],
+        });
+        return {
+          outcome: 'ok',
+          delta: {
+            orders: [mergeOutcome.dstOrder, mergeOutcome.srcOrder],
+            tables: [mergeOutcome.srcTable],
+          },
+        };
+      }
+      return { outcome: 'ok' };
     }
 
-    // Concurrent edit resolution: merge items and idempotent payments safely
-    const finalOrder =
-      remoteOrder.version > op.baseVersion
-        ? mergeOrderRecords(local, remoteOrder, taxRate, incRate)
-        : local;
+    // 2) Atomic Financial / Kitchen / Order Transaction
+    const orderRef = doc(db, 'restaurants', restaurantId, 'orders', local.id);
+    const cashSessionId =
+      op.meta?.kind === 'payment_atomic' &&
+      op.meta?.cashSessionId &&
+      (activeRole === 'cajero' || activeRole === 'admin')
+        ? op.meta.cashSessionId
+        : undefined;
+    const releaseTableId =
+      op.meta?.kind === 'payment_atomic' && op.meta?.tableId && local.status === 'paid'
+        ? op.meta.tableId
+        : undefined;
+    const kitchenTableId =
+      activeRole === 'cocina' && local.tableId ? local.tableId : undefined;
 
-    await updateDoc(ref, {
-      ...sanitizeOrderForCloud(finalOrder),
-      updatedAt: serverTimestamp(),
+    const cashSessionRef = cashSessionId
+      ? doc(db, 'restaurants', restaurantId, 'cashSessions', cashSessionId)
+      : null;
+    const tableRef = releaseTableId
+      ? doc(db, 'restaurants', restaurantId, 'tables', releaseTableId)
+      : kitchenTableId
+      ? doc(db, 'restaurants', restaurantId, 'tables', kitchenTableId)
+      : null;
+
+    type TxResult =
+      | { status: 'ok'; order: OrderRecord; cashSession?: CashSession; table?: TableNode; writes: number }
+      | { status: 'conflict'; conflict: SyncConflict; remoteOrder: OrderRecord };
+
+    const txResult = await runTransaction<TxResult>(db, async (tx) => {
+      const orderSnap = await tx.get(orderRef);
+      const cashSnap = cashSessionRef ? await tx.get(cashSessionRef) : null;
+      const tableSnap = tableRef ? await tx.get(tableRef) : null;
+      recordQueryExecuted(
+        (orderSnap.exists() ? 1 : 0) +
+          (cashSnap?.exists() ? 1 : 0) +
+          (tableSnap?.exists() ? 1 : 0)
+      );
+
+      let finalOrder: OrderRecord = local;
+      const orderData = orderSnap.exists() ? orderSnap.data() : undefined;
+      const orderExisted = Boolean(orderData);
+      const remoteOrderSnapshot = orderData ? mapFirestoreOrder(orderData) : undefined;
+
+      if (remoteOrderSnapshot) {
+        const mergeOutcome = mergeOrderRecords(
+          local,
+          remoteOrderSnapshot,
+          taxRate,
+          incRate,
+          op.baseVersion,
+          activeRole
+        );
+
+        if (mergeOutcome.conflictReason) {
+          return {
+            status: 'conflict',
+            remoteOrder: remoteOrderSnapshot,
+            conflict: {
+              id: generateLocalId('conf'),
+              restaurantId,
+              uid,
+              tenantKey,
+              entityType: 'order',
+              entityId: local.id,
+              title: `Conflicto en Pedido #${local.orderNumber}`,
+              description: mergeOutcome.conflictReason,
+              localSnapshot: local,
+              remoteSnapshot: remoteOrderSnapshot,
+              createdAtMs: Date.now(),
+            },
+          };
+        }
+        finalOrder = mergeOutcome.resolved;
+      }
+
+      let updatedCashSession: CashSession | undefined;
+      if (cashSessionRef && cashSnap && cashSnap.exists()) {
+        const remoteSession = mapFirestoreCashSession(cashSnap.data());
+        if (remoteSession.status === 'closed') {
+          return {
+            status: 'conflict',
+            remoteOrder: remoteOrderSnapshot ?? local,
+            conflict: {
+              id: generateLocalId('conf'),
+              restaurantId,
+              uid,
+              tenantKey,
+              entityType: 'cashSession',
+              entityId: remoteSession.id,
+              title: `Caja ya cerrada al sincronizar cobro #${local.orderNumber}`,
+              description:
+                'El turno de caja asociado ya fue cerrado en otro dispositivo. Concilia el cobro antes de continuar.',
+              localSnapshot: {
+                ...remoteSession,
+                status: 'open',
+                totalSales: roundCOP(remoteSession.totalSales + local.paidAmount),
+              },
+              remoteSnapshot: remoteSession,
+              createdAtMs: Date.now(),
+            },
+          };
+        }
+        const appliedResult = applyPaymentsToCashSessionIdempotent(
+          remoteSession,
+          finalOrder.payments,
+          cashMethodIds
+        );
+        if (appliedResult.appliedCount > 0) {
+          updatedCashSession = appliedResult.session;
+        }
+      }
+
+      let updatedTable: TableNode | undefined;
+      if (tableRef && tableSnap && tableSnap.exists()) {
+        const remoteTable = mapFirestoreTable(tableSnap.data());
+        if (releaseTableId && finalOrder.status === 'paid') {
+          if (!remoteTable.currentOrderId || remoteTable.currentOrderId === finalOrder.id) {
+            updatedTable = {
+              ...remoteTable,
+              status: 'available',
+              currentOrderId: undefined,
+              guestCount: undefined,
+              occupiedAt: undefined,
+              version: remoteTable.version + 1,
+              updatedAtMs: Date.now(),
+            };
+          }
+        } else if (kitchenTableId && remoteTable.status !== 'pending_payment') {
+          const targetTblStatus: TableStatus | null =
+            finalOrder.status === 'preparing'
+              ? 'preparing'
+              : finalOrder.status === 'ready'
+              ? 'ready'
+              : finalOrder.status === 'delivered'
+              ? 'occupied'
+              : null;
+          if (targetTblStatus) {
+            updatedTable = {
+              ...remoteTable,
+              status: targetTblStatus,
+              version: remoteTable.version + 1,
+              updatedAtMs: Date.now(),
+            };
+          }
+        }
+      }
+
+      let writes = 0;
+      if (!orderExisted) {
+        tx.set(orderRef, {
+          ...sanitizeOrderForCloud(finalOrder, true),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        writes += 1;
+      } else if (activeRole === 'cocina') {
+        tx.update(orderRef, {
+          status: finalOrder.status,
+          version: finalOrder.version,
+          updatedAt: serverTimestamp(),
+        });
+        writes += 1;
+      } else {
+        tx.update(orderRef, buildRoleOrderUpdatePayload(finalOrder, activeRole));
+        writes += 1;
+      }
+
+      if (cashSessionRef && updatedCashSession) {
+        tx.update(cashSessionRef, {
+          ...sanitizeCashSessionForCloud(updatedCashSession, false),
+          updatedAt: serverTimestamp(),
+        });
+        writes += 1;
+      }
+
+      if (tableRef && updatedTable) {
+        if (releaseTableId && finalOrder.status === 'paid') {
+          tx.update(tableRef, {
+            status: 'available',
+            currentOrderId: deleteField(),
+            guestCount: deleteField(),
+            occupiedAt: deleteField(),
+            version: updatedTable.version,
+            updatedAt: serverTimestamp(),
+          });
+          writes += 1;
+        } else if (kitchenTableId) {
+          tx.update(tableRef, {
+            status: updatedTable.status,
+            version: updatedTable.version,
+            updatedAt: serverTimestamp(),
+          });
+          writes += 1;
+        }
+      }
+
+      return {
+        status: 'ok',
+        order: finalOrder,
+        cashSession: updatedCashSession,
+        table: updatedTable,
+        writes,
+      };
     });
-    await putOrderLocal(finalOrder);
-    return 'ok';
+
+    if (txResult.status === 'conflict') {
+      await commitLocalMutation({
+        orders: [txResult.remoteOrder],
+        conflicts: [txResult.conflict],
+      });
+      return {
+        outcome: 'conflict',
+        delta: {
+          orders: [txResult.remoteOrder],
+          conflicts: [txResult.conflict],
+        },
+      };
+    }
+
+    recordWriteExecuted(txResult.writes);
+    await commitLocalMutation({
+      orders: [txResult.order],
+      ...(txResult.cashSession ? { cashSessions: [txResult.cashSession] } : {}),
+      ...(txResult.table ? { tables: [txResult.table] } : {}),
+    });
+    return {
+      outcome: 'ok',
+      delta: {
+        orders: [txResult.order],
+        ...(txResult.cashSession ? { cashSessions: [txResult.cashSession] } : {}),
+        ...(txResult.table ? { tables: [txResult.table] } : {}),
+      },
+    };
   }
 
   if (op.entityType === 'cashSession') {
     const local = op.payload as CashSession;
     const ref = doc(db, 'restaurants', restaurantId, 'cashSessions', local.id);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        ...sanitizeCashSessionForCloud(local),
-        createdAt: serverTimestamp(),
+
+    // Only check for duplicate open cash sessions when creating a brand-new shift (baseVersion === 0),
+    // avoiding the redundant pre-write getDoc(ref) because runTransaction immediately reads tx.get(ref).
+    if (
+      op.baseVersion === 0 &&
+      local.status === 'open' &&
+      local.totalSales === 0 &&
+      local.movements.length === 0
+    ) {
+      recordSkippedPreRead(1);
+      const openQ = await getDocs(
+        query(
+          collection(db, 'restaurants', restaurantId, 'cashSessions'),
+          where('restaurantId', '==', restaurantId),
+          where('status', '==', 'open'),
+          limit(1)
+        )
+      );
+      recordQueryExecuted(openQ.docs.length);
+      const otherOpen = openQ.docs.find((d) => d.id !== local.id);
+      if (otherOpen) {
+        const remoteOpen = mapFirestoreCashSession(otherOpen.data());
+        const conflict: SyncConflict = {
+          id: generateLocalId('conf'),
+          restaurantId,
+          uid,
+          tenantKey,
+          entityType: 'cashSession',
+          entityId: local.id,
+          title: 'Turno de caja ya abierto en otro dispositivo',
+          description: `${remoteOpen.openedByName} ya abrió un turno activo. Conserva el turno remoto para evitar duplicar aperturas.`,
+          localSnapshot: local,
+          remoteSnapshot: remoteOpen,
+          createdAtMs: Date.now(),
+        };
+        await commitLocalMutation({
+          cashSessions: [remoteOpen],
+          conflicts: [conflict],
+        });
+        return {
+          outcome: 'conflict',
+          delta: {
+            cashSessions: [remoteOpen],
+            conflicts: [conflict],
+          },
+        };
+      }
+    } else {
+      recordSkippedPreRead(1);
+    }
+
+    type CashTxResult =
+      | { status: 'ok'; session: CashSession }
+      | { status: 'conflict'; session: CashSession; conflict: SyncConflict };
+
+    const cashTxResult = await runTransaction<CashTxResult>(db, async (tx) => {
+      const snap = await tx.get(ref);
+      recordQueryExecuted(snap.exists() ? 1 : 0);
+      if (!snap.exists()) {
+        tx.set(ref, {
+          ...sanitizeCashSessionForCloud(local, true),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return { status: 'ok', session: local };
+      }
+
+      const remoteSession = mapFirestoreCashSession(snap.data());
+      const mergeOutcome = mergeOrValidateCashSession(local, remoteSession);
+      if (mergeOutcome.conflictReason) {
+        return {
+          status: 'conflict',
+          session: mergeOutcome.resolved,
+          conflict: {
+            id: generateLocalId('conf'),
+            restaurantId,
+            uid,
+            tenantKey,
+            entityType: 'cashSession',
+            entityId: local.id,
+            title: 'Conflicto en Caja Registradora',
+            description: mergeOutcome.conflictReason,
+            localSnapshot: local,
+            remoteSnapshot: mergeOutcome.resolved,
+            createdAtMs: Date.now(),
+          },
+        };
+      }
+
+      tx.update(ref, {
+        ...sanitizeCashSessionForCloud(mergeOutcome.resolved, false),
         updatedAt: serverTimestamp(),
       });
-      return 'ok';
-    }
-    const remoteData = snap.data();
-    if (remoteData.status === 'closed') {
-      await putConflictLocal({
-        id: generateLocalId('conf'),
-        entityType: 'cashSession',
-        entityId: local.id,
-        title: 'Conflicto en Cierre de Caja',
-        description: 'Esta caja ya fue cerrada desde otro dispositivo. Se conservó el cierre remoto para evitar duplicación.',
-        localSnapshot: local,
-        remoteSnapshot: remoteData,
-        createdAtMs: Date.now(),
-      });
-      return 'conflict';
-    }
-    await updateDoc(ref, {
-      ...sanitizeCashSessionForCloud(local),
-      updatedAt: serverTimestamp(),
+      return { status: 'ok', session: mergeOutcome.resolved };
     });
-    return 'ok';
+
+    if (cashTxResult.status === 'conflict') {
+      await commitLocalMutation({
+        cashSessions: [cashTxResult.session],
+        conflicts: [cashTxResult.conflict],
+      });
+      return {
+        outcome: 'conflict',
+        delta: {
+          cashSessions: [cashTxResult.session],
+          conflicts: [cashTxResult.conflict],
+        },
+      };
+    }
+    recordWriteExecuted(1);
+    await commitLocalMutation({ cashSessions: [cashTxResult.session] });
+    return {
+      outcome: 'ok',
+      delta: { cashSessions: [cashTxResult.session] },
+    };
   }
 
-  return 'ok';
+  return { outcome: 'ok' };
 }
 
 /**
- * Attaches centralized, minimal Firestore listeners for active operational data only.
+ * Attaches centralized, role-scoped Firestore listeners using snap.docChanges() + version-skip checks
+ * and emits granular deltas instead of reloading the entire IndexedDB database.
  */
-export function attachActiveRestaurantListeners(
-  restaurantId: string,
-  onLocalUpdated: () => Promise<void>
-): Unsubscribe {
+export function attachActiveRestaurantListeners(params: {
+  restaurantId: string;
+  uid: string;
+  deviceId: string;
+  activeRole: UserRole;
+  onLocalDelta: (delta: LocalDeltaPayload) => Promise<void>;
+  onMembershipRoleChanged: (nextRole: UserRole) => void;
+  onAccessRevoked: (reason: string) => void;
+}): Unsubscribe {
+  const {
+    restaurantId,
+    uid,
+    deviceId,
+    activeRole,
+    onLocalDelta,
+    onMembershipRoleChanged,
+    onAccessRevoked,
+  } = params;
   if (!auth.currentUser || !auth.currentUser.emailVerified || restaurantId.startsWith('local_')) {
+    setActiveListenerSummary(false, null, []);
     return () => {};
   }
 
-  const unsubs: Unsubscribe[] = [];
+  const plan = getRoleSubscriptionPlan(activeRole);
+  setActiveListenerSummary(true, activeRole, plan.listenerNames);
 
-  // 1. Restaurant settings
+  const tenantKey = makeTenantKey(restaurantId, uid);
+  const unsubs: Unsubscribe[] = [];
+  let revokedTriggered = false;
+
+  const triggerRevoked = (msg: string) => {
+    if (revokedTriggered) return;
+    revokedTriggered = true;
+    onAccessRevoked(msg);
+  };
+
+  // 0a. Live membership & role enforcement
   unsubs.push(
     onSnapshot(
-      doc(db, 'restaurants', restaurantId),
-      async (snap) => {
-        if (!snap.exists()) return;
+      doc(db, 'restaurants', restaurantId, 'members', uid),
+      (snap) => {
+        recordQueryExecuted(snap.exists() ? 1 : 0);
+        if (!snap.exists()) {
+          triggerRevoked('Tu membresía en este restaurante fue removida.');
+          return;
+        }
         const data = snap.data();
+        if (data.status !== 'active') {
+          triggerRevoked('Tu acceso a este restaurante fue revocado por un administrador.');
+          return;
+        }
+        const nextRole = data.role as UserRole;
+        if (['admin', 'mesero', 'cocina', 'cajero'].includes(nextRole)) {
+          onMembershipRoleChanged(nextRole);
+        }
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) {
+          triggerRevoked('No cuentas con permisos activos para este restaurante.');
+          return;
+        }
+        handleFirestoreError(err, OperationType.GET, `restaurants/${restaurantId}/members/${uid}`);
+      }
+    )
+  );
+
+  // 0b. Live device revocation enforcement
+  if (deviceId && VALID_ID_REGEX.test(deviceId)) {
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'restaurants', restaurantId, 'devices', deviceId),
+        (snap) => {
+          recordQueryExecuted(snap.exists() ? 1 : 0);
+          if (snap.exists() && snap.data().status === 'revoked') {
+            triggerRevoked('Este dispositivo fue revocado por un administrador.');
+          }
+        },
+        (err) => {
+          if (isPermissionDeniedError(err)) {
+            triggerRevoked('Acceso de dispositivo denegado.');
+          }
+        }
+      )
+    );
+  }
+
+  // 1. Restaurant settings (subscribed for admin, mesero, cajero; 1-time check for cocina if uncached)
+  if (plan.subscribeRestaurant) {
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'restaurants', restaurantId),
+        async (snap) => {
+          if (!snap.exists()) return;
+          const data = snap.data();
+          const idb = await getDb();
+          const existingLocal = await idb.get('restaurant', restaurantId);
+          const merged = mapFirestoreRestaurant(data, existingLocal?.logoDataUrl);
+
+          if (
+            existingLocal &&
+            existingLocal.version === merged.version &&
+            existingLocal.updatedAtMs === merged.updatedAtMs &&
+            existingLocal.plan === merged.plan
+          ) {
+            recordQueryExecuted(1, 1);
+            return;
+          }
+
+          recordQueryExecuted(1, 0);
+          await commitLocalMutation({ restaurant: merged });
+          await onLocalDelta({ restaurant: merged });
+        },
+        (err) => {
+          if (isPermissionDeniedError(err)) {
+            triggerRevoked('Acceso denegado a la configuración del restaurante.');
+            return;
+          }
+          handleFirestoreError(err, OperationType.GET, `restaurants/${restaurantId}`);
+        }
+      )
+    );
+  } else {
+    void (async () => {
+      try {
         const idb = await getDb();
         const existingLocal = await idb.get('restaurant', restaurantId);
-        const merged: RestaurantConfig = {
-          id: String(data.id),
-          ownerId: String(data.ownerId),
-          name: String(data.name),
-          nit: data.nit ? String(data.nit) : undefined,
-          address: data.address ? String(data.address) : undefined,
-          phone: data.phone ? String(data.phone) : undefined,
-          logoDataUrl: existingLocal?.logoDataUrl, // Preserve local logo
-          currency: String(data.currency || 'COP'),
-          taxRate: Number(data.taxRate || 0),
-          incRate: Number(data.incRate || 0),
-          suggestedTipRate: Number(data.suggestedTipRate || 0),
-          printFormat: data.printFormat,
-          plan: data.plan,
-          zones: data.zones || APP_CONFIG.defaultZones,
-          paymentMethods: data.paymentMethods || APP_CONFIG.defaultPaymentMethods,
-          categories: data.categories || APP_CONFIG.defaultCategories,
-          version: Number(data.version || 1),
-          updatedAtMs: toMillis(data.updatedAt),
-        };
-        await putRestaurantLocal(merged);
-        await onLocalUpdated();
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.GET, `restaurants/${restaurantId}`);
-      }
-    )
-  );
-
-  // 2. Floor plan tables
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'restaurants', restaurantId, 'tables'), where('restaurantId', '==', restaurantId)),
-      async (snap) => {
-        if (snap.empty) return;
-        for (const d of snap.docs) {
-          const data = d.data();
-          await putTableLocal({
-            id: String(data.id),
-            restaurantId: String(data.restaurantId),
-            zoneId: String(data.zoneId),
-            name: String(data.name),
-            number: data.number ? String(data.number) : undefined,
-            kind: data.kind,
-            shape: data.shape,
-            x: Number(data.x),
-            y: Number(data.y),
-            width: Number(data.width),
-            height: Number(data.height),
-            rotation: Number(data.rotation || 0),
-            capacity: Number(data.capacity || 0),
-            status: data.status,
-            currentOrderId: data.currentOrderId ? String(data.currentOrderId) : undefined,
-            guestCount: typeof data.guestCount === 'number' ? data.guestCount : undefined,
-            occupiedAt: typeof data.occupiedAt === 'number' ? data.occupiedAt : undefined,
-            deleted: Boolean(data.deleted),
-            version: Number(data.version || 1),
-            updatedAtMs: toMillis(data.updatedAt),
-          });
+        if (!existingLocal || (existingLocal.version === 1 && existingLocal.name === 'Mi Restaurante')) {
+          const snap = await getDoc(doc(db, 'restaurants', restaurantId));
+          recordQueryExecuted(snap.exists() ? 1 : 0);
+          if (snap.exists()) {
+            const merged = mapFirestoreRestaurant(snap.data(), existingLocal?.logoDataUrl);
+            await commitLocalMutation({ restaurant: merged });
+            await onLocalDelta({ restaurant: merged });
+          }
         }
-        await onLocalUpdated();
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/tables`);
+      } catch {
+        // Non-fatal for kitchen role
       }
-    )
-  );
+    })();
+  }
 
-  // 3. Menu products
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'restaurants', restaurantId, 'products'), where('restaurantId', '==', restaurantId)),
-      async (snap) => {
-        if (snap.empty) return;
-        const idb = await getDb();
-        for (const d of snap.docs) {
-          const data = d.data();
-          const existingLocal = await idb.get('products', String(data.id));
-          await putProductLocal({
-            id: String(data.id),
-            restaurantId: String(data.restaurantId),
-            name: String(data.name),
-            description: data.description ? String(data.description) : undefined,
-            categoryId: String(data.categoryId),
-            price: Number(data.price),
-            available: Boolean(data.available),
-            favorite: Boolean(data.favorite),
-            variants: data.variants || [],
-            addons: data.addons || [],
-            imageUrl: data.imageUrl ? String(data.imageUrl) : undefined,
-            localImageDataUrl: existingLocal?.localImageDataUrl,
-            deleted: Boolean(data.deleted),
-            version: Number(data.version || 1),
-            updatedAtMs: toMillis(data.updatedAt),
-          });
+  // 2. Floor plan tables (admin, mesero, cajero) — docChanges() + version-skip
+  if (plan.subscribeTables) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'restaurants', restaurantId, 'tables'), where('restaurantId', '==', restaurantId)),
+        async (snap) => {
+          const changes = snap.docChanges();
+          if (changes.length === 0) return;
+
+          const idb = await getDb();
+          const pendingOps = await idb.getAllFromIndex('outbox', 'by-tenant', tenantKey);
+          const pendingTableIds = new Set(
+            pendingOps.filter((o) => o.entityType === 'table' && !o.failedPermanent).map((o) => o.entityId)
+          );
+
+          const changedTables: TableNode[] = [];
+          let skippedCount = 0;
+
+          for (const change of changes) {
+            if (change.type === 'removed') {
+              const existingLocal = await idb.get('tables', change.doc.id);
+              if (existingLocal && !existingLocal.deleted && !pendingTableIds.has(change.doc.id)) {
+                changedTables.push({
+                  ...existingLocal,
+                  deleted: true,
+                  updatedAtMs: Date.now(),
+                });
+              }
+              continue;
+            }
+            const mapped = mapFirestoreTable(change.doc.data());
+            if (pendingTableIds.has(mapped.id)) {
+              skippedCount++;
+              continue;
+            }
+            const existingLocal = await idb.get('tables', mapped.id);
+            if (
+              isSameEntityVersion(existingLocal, mapped) &&
+              Boolean(existingLocal?.deleted) === mapped.deleted
+            ) {
+              skippedCount++;
+              continue;
+            }
+            changedTables.push(mapped);
+          }
+
+          recordQueryExecuted(changes.length, skippedCount);
+          if (changedTables.length > 0) {
+            await commitLocalMutation({ tables: changedTables });
+            await onLocalDelta({ tables: changedTables });
+          }
+        },
+        (err) => {
+          if (isPermissionDeniedError(err)) {
+            triggerRevoked('Acceso denegado al plano de mesas.');
+            return;
+          }
+          handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/tables`);
         }
-        await onLocalUpdated();
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/products`);
-      }
-    )
-  );
+      )
+    );
+  }
 
-  // 4. Active orders ONLY (never downloads closed sales history on boot!)
+  // 3. Menu products (admin, mesero, cajero) — docChanges() + version-skip
+  if (plan.subscribeProducts) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'restaurants', restaurantId, 'products'), where('restaurantId', '==', restaurantId)),
+        async (snap) => {
+          const changes = snap.docChanges();
+          if (changes.length === 0) return;
+
+          const idb = await getDb();
+          const pendingOps = await idb.getAllFromIndex('outbox', 'by-tenant', tenantKey);
+          const pendingProductIds = new Set(
+            pendingOps.filter((o) => o.entityType === 'product' && !o.failedPermanent).map((o) => o.entityId)
+          );
+
+          const productsBatch: MenuProduct[] = [];
+          let skippedCount = 0;
+
+          for (const change of changes) {
+            if (change.type === 'removed') {
+              const existingLocal = await idb.get('products', change.doc.id);
+              if (existingLocal && !existingLocal.deleted && !pendingProductIds.has(change.doc.id)) {
+                productsBatch.push({
+                  ...existingLocal,
+                  deleted: true,
+                  updatedAtMs: Date.now(),
+                });
+              }
+              continue;
+            }
+            const data = change.doc.data();
+            const prodId = String(data.id);
+            if (pendingProductIds.has(prodId)) {
+              skippedCount++;
+              continue;
+            }
+            const existingLocal = await idb.get('products', prodId);
+            const mapped: MenuProduct = {
+              id: prodId,
+              restaurantId: String(data.restaurantId),
+              name: String(data.name),
+              description: data.description ? String(data.description) : undefined,
+              categoryId: String(data.categoryId),
+              price: Number(data.price),
+              available: Boolean(data.available),
+              favorite: Boolean(data.favorite),
+              variants: (data.variants || []) as MenuProduct['variants'],
+              addons: (data.addons || []) as MenuProduct['addons'],
+              imageUrl: data.imageUrl ? String(data.imageUrl) : undefined,
+              localImageDataUrl: existingLocal?.localImageDataUrl,
+              deleted: Boolean(data.deleted),
+              version: Number(data.version || 1),
+              updatedAtMs: toMillis(data.updatedAt),
+            };
+            if (
+              isSameEntityVersion(existingLocal, mapped) &&
+              Boolean(existingLocal?.deleted) === mapped.deleted
+            ) {
+              skippedCount++;
+              continue;
+            }
+            productsBatch.push(mapped);
+          }
+
+          recordQueryExecuted(changes.length, skippedCount);
+          if (productsBatch.length > 0) {
+            await commitLocalMutation({ products: productsBatch });
+            await onLocalDelta({ products: productsBatch });
+          }
+        },
+        (err) => {
+          if (isPermissionDeniedError(err)) {
+            triggerRevoked('Acceso denegado al catálogo de productos.');
+            return;
+          }
+          handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/products`);
+        }
+      )
+    );
+  }
+
+  // 4. Role-scoped active orders — docChanges() + targeted terminal lookup on 'removed'
   unsubs.push(
     onSnapshot(
       query(
         collection(db, 'restaurants', restaurantId, 'orders'),
         where('restaurantId', '==', restaurantId),
-        where('status', 'in', ['open', 'pending', 'preparing', 'ready', 'delivered'])
+        where('status', 'in', plan.ordersStatuses)
       ),
       async (snap) => {
-        for (const d of snap.docs) {
-          const data = d.data();
-          await putOrderLocal({
-            id: String(data.id),
-            restaurantId: String(data.restaurantId),
-            orderNumber: Number(data.orderNumber),
-            tableId: data.tableId ? String(data.tableId) : undefined,
-            tableName: data.tableName ? String(data.tableName) : undefined,
-            orderType: data.orderType,
-            status: data.status,
-            items: (data.items || []) as OrderItem[],
-            subtotal: Number(data.subtotal || 0),
-            discount: Number(data.discount || 0),
-            tax: Number(data.tax || 0),
-            tip: Number(data.tip || 0),
-            total: Number(data.total || 0),
-            paidAmount: Number(data.paidAmount || 0),
-            payments: (data.payments || []) as OrderPayment[],
-            waiterId: String(data.waiterId),
-            waiterName: String(data.waiterName),
-            guestCount: typeof data.guestCount === 'number' ? data.guestCount : undefined,
-            openedAtMs: Number(data.openedAtMs),
-            closedAtMs: typeof data.closedAtMs === 'number' ? data.closedAtMs : undefined,
-            version: Number(data.version || 1),
-            updatedAtMs: toMillis(data.updatedAt),
+        const changes = snap.docChanges();
+        if (changes.length === 0) return;
+
+        const idb = await getDb();
+        const pendingOps = await idb.getAllFromIndex('outbox', 'by-tenant', tenantKey);
+        const pendingOrderIds = new Set(
+          pendingOps.filter((o) => o.entityType === 'order' && !o.failedPermanent).map((o) => o.entityId)
+        );
+        const pendingTableIds = new Set(
+          pendingOps.filter((o) => o.entityType === 'table' && !o.failedPermanent).map((o) => o.entityId)
+        );
+
+        const ordersToSave: OrderRecord[] = [];
+        const tablesToRelease: TableNode[] = [];
+        let skippedCount = 0;
+
+        for (const change of changes) {
+          if (change.type === 'removed') {
+            const removedId = change.doc.id;
+            if (pendingOrderIds.has(removedId)) {
+              skippedCount++;
+              continue;
+            }
+            const localOrd = await idb.get('orders', removedId);
+            if (!localOrd || localOrd.status === 'paid' || localOrd.status === 'cancelled') {
+              skippedCount++;
+              continue;
+            }
+            if (activeRole === 'cocina' && !['pending', 'preparing', 'ready'].includes(localOrd.status)) {
+              skippedCount++;
+              continue;
+            }
+            try {
+              const terminalSnap = await getDoc(change.doc.ref);
+              recordQueryExecuted(terminalSnap.exists() ? 1 : 0);
+              if (terminalSnap.exists()) {
+                const terminalOrder = mapFirestoreOrder(terminalSnap.data());
+                ordersToSave.push(terminalOrder);
+                if (
+                  plan.subscribeTables &&
+                  terminalOrder.tableId &&
+                  !pendingTableIds.has(terminalOrder.tableId) &&
+                  (terminalOrder.status === 'paid' || terminalOrder.status === 'cancelled')
+                ) {
+                  const tbl = await idb.get('tables', terminalOrder.tableId);
+                  if (tbl && tbl.currentOrderId === terminalOrder.id) {
+                    tablesToRelease.push({
+                      ...tbl,
+                      status: 'available',
+                      currentOrderId: undefined,
+                      guestCount: undefined,
+                      occupiedAt: undefined,
+                      updatedAtMs: Date.now(),
+                    });
+                  }
+                }
+              }
+            } catch {
+              // Ignore transient fetch failure
+            }
+            continue;
+          }
+
+          const remoteOrder = mapFirestoreOrder(change.doc.data());
+          if (pendingOrderIds.has(remoteOrder.id)) {
+            skippedCount++;
+            continue;
+          }
+          const existingLocal = await idb.get('orders', remoteOrder.id);
+          if (isSameEntityVersion(existingLocal, remoteOrder)) {
+            skippedCount++;
+            continue;
+          }
+          ordersToSave.push(remoteOrder);
+        }
+
+        recordQueryExecuted(changes.length, skippedCount);
+
+        if (ordersToSave.length > 0 || tablesToRelease.length > 0) {
+          await commitLocalMutation({
+            ...(ordersToSave.length > 0 ? { orders: ordersToSave } : {}),
+            ...(tablesToRelease.length > 0 ? { tables: tablesToRelease } : {}),
+          });
+          await onLocalDelta({
+            ...(ordersToSave.length > 0 ? { orders: ordersToSave } : {}),
+            ...(tablesToRelease.length > 0 ? { tables: tablesToRelease } : {}),
           });
         }
-        await onLocalUpdated();
       },
       (err) => {
+        if (isPermissionDeniedError(err)) {
+          triggerRevoked('Acceso denegado a pedidos del restaurante.');
+          return;
+        }
         handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/orders`);
       }
     )
   );
 
-  // 5. Open cash register sessions ONLY
-  unsubs.push(
-    onSnapshot(
-      query(
-        collection(db, 'restaurants', restaurantId, 'cashSessions'),
-        where('restaurantId', '==', restaurantId),
-        where('status', '==', 'open')
-      ),
-      async (snap) => {
-        for (const d of snap.docs) {
-          const data = d.data();
-          await putCashSessionLocal({
-            id: String(data.id),
-            restaurantId: String(data.restaurantId),
-            status: data.status,
-            openedBy: String(data.openedBy),
-            openedByName: String(data.openedByName),
-            openedAtMs: Number(data.openedAtMs),
-            initialBase: Number(data.initialBase || 0),
-            movements: data.movements || [],
-            expectedCash: Number(data.expectedCash || 0),
-            countedCash: typeof data.countedCash === 'number' ? data.countedCash : undefined,
-            difference: typeof data.difference === 'number' ? data.difference : undefined,
-            totalSales: Number(data.totalSales || 0),
-            closedBy: data.closedBy ? String(data.closedBy) : undefined,
-            closedByName: data.closedByName ? String(data.closedByName) : undefined,
-            closedAtMs: typeof data.closedAtMs === 'number' ? data.closedAtMs : undefined,
-            version: Number(data.version || 1),
-            updatedAtMs: toMillis(data.updatedAt),
-          });
+  // 5. Open cash register sessions (ONLY subscribed for admin & cajero)
+  if (plan.subscribeCashSessions) {
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'restaurants', restaurantId, 'cashSessions'),
+          where('restaurantId', '==', restaurantId),
+          where('status', '==', 'open')
+        ),
+        async (snap) => {
+          const changes = snap.docChanges();
+          if (changes.length === 0) return;
+
+          const idb = await getDb();
+          const pendingOps = await idb.getAllFromIndex('outbox', 'by-tenant', tenantKey);
+          const pendingCashIds = new Set(
+            pendingOps.filter((o) => o.entityType === 'cashSession' && !o.failedPermanent).map((o) => o.entityId)
+          );
+
+          const sessionsToSave: CashSession[] = [];
+          let skippedCount = 0;
+
+          for (const change of changes) {
+            if (change.type === 'removed') {
+              const removedId = change.doc.id;
+              if (pendingCashIds.has(removedId)) {
+                skippedCount++;
+                continue;
+              }
+              const localSess = await idb.get('cashSessions', removedId);
+              if (!localSess || localSess.status !== 'open') {
+                skippedCount++;
+                continue;
+              }
+              try {
+                const closedSnap = await getDoc(change.doc.ref);
+                recordQueryExecuted(closedSnap.exists() ? 1 : 0);
+                if (closedSnap.exists()) {
+                  sessionsToSave.push(mapFirestoreCashSession(closedSnap.data()));
+                }
+              } catch {
+                // Ignore transient read error
+              }
+              continue;
+            }
+
+            const remoteSess = mapFirestoreCashSession(change.doc.data());
+            if (pendingCashIds.has(remoteSess.id)) {
+              skippedCount++;
+              continue;
+            }
+            const existingLocal = await idb.get('cashSessions', remoteSess.id);
+            if (isSameEntityVersion(existingLocal, remoteSess)) {
+              skippedCount++;
+              continue;
+            }
+            sessionsToSave.push(remoteSess);
+          }
+
+          recordQueryExecuted(changes.length, skippedCount);
+
+          if (sessionsToSave.length > 0) {
+            await commitLocalMutation({ cashSessions: sessionsToSave });
+            await onLocalDelta({ cashSessions: sessionsToSave });
+          }
+        },
+        (err) => {
+          if (isPermissionDeniedError(err)) {
+            return;
+          }
+          handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/cashSessions`);
         }
-        await onLocalUpdated();
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/cashSessions`);
-      }
-    )
-  );
+      )
+    );
+  }
 
   return () => {
     unsubs.forEach((u) => u());
+    setActiveListenerSummary(false, null, []);
   };
 }
 
-export async function queueSyncOp(op: Omit<OutboxOp, 'id' | 'retryCount' | 'nextRetryAt' | 'createdAtMs'>) {
-  await enqueueOutboxOp({
-    ...op,
-    id: generateLocalId('op'),
-    retryCount: 0,
-    nextRetryAt: Date.now(),
-    createdAtMs: Date.now(),
-  });
+export async function queueSyncOp(
+  op: Omit<OutboxOp, 'id' | 'retryCount' | 'nextRetryAt' | 'createdAtMs'>
+) {
+  await commitLocalMutation({ outboxOps: [op] });
 }

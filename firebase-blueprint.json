@@ -10,12 +10,20 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "role": {
+          "type": "string",
+          "enum": ["platform_admin"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"]
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
         }
       },
-      "required": ["uid", "createdAt"]
+      "required": ["uid", "role", "status", "createdAt"]
     },
     "UserAccount": {
       "title": "UserAccount",
@@ -128,6 +136,18 @@
           "type": "string",
           "enum": ["free", "premium"]
         },
+        "adFreePermanent": {
+          "type": "boolean"
+        },
+        "proExpiresAtMs": {
+          "type": ["number", "null"]
+        },
+        "maxDevices": {
+          "type": "number"
+        },
+        "revocationEpoch": {
+          "type": "number"
+        },
         "zones": {
           "type": "array"
         },
@@ -228,6 +248,10 @@
           "type": "string",
           "maxLength": 128
         },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -237,7 +261,58 @@
           "format": "date-time"
         }
       },
-      "required": ["code", "restaurantId", "restaurantName", "role", "createdBy", "status", "createdAt", "updatedAt"]
+      "required": ["code", "restaurantId", "restaurantName", "role", "createdBy", "status", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "DeviceSession": {
+      "title": "DeviceSession",
+      "description": "Authorized device registration and revocation tracking for a restaurant.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "restaurantId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "mesero", "cocina", "cajero"]
+        },
+        "deviceLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"]
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "restaurantId", "uid", "userName", "deviceLabel", "status", "lastSeenAt", "createdAt", "updatedAt"]
     },
     "TableNode": {
       "title": "TableNode",
@@ -429,6 +504,12 @@
         "discount": {
           "type": "number"
         },
+        "ivaTax": {
+          "type": "number"
+        },
+        "incTax": {
+          "type": "number"
+        },
         "tax": {
           "type": "number"
         },
@@ -523,6 +604,12 @@
         "totalSales": {
           "type": "number"
         },
+        "salesByMethod": {
+          "type": "object"
+        },
+        "appliedPaymentIds": {
+          "type": "array"
+        },
         "closedBy": {
           "type": "string",
           "maxLength": 128
@@ -547,6 +634,40 @@
         }
       },
       "required": ["id", "restaurantId", "status", "openedBy", "openedByName", "openedAtMs", "initialBase", "movements", "expectedCash", "totalSales", "version", "createdAt", "updatedAt"]
+    },
+    "OrderAdjustment": {
+      "title": "OrderAdjustment",
+      "description": "Immutable financial correction or reversal entry attached to a terminal order.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "restaurantId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["refund", "void_reversal", "tip_correction", "discount_correction", "payment_method_correction"] },
+        "amountDelta": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "restaurantId", "orderId", "type", "amountDelta", "reason", "createdBy", "createdByName", "createdAt"]
+    },
+    "CashSessionAdjustment": {
+      "title": "CashSessionAdjustment",
+      "description": "Immutable financial adjustment attached to a closed cash register session.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "restaurantId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cashSessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["cash_correction", "expense_adjustment", "income_adjustment", "audit_note"] },
+        "amountDelta": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "restaurantId", "cashSessionId", "type", "amountDelta", "reason", "createdBy", "createdByName", "createdAt"]
     }
   },
   "firestore": {
@@ -572,7 +693,11 @@
     },
     "/restaurants/{restaurantId}/invitations/{inviteCode}": {
       "schema": { "$ref": "#/entities/RestaurantInvitation" },
-      "description": "Employee invitation codes."
+      "description": "Employee invitation codes with expiration and single-use enforcement."
+    },
+    "/restaurants/{restaurantId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceSession" },
+      "description": "Registered restaurant devices and revocation status."
     },
     "/restaurants/{restaurantId}/tables/{tableId}": {
       "schema": { "$ref": "#/entities/TableNode" },
@@ -586,9 +711,17 @@
       "schema": { "$ref": "#/entities/OrderRecord" },
       "description": "Active and historical orders."
     },
+    "/restaurants/{restaurantId}/orders/{orderId}/adjustments/{adjustmentId}": {
+      "schema": { "$ref": "#/entities/OrderAdjustment" },
+      "description": "Immutable post-close financial adjustments for orders."
+    },
     "/restaurants/{restaurantId}/cashSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/CashSession" },
       "description": "Cash register shifts and immutable closures."
+    },
+    "/restaurants/{restaurantId}/cashSessions/{sessionId}/adjustments/{adjustmentId}": {
+      "schema": { "$ref": "#/entities/CashSessionAdjustment" },
+      "description": "Immutable post-close adjustments for cash sessions."
     }
   }
 }

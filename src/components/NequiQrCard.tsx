@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { formatCOP } from '../utils/currency';
 
-const DEFAULT_NEQUI_QR_URL = '/assets/aistudio/Screenshot_20261201-211123_7269169e.jpg';
+const DEFAULT_NEQUI_QR_URL = '/assets/nequi-qr.jpg';
 
 export interface NequiConfigState {
   configured: boolean;
@@ -63,6 +63,8 @@ export const NequiQrCard: React.FC<NequiQrCardProps> = ({
             <img
               src={resolvedQrUrl}
               alt="Código QR llave bancaria Nequi"
+              loading="lazy"
+              decoding="async"
               className="w-52 h-52 sm:w-56 sm:h-56 object-contain rounded-xl bg-white"
             />
           </div>

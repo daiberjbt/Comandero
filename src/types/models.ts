@@ -24,7 +24,179 @@ export type OrderStatus =
 export type OrderType = 'dine_in' | 'takeaway' | 'direct';
 export type PrintFormat = '58mm' | '80mm' | 'letter';
 export type SubscriptionPlan = 'free' | 'premium';
+export type CommercialPlanTier = 'free' | 'local_ad_free' | 'pro';
+export type LicenseCycle =
+  | 'monthly'
+  | 'quarterly'
+  | 'semiannual'
+  | 'annual'
+  | 'promo'
+  | 'permanent';
+export type LicenseCodeStatus = 'unused' | 'redeemed' | 'revoked' | 'expired';
 export type ThemeMode = 'light' | 'dark';
+
+export interface PromotionConfig {
+  id: string;
+  title: string;
+  description: string;
+  planTier: 'local_ad_free' | 'pro';
+  cycle: LicenseCycle;
+  discountPercent: number;
+  durationDays?: number;
+  active: boolean;
+}
+
+export interface CommercialConfig {
+  currency: 'COP';
+  freePlan: {
+    tier: 'free';
+    name: string;
+    priceCop: number;
+    maxDevices: number;
+    adFree: boolean;
+    cloudSync: boolean;
+    description: string;
+  };
+  localAdFreePlan: {
+    tier: 'local_ad_free';
+    name: string;
+    priceCop: number;
+    maxDevices: number;
+    adFree: boolean;
+    cloudSync: boolean;
+    description: string;
+  };
+  proPlan: {
+    tier: 'pro';
+    name: string;
+    monthlyPriceCop: number;
+    quarterlyPriceCop: number;
+    semiannualPriceCop: number;
+    annualPriceCop: number;
+    maxDevices: number;
+    monthlyDurationDays: number;
+    adFree: boolean;
+    cloudSync: boolean;
+    description: string;
+  };
+  gracePeriodHours: number;
+  offlineCheckMaxHours: number;
+  defaultTrialDays: number;
+  expirationWarningDays: number;
+  promotions: PromotionConfig[];
+  updatedAtMs: number;
+}
+
+export interface SignedEntitlementPayload {
+  version: 1;
+  jti: string;
+  keyId: string;
+  restaurantId: string;
+  planTier: CommercialPlanTier;
+  adFreePermanent: boolean;
+  proActive: boolean;
+  proExpiresAtMs: number | null;
+  maxDevices: number;
+  gracePeriodMs: number;
+  offlineCheckMaxMs: number;
+  issuedAtMs: number;
+  lastValidatedAtMs: number;
+  revocationEpoch: number;
+}
+
+export interface EffectiveEntitlementState {
+  verified: boolean;
+  planTier: CommercialPlanTier;
+  adFreePermanent: boolean;
+  adFreeActive: boolean;
+  proConfigured: boolean;
+  proSyncActive: boolean;
+  inGracePeriod: boolean;
+  expiresSoon: boolean;
+  proExpired: boolean;
+  proExpiresAtMs: number | null;
+  daysRemaining: number | null;
+  maxDevices: number;
+  clockTampered: boolean;
+  offlineExpired: boolean;
+  revocationEpoch: number;
+  lastValidatedAtMs: number;
+  reason?: string;
+}
+
+export interface DeviceLinkRecord {
+  linkCode: string;
+  restaurantId: string;
+  restaurantName: string;
+  role: UserRole;
+  inviteCode?: string;
+  expiresAtMs: number;
+  createdAtMs: number;
+  qrPayload: string;
+}
+
+export interface PlatformLicenseCodeSummary {
+  id: string;
+  codePreview: string;
+  planTier: 'local_ad_free' | 'pro';
+  cycle: LicenseCycle;
+  durationDays: number | null;
+  grantAdFreePermanent: boolean;
+  maxDevices: number;
+  targetRestaurantId: string;
+  status: LicenseCodeStatus;
+  amountCop: number;
+  notes: string;
+  activationExpiresAtMs: number | null;
+  createdByUid: string;
+  createdAtMs: number;
+  redeemedByUid?: string;
+  redeemedRestaurantId?: string;
+  redeemedAtMs?: number;
+  revokedAtMs?: number;
+  revokedReason?: string;
+}
+
+export interface PlatformRestaurantBillingSummary {
+  restaurantId: string;
+  name: string;
+  ownerUid: string;
+  effectiveTier: CommercialPlanTier;
+  adFreePermanent: boolean;
+  adFreePaymentRef?: string;
+  proExpiresAtMs: number | null;
+  proRevoked: boolean;
+  revocationEpoch: number;
+  maxDevices: number;
+  activeDeviceCount: number;
+  devices: DeviceSession[];
+  trialAssigned: boolean;
+  legacyMigrated?: boolean;
+  updatedAtMs: number;
+}
+
+export interface PlatformPaymentRecord {
+  id: string;
+  restaurantId: string;
+  planTier: 'local_ad_free' | 'pro';
+  cycle: LicenseCycle;
+  amountCop: number;
+  currency: string;
+  nequiReference: string;
+  codeId?: string;
+  codePreview?: string;
+  verifiedByUid: string;
+  createdAtMs: number;
+}
+
+export interface PlatformAuditLogEntry {
+  id: string;
+  actorUid: string;
+  action: string;
+  targetId: string;
+  summary: string;
+  createdAtMs: number;
+}
 
 export type SyncStatus =
   | 'local_only'
@@ -65,6 +237,10 @@ export interface RestaurantConfig {
   suggestedTipRate: number; // e.g., 10%
   printFormat: PrintFormat;
   plan: SubscriptionPlan;
+  adFreePermanent?: boolean;
+  proExpiresAtMs?: number | null;
+  maxDevices?: number;
+  revocationEpoch?: number;
   zones: ZoneDefinition[];
   paymentMethods: PaymentMethodConfig[];
   categories: CategoryDefinition[];
@@ -90,8 +266,58 @@ export interface RestaurantInvitation {
   createdBy: string;
   status: 'pending' | 'accepted' | 'revoked';
   acceptedBy?: string;
+  expiresAtMs?: number;
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+export interface DeviceSession {
+  id: string;
+  restaurantId: string;
+  uid: string;
+  userName: string;
+  role?: UserRole;
+  deviceLabel: string;
+  status: 'active' | 'revoked';
+  lastSeenAtMs: number;
+  updatedAtMs: number;
+}
+
+export type OrderAdjustmentType =
+  | 'refund'
+  | 'void_reversal'
+  | 'tip_correction'
+  | 'discount_correction'
+  | 'payment_method_correction';
+
+export interface OrderAdjustment {
+  id: string;
+  restaurantId: string;
+  orderId: string;
+  type: OrderAdjustmentType;
+  amountDelta: number;
+  reason: string;
+  createdBy: string;
+  createdByName: string;
+  createdAtMs: number;
+}
+
+export type CashSessionAdjustmentType =
+  | 'cash_correction'
+  | 'expense_adjustment'
+  | 'income_adjustment'
+  | 'audit_note';
+
+export interface CashSessionAdjustment {
+  id: string;
+  restaurantId: string;
+  cashSessionId: string;
+  type: CashSessionAdjustmentType;
+  amountDelta: number;
+  reason: string;
+  createdBy: string;
+  createdByName: string;
+  createdAtMs: number;
 }
 
 export interface TableNode {
@@ -192,6 +418,8 @@ export interface OrderRecord {
   items: OrderItem[];
   subtotal: number;
   discount: number;
+  ivaTax?: number;
+  incTax?: number;
   tax: number;
   tip: number;
   total: number;
@@ -229,6 +457,7 @@ export interface CashSession {
   difference?: number;
   totalSales: number;
   salesByMethod?: Record<string, number>;
+  appliedPaymentIds?: string[];
   closedBy?: string;
   closedByName?: string;
   closedAtMs?: number;
@@ -243,22 +472,67 @@ export type OutboxEntityType =
   | 'order'
   | 'cashSession';
 
+export interface OutboxOpMeta {
+  kind?:
+    | 'open_table_order'
+    | 'payment_atomic'
+    | 'table_transfer'
+    | 'table_merge'
+    | 'split_order'
+    | 'cash_close';
+  tableId?: string;
+  relatedOrderId?: string;
+  targetTableId?: string;
+  cashSessionId?: string;
+  paymentIds?: string[];
+  movementIds?: string[];
+}
+
 export interface OutboxOp {
   id: string;
+  restaurantId: string;
+  uid: string;
+  tenantKey: string;
+  operationId?: string;
   entityType: OutboxEntityType;
   entityId: string;
   action: 'upsert' | 'delete';
   baseVersion: number;
   payload: unknown;
+  meta?: OutboxOpMeta;
   priority: 'high' | 'normal';
   retryCount: number;
   nextRetryAt: number;
   createdAtMs: number;
   lastError?: string;
+  failedPermanent?: boolean;
+  permanentReason?: string;
+}
+
+export interface CloudSyncTelemetry {
+  sessionStartedAtMs: number;
+  queriesExecuted: number;
+  docsReceived: number;
+  docsSkippedUnchanged: number;
+  writesExecuted: number;
+  skippedPreReads: number;
+  retriesCount: number;
+  permanentErrorsCount: number;
+  coalescedOpsCount: number;
+  historyQueriesCount: number;
+  lastSyncDurationMs: number;
+  totalSyncDurationMs: number;
+  syncRunsCount: number;
+  activeListeners: string[];
+  activeRole: UserRole | null;
+  cloudEnabled: boolean;
 }
 
 export interface SyncConflict {
   id: string;
+  restaurantId: string;
+  uid: string;
+  tenantKey: string;
   entityType: 'order' | 'cashSession' | 'table' | 'product';
   entityId: string;
   title: string;

@@ -4,12 +4,14 @@ export const APP_CONFIG = {
   defaultCurrency: 'COP',
   defaultLocale: 'es-CO',
   dbName: 'comandero_local_db',
-  dbVersion: 1,
+  dbVersion: 2,
   defaultPrintFormat: '80mm' as const,
   sync: {
     initialBackoffMs: 2000,
     maxBackoffMs: 60000,
     configDebounceMs: 1200,
+    draftDebounceMs: 1500,
+    maxOutboxRetries: 8,
     historyPageSize: 50,
   },
   defaultZones: [

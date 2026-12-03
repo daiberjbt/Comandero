@@ -13,40 +13,87 @@ import {
 } from 'firebase/auth';
 import { APP_CONFIG } from '../config/appConfig';
 import {
-  clearOutboxAndSwitchRestaurant,
+  cloudKnownUnlinkedMetaKey,
+  cloudSyncPausedMetaKey,
+  commitLocalMutation,
+  deactivateRevokedTenant,
   ensureSeededAndLoad,
   exportFullBackupJson,
   getDb,
-  putCashSessionLocal,
-  putOrderLocal,
-  putProductLocal,
-  putRestaurantLocal,
-  putTableLocal,
-  putTablesBatchLocal,
-  removeConflictLocal,
+  getMeta,
+  getOrCreateDeviceId,
+  getOutboxForTenant,
+  makeTenantKey,
+  onboardingCompletedMetaKey,
+  orderSeqMetaKey,
   requestPersistentStorage,
+  retryPermanentOutboxOpsForTenant,
   setMeta,
+  switchActiveTenantContext,
+  type LocalDeltaPayload,
 } from '../db/indexedDb';
-import { createDefaultRestaurant, LOCAL_RESTAURANT_ID } from '../db/seedData';
+import {
+  createDefaultProducts,
+  createDefaultRestaurant,
+  createDefaultTables,
+  createStarterRestaurantConfig,
+  createStarterTables,
+  LOCAL_RESTAURANT_ID,
+} from '../db/seedData';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { auth, testConnection } from '../services/firebaseClient';
+import { auth } from '../services/firebaseClient';
+import { setActiveListenerSummary } from '../services/firebaseMetrics';
+import { DEFAULT_COMMERCIAL_CONFIG } from '../config/pricingConfig';
+import {
+  authorizeDeviceOnServer,
+  createDeviceLinkOnServer,
+  DeviceLimitReachedError,
+  evaluateOfflineEntitlementForRestaurant,
+  fetchAndCachePublicConfig,
+  getCachedPublicConfig,
+  redeemDeviceLinkOnServer,
+  redeemLicenseCodeOnServer,
+  refreshEntitlementStatusFromServer,
+  revokeDeviceOnServer,
+} from '../services/licensingClient';
 import {
   acceptCloudInvitation,
   attachActiveRestaurantListeners,
+  clearUserActiveRestaurantLink,
+  createCashSessionAdjustment,
   createCloudInvitation,
   createCloudRestaurantAndMigrate,
-  ensureUserAccountDoc,
+  createOrderAdjustment,
+  fetchCashSessionAdjustments,
   fetchHistoricalOrdersFromCloud,
+  fetchIsPlatformAdmin,
+  fetchOrderAdjustments,
+  fetchRestaurantDevices,
+  fetchRestaurantInvitations,
   fetchRestaurantMembers,
+  fetchUserCloudLink,
+  getDefaultDeviceLabel,
   processOutboxQueue,
-  queueSyncOp,
+  registerOrHeartbeatDevice,
+  resolveVerifiedMembership,
+  revokeCloudDevice,
+  revokeCloudInvitation,
   updateCloudMemberRole,
+  type HistoricalOrdersPageResult,
 } from '../services/syncEngine';
 import type {
   CashMovement,
   CashSession,
+  CashSessionAdjustment,
+  CashSessionAdjustmentType,
   CategoryDefinition,
+  CommercialConfig,
+  DeviceLinkRecord,
+  DeviceSession,
+  EffectiveEntitlementState,
   MenuProduct,
+  OrderAdjustment,
+  OrderAdjustmentType,
   OrderItem,
   OrderPayment,
   OrderRecord,
@@ -64,7 +111,39 @@ import type {
   UserRole,
   ZoneDefinition,
 } from '../types/models';
-import { calculateOrderTotals, generateLocalId, roundCOP } from '../utils/currency';
+import { buildDefaultFreeEntitlementState } from '../utils/licenseCrypto';
+import { parseAndSanitizeBackup } from '../utils/backupSanitizer';
+import {
+  allocateUniqueOrderNumber,
+  calculateOrderTotals,
+  deriveDeviceSlot,
+  generateLocalId,
+  isSafeHttpUrl,
+  isSafeLocalImageDataUrl,
+  roundCOP,
+} from '../utils/currency';
+import {
+  canRoleAdvanceKitchenOrder,
+  canRoleApplyDiscountOrTip,
+  canRoleCreateAdjustment,
+  canRoleEditOrderItems,
+  canRoleEditRestaurantConfig,
+  canRoleImportBackup,
+  canRoleManageCashRegister,
+  canRoleManageFloorPlan,
+  canRoleManageMenu,
+  canRoleManageTeamOrDevices,
+  canRoleRecordPayment,
+  canRoleSendToKitchen,
+  canRoleUpdateTableStatus,
+  isTerminalOrderStatus,
+} from '../utils/rbac';
+import {
+  applyMovementToCashSessionIdempotent,
+  applyPaymentsToCashSessionIdempotent,
+  mergeOrderItemsConcurrent,
+  mergeOrderPaymentsIdempotent,
+} from '../utils/syncMerge';
 
 interface ComanderoContextValue {
   ready: boolean;
@@ -74,6 +153,8 @@ interface ComanderoContextValue {
   syncStatus: SyncStatus;
   firebaseUser: User | null;
   cloudRestaurantId: string;
+  cloudSyncPaused: boolean;
+  hasCloudRestaurantRecord: boolean;
   role: UserRole;
   userName: string;
   theme: ThemeMode;
@@ -85,10 +166,32 @@ interface ComanderoContextValue {
   cashSessions: CashSession[];
   activeCashSession: CashSession | null;
   members: RestaurantMember[];
+  invitations: RestaurantInvitation[];
+  devices: DeviceSession[];
   outbox: OutboxOp[];
+  failedOutboxOps: OutboxOp[];
+  pendingEntityIds: Set<string>;
   conflicts: SyncConflict[];
   isCloudLinked: boolean;
+  effectiveCloudSyncEnabled: boolean;
+  adFreeVerified: boolean;
+  commercialConfig: CommercialConfig;
+  entitlement: EffectiveEntitlementState;
+  isPlatformAdmin: boolean;
+  deviceLimitError: { activeCount: number; maxDevices: number; message: string } | null;
+  syncBlockedByPlanReason: string;
+  revocationNotice: string;
+  needsOnboarding: boolean;
 
+  dismissRevocationNotice: () => void;
+  completeOnboardingFresh: (options: {
+    name: string;
+    taxRate: number;
+    incRate: number;
+    tableCount: number;
+  }) => Promise<void>;
+  completeOnboardingDemo: () => Promise<void>;
+  reopenOnboarding: () => void;
   setTheme: (theme: ThemeMode) => Promise<void>;
   setLocalRole: (role: UserRole) => Promise<void>;
   setLocalUserName: (name: string) => Promise<void>;
@@ -125,6 +228,21 @@ interface ComanderoContextValue {
   addCashMovement: (type: CashMovement['type'], amount: number, reason: string) => Promise<void>;
   closeCashSession: (countedCash: number) => Promise<void>;
 
+  createOrderAdjustmentAction: (
+    orderId: string,
+    type: OrderAdjustmentType,
+    amountDelta: number,
+    reason: string
+  ) => Promise<OrderAdjustment>;
+  fetchOrderAdjustmentsAction: (orderId: string) => Promise<OrderAdjustment[]>;
+  createCashSessionAdjustmentAction: (
+    cashSessionId: string,
+    type: CashSessionAdjustmentType,
+    amountDelta: number,
+    reason: string
+  ) => Promise<CashSessionAdjustment>;
+  fetchCashSessionAdjustmentsAction: (cashSessionId: string) => Promise<CashSessionAdjustment[]>;
+
   signInWithGoogle: () => Promise<void>;
   registerWithEmail: (name: string, email: string, password: string) => Promise<{ needsVerification: boolean }>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
@@ -132,19 +250,42 @@ interface ComanderoContextValue {
   resendVerificationEmail: () => Promise<void>;
   refreshEmailVerification: () => Promise<boolean>;
   signOutCloud: () => Promise<void>;
+  toggleCloudSyncPause: () => Promise<void>;
+  checkCloudLinkNow: () => Promise<boolean>;
+  retryPermanentOutbox: () => Promise<void>;
   createAndMigrateCloudRestaurant: (name?: string) => Promise<void>;
   joinRestaurantWithInvite: (restaurantId: string, inviteCode: string) => Promise<void>;
   createInvite: (role: UserRole) => Promise<RestaurantInvitation>;
+  loadInvitations: () => Promise<void>;
+  revokeInvite: (inviteCode: string) => Promise<void>;
   loadMembers: () => Promise<void>;
   updateMemberRole: (memberId: string, role: UserRole, status: 'active' | 'revoked') => Promise<void>;
+  loadDevices: () => Promise<void>;
+  revokeDevice: (deviceId: string, status: 'active' | 'revoked') => Promise<void>;
+  verifyRemoveAdsCode: (code: string, nequiReference: string) => Promise<void>;
+  redeemLicenseCode: (code: string, nequiReference?: string) => Promise<EffectiveEntitlementState>;
+  refreshLicenseStatus: () => Promise<void>;
+  createDeviceLinkQr: (inviteRole: UserRole) => Promise<DeviceLinkRecord>;
+  joinWithDeviceLinkCode: (payloadOrCode: string) => Promise<void>;
   syncNow: () => Promise<void>;
-  pullHistoricalOrders: (startMs: number, endMs: number) => Promise<number>;
+  pullHistoricalOrders: (
+    startMs: number,
+    endMs: number,
+    cursorOpenedAtMs?: number | null
+  ) => Promise<HistoricalOrdersPageResult>;
   resolveConflict: (conflictId: string, resolution: 'keep_remote' | 'keep_local') => Promise<void>;
   exportBackup: () => Promise<string>;
   importBackup: (jsonString: string) => Promise<{ tables: number; products: number; orders: number; cashSessions: number }>;
 }
 
 const ComanderoContext = createContext<ComanderoContextValue | null>(null);
+
+function upsertById<T extends { id: string }>(current: T[], incoming: T[]): T[] {
+  const map = new Map<string, T>();
+  for (const item of current) map.set(item.id, item);
+  for (const item of incoming) map.set(item.id, item);
+  return Array.from(map.values());
+}
 
 export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const isOnline = useOnlineStatus();
@@ -154,10 +295,25 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [emailVerified, setEmailVerified] = useState(false);
   const [cloudRestaurantId, setCloudRestaurantId] = useState('');
   const [cloudRole, setCloudRole] = useState<UserRole | null>(null);
+  const [cloudSyncPaused, setCloudSyncPaused] = useState(false);
   const [localRole, setLocalRoleState] = useState<UserRole>('admin');
   const [localUserName, setLocalUserNameState] = useState('Administrador');
   const [theme, setThemeState] = useState<ThemeMode>('light');
   const [kitchenSoundEnabled, setKitchenSoundState] = useState(true);
+  const [deviceId, setDeviceId] = useState('');
+  const [adFreeVerified, setAdFreeVerified] = useState(false);
+  const [commercialConfig, setCommercialConfig] = useState<CommercialConfig>(DEFAULT_COMMERCIAL_CONFIG);
+  const [entitlement, setEntitlement] = useState<EffectiveEntitlementState>(() =>
+    buildDefaultFreeEntitlementState()
+  );
+  const [isPlatformAdmin, setIsPlatformAdmin] = useState(false);
+  const [deviceLimitError, setDeviceLimitError] = useState<{
+    activeCount: number;
+    maxDevices: number;
+    message: string;
+  } | null>(null);
+  const [revocationNotice, setRevocationNotice] = useState('');
+  const [needsOnboarding, setNeedsOnboarding] = useState(false);
 
   const [restaurant, setRestaurant] = useState<RestaurantConfig>(() => createDefaultRestaurant());
   const [tables, setTables] = useState<TableNode[]>([]);
@@ -165,122 +321,586 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [cashSessions, setCashSessions] = useState<CashSession[]>([]);
   const [members, setMembers] = useState<RestaurantMember[]>([]);
+  const [invitations, setInvitations] = useState<RestaurantInvitation[]>([]);
+  const [devices, setDevices] = useState<DeviceSession[]>([]);
   const [outbox, setOutbox] = useState<OutboxOp[]>([]);
   const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
 
   const nextOrderNumberRef = useRef<number>(1);
   const configDebounceRef = useRef<number | null>(null);
+  const draftDebounceTimersRef = useRef<Map<string, number>>(new Map());
+  const draftBaseVersionRef = useRef<Map<string, number>>(new Map());
+  const ordersRef = useRef<OrderRecord[]>(orders);
+  ordersRef.current = orders;
+  const restaurantIdRef = useRef<string>(restaurant.id);
+  restaurantIdRef.current = restaurant.id;
+  const activeUidRef = useRef<string>('local');
   const prevPendingKitchenCountRef = useRef<number>(0);
+  const inFlightOpsRef = useRef<Set<string>>(new Set());
+  const commercialConfigRef = useRef<CommercialConfig>(commercialConfig);
+  commercialConfigRef.current = commercialConfig;
+  const restaurantNameRef = useRef<string>(restaurant.name);
+  restaurantNameRef.current = restaurant.name;
+  const lastServerLicenseCheckRef = useRef<{ key: string; atMs: number }>({ key: '', atMs: 0 });
+
+  const runWithOpLock = useCallback(async <T,>(lockKey: string, fn: () => Promise<T>): Promise<T> => {
+    if (inFlightOpsRef.current.has(lockKey)) {
+      throw new Error('Operación en curso, espera un momento.');
+    }
+    inFlightOpsRef.current.add(lockKey);
+    try {
+      return await fn();
+    } finally {
+      inFlightOpsRef.current.delete(lockKey);
+    }
+  }, []);
+
+  const hasCloudRestaurantRecord = Boolean(
+    restaurant.id && !restaurant.id.startsWith('local_') && cloudRole !== null
+  );
 
   const isCloudLinked = Boolean(
     firebaseUser &&
       emailVerified &&
-      restaurant.id &&
-      !restaurant.id.startsWith('local_')
+      !cloudSyncPaused &&
+      hasCloudRestaurantRecord
   );
 
-  const role: UserRole = isCloudLinked && cloudRole ? cloudRole : localRole;
-  const userName = firebaseUser?.displayName || localUserName;
-
-  const reloadFromIndexedDb = useCallback(async () => {
-    const snap = await ensureSeededAndLoad();
-    setRestaurant(snap.restaurant);
-    setTables(snap.tables);
-    setProducts(snap.products);
-    setOrders(snap.orders);
-    setCashSessions(snap.cashSessions);
-    setMembers(snap.members);
-    setOutbox(snap.outbox);
-    setConflicts(snap.conflicts);
-    setLocalRoleState(snap.localRole);
-    setLocalUserNameState(snap.localUserName);
-    setThemeState(snap.theme);
-    setKitchenSoundState(snap.kitchenSoundEnabled);
-    nextOrderNumberRef.current = snap.nextOrderNumber;
-    if (snap.theme === 'dark') {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
+  const syncBlockedByPlanReason = useMemo(() => {
+    if (!hasCloudRestaurantRecord) return '';
+    if (deviceLimitError) return deviceLimitError.message;
+    if (entitlement.clockTampered) {
+      return entitlement.reason || 'Detectamos un cambio en el reloj del dispositivo. Conéctate a internet para validar tu licencia.';
     }
-    setReady(true);
+    if (entitlement.offlineExpired) {
+      return entitlement.reason || 'Tu licencia Pro requiere validación breve en línea.';
+    }
+    if (entitlement.proExpired) {
+      return entitlement.reason || 'Tu Plan Pro venció. Tus datos locales siguen intactos; renueva Pro para sincronizar entre dispositivos.';
+    }
+    return '';
+  }, [hasCloudRestaurantRecord, deviceLimitError, entitlement]);
+
+  const effectiveCloudSyncEnabled = Boolean(isCloudLinked && !syncBlockedByPlanReason);
+
+  // Strict RBAC: once linked to cloud or signed in to a non-local restaurant, NEVER allow localRole escalation
+  const role: UserRole =
+    restaurant.id && !restaurant.id.startsWith('local_')
+      ? cloudRole || 'mesero'
+      : localRole;
+  const userName = firebaseUser?.displayName || localUserName;
+  const activeUid = firebaseUser?.uid || 'local';
+  activeUidRef.current = activeUid;
+  const activeTenantKey = makeTenantKey(restaurant.id, activeUid);
+
+  const activePendingOutbox = useMemo(
+    () => outbox.filter((op) => !op.failedPermanent),
+    [outbox]
+  );
+
+  const failedOutboxOps = useMemo(
+    () => outbox.filter((op) => Boolean(op.failedPermanent)),
+    [outbox]
+  );
+
+  const pendingEntityIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const op of outbox) {
+      ids.add(op.entityId);
+      if (op.meta?.cashSessionId) ids.add(op.meta.cashSessionId);
+      if (op.meta?.tableId) ids.add(op.meta.tableId);
+      if (op.meta?.relatedOrderId) ids.add(op.meta.relatedOrderId);
+    }
+    return ids;
+  }, [outbox]);
+
+  /**
+   * Surgical state update from IndexedDB delta — avoids reloading all stores and re-rendering the entire app.
+   */
+  const applyLocalDelta = useCallback(async (delta: LocalDeltaPayload) => {
+    if (delta.restaurant) {
+      setRestaurant(delta.restaurant);
+      restaurantIdRef.current = delta.restaurant.id;
+    }
+    if (delta.tables && delta.tables.length > 0) {
+      const incoming = delta.tables;
+      setTables((prev) => upsertById(prev, incoming).filter((t) => !t.deleted));
+    }
+    if (delta.products && delta.products.length > 0) {
+      const incoming = delta.products;
+      setProducts((prev) => upsertById(prev, incoming).filter((p) => !p.deleted));
+    }
+    if (delta.orders && delta.orders.length > 0) {
+      const incoming = delta.orders;
+      setOrders((prev) => {
+        const next = upsertById(prev, incoming).sort((a, b) => b.openedAtMs - a.openedAtMs);
+        ordersRef.current = next;
+        return next;
+      });
+    }
+    if (delta.cashSessions && delta.cashSessions.length > 0) {
+      const incoming = delta.cashSessions;
+      setCashSessions((prev) =>
+        upsertById(prev, incoming).sort((a, b) => b.openedAtMs - a.openedAtMs)
+      );
+    }
+    if ((delta.conflicts && delta.conflicts.length > 0) || (delta.removeConflictIds && delta.removeConflictIds.length > 0)) {
+      const removeSet = new Set(delta.removeConflictIds || []);
+      const incoming = delta.conflicts || [];
+      setConflicts((prev) =>
+        upsertById(prev.filter((c) => !removeSet.has(c.id)), incoming).sort(
+          (a, b) => b.createdAtMs - a.createdAtMs
+        )
+      );
+    }
+    if (delta.outbox) {
+      setOutbox(delta.outbox);
+    } else if (delta.outboxUpdatedForTenant) {
+      const freshOutbox = await getOutboxForTenant(
+        restaurantIdRef.current,
+        activeUidRef.current
+      );
+      setOutbox(freshOutbox);
+    }
+    if (typeof delta.nextOrderNumber === 'number') {
+      nextOrderNumberRef.current = delta.nextOrderNumber;
+    }
   }, []);
 
-  // Boot: load IndexedDB immediately + request persistent storage + test Firebase connectivity
+  const reloadFromIndexedDb = useCallback(
+    async (explicitRestaurantId?: string, explicitUid?: string | null) => {
+      const resolvedUid =
+        explicitUid !== undefined ? explicitUid : auth.currentUser?.uid || null;
+      const snap = await ensureSeededAndLoad(explicitRestaurantId, resolvedUid);
+      setRestaurant(snap.restaurant);
+      restaurantIdRef.current = snap.restaurant.id;
+      setTables(snap.tables);
+      setProducts(snap.products);
+      setOrders(snap.orders);
+      ordersRef.current = snap.orders;
+      setCashSessions(snap.cashSessions);
+      setMembers(snap.members);
+      setInvitations(snap.invitations);
+      setOutbox(snap.outbox);
+      setConflicts(snap.conflicts);
+      setLocalRoleState(snap.localRole);
+      setLocalUserNameState(snap.localUserName);
+      setThemeState(snap.theme);
+      setKitchenSoundState(snap.kitchenSoundEnabled);
+      nextOrderNumberRef.current = snap.nextOrderNumber;
+      if (snap.theme === 'dark') {
+        document.documentElement.classList.add('dark');
+      } else {
+        document.documentElement.classList.remove('dark');
+      }
+      setReady(true);
+      return snap;
+    },
+    []
+  );
+
+  const handleAccessRevoked = useCallback(
+    async (revokedRestId: string, uid: string | undefined, reason: string) => {
+      await deactivateRevokedTenant(revokedRestId);
+      if (uid) {
+        await clearUserActiveRestaurantLink(uid);
+        await setMeta(cloudKnownUnlinkedMetaKey(uid), true);
+      }
+      setCloudRestaurantId('');
+      setCloudRole(null);
+      setMembers([]);
+      setInvitations([]);
+      setDevices([]);
+      setAdFreeVerified(false);
+      setRevocationNotice(reason);
+      await reloadFromIndexedDb(LOCAL_RESTAURANT_ID, uid || null);
+    },
+    [reloadFromIndexedDb]
+  );
+
+  // Boot: load IndexedDB + stable device ID + persistent storage + cached commercial config
   useEffect(() => {
     reloadFromIndexedDb();
+    getOrCreateDeviceId().then(setDeviceId).catch(() => {});
     requestPersistentStorage();
-    testConnection();
+    getCachedPublicConfig()
+      .then((pub) => setCommercialConfig(pub.commercialConfig))
+      .catch(() => {});
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      fetchAndCachePublicConfig()
+        .then((pub) => setCommercialConfig(pub.commercialConfig))
+        .catch(() => {});
+    }
   }, [reloadFromIndexedDb]);
 
-  // Listen to Firebase Auth state
+  // Clear pending draft timers on unmount
+  useEffect(() => {
+    const timers = draftDebounceTimersRef.current;
+    return () => {
+      for (const id of timers.values()) {
+        window.clearTimeout(id);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const hydrateCloudSessionForUser = useCallback(
+    async (user: User, forceLookup = false): Promise<boolean> => {
+      const currentDeviceId = deviceId || (await getOrCreateDeviceId());
+      if (!deviceId) setDeviceId(currentDeviceId);
+
+      const paused = await getMeta<boolean>(cloudSyncPausedMetaKey(user.uid), false);
+      setCloudSyncPaused(paused);
+      setDeviceLimitError(null);
+
+      // Check platform admin role independently of any tenant restaurant link
+      fetchIsPlatformAdmin(user.uid)
+        .then((isAdmin) => {
+          if (isAdmin) setIsPlatformAdmin(true);
+        })
+        .catch(() => {});
+
+      const cachedPub = await getCachedPublicConfig();
+      setCommercialConfig(cachedPub.commercialConfig);
+
+      // If user explicitly paused sync or is already known local-only without an active cloud link, skip Firestore completely
+      const cachedRestId = await getMeta<string>('activeRestaurantId', LOCAL_RESTAURANT_ID);
+      const knownUnlinked = await getMeta<boolean>(cloudKnownUnlinkedMetaKey(user.uid), false);
+
+      if (!forceLookup && knownUnlinked && cachedRestId.startsWith('local_')) {
+        setCloudRestaurantId('');
+        setCloudRole(null);
+        setEntitlement(buildDefaultFreeEntitlementState());
+        await reloadFromIndexedDb(LOCAL_RESTAURANT_ID, user.uid);
+        return false;
+      }
+
+      if (paused && !forceLookup) {
+        if (cachedRestId && !cachedRestId.startsWith('local_')) {
+          const cachedRole = await getMeta<UserRole>(`cachedCloudRole::${user.uid}`, 'mesero');
+          const offlineEnt = await evaluateOfflineEntitlementForRestaurant(
+            cachedRestId,
+            cachedPub.commercialConfig
+          );
+          setEntitlement(offlineEnt);
+          setAdFreeVerified(offlineEnt.adFreeActive);
+          setCloudRestaurantId(cachedRestId);
+          setCloudRole(cachedRole);
+          await reloadFromIndexedDb(cachedRestId, user.uid);
+          return true;
+        }
+        setCloudRestaurantId('');
+        setCloudRole(null);
+        setEntitlement(buildDefaultFreeEntitlementState());
+        await reloadFromIndexedDb(LOCAL_RESTAURANT_ID, user.uid);
+        return false;
+      }
+
+      // Read-only lookup: creates ZERO Firestore documents for local-only users
+      const info = await fetchUserCloudLink(user.uid);
+      if (info.restaurantId && !info.restaurantId.startsWith('local_')) {
+        await setMeta(cloudKnownUnlinkedMetaKey(user.uid), false);
+        const verified = await resolveVerifiedMembership(
+          user.uid,
+          info.restaurantId,
+          currentDeviceId
+        );
+        if (verified.active && verified.role) {
+          // Immediately apply cryptographic offline license state before/during server checks
+          const offlineEnt = await evaluateOfflineEntitlementForRestaurant(
+            info.restaurantId,
+            cachedPub.commercialConfig
+          );
+          setEntitlement(offlineEnt);
+          setAdFreeVerified(offlineEnt.adFreeActive);
+
+          const devStatus = await registerOrHeartbeatDevice({
+            restaurantId: info.restaurantId,
+            deviceId: currentDeviceId,
+            uid: user.uid,
+            userName: user.displayName || 'Usuario',
+            role: verified.role,
+          });
+          if (devStatus === 'revoked') {
+            await handleAccessRevoked(
+              info.restaurantId,
+              user.uid,
+              'Este dispositivo fue revocado por un administrador.'
+            );
+            return false;
+          }
+
+          await setMeta(`cachedCloudRole::${user.uid}`, verified.role);
+          setCloudRestaurantId(info.restaurantId);
+          setCloudRole(verified.role);
+          await switchActiveTenantContext(info.restaurantId);
+          const loadedSnap = await reloadFromIndexedDb(info.restaurantId, user.uid);
+          const resolvedRestName = loadedSnap.restaurant.name || 'Mi Restaurante';
+
+          // Online cryptographic status + atomic device-slot check
+          if (typeof navigator === 'undefined' || navigator.onLine) {
+            try {
+              const idToken = await user.getIdToken();
+              const statusRes = await refreshEntitlementStatusFromServer({
+                restaurantId: info.restaurantId,
+                restaurantName: resolvedRestName,
+                deviceId: currentDeviceId,
+                idToken,
+              });
+              lastServerLicenseCheckRef.current = {
+                key: `${user.uid}:${info.restaurantId}`,
+                atMs: Date.now(),
+              };
+              setCommercialConfig(statusRes.commercialConfig);
+              setEntitlement(statusRes.entitlement);
+              setAdFreeVerified(statusRes.entitlement.adFreeActive);
+              if (statusRes.isPlatformAdmin) setIsPlatformAdmin(true);
+
+              if (statusRes.deviceStatus === 'revoked') {
+                await handleAccessRevoked(
+                  info.restaurantId,
+                  user.uid,
+                  'Este dispositivo fue revocado por un administrador.'
+                );
+                return false;
+              }
+
+              try {
+                const authDev = await authorizeDeviceOnServer({
+                  restaurantId: info.restaurantId,
+                  restaurantName: resolvedRestName,
+                  deviceId: currentDeviceId,
+                  deviceLabel: getDefaultDeviceLabel(),
+                  userName: user.displayName || 'Usuario',
+                  idToken,
+                });
+                setEntitlement(authDev.entitlement);
+                setAdFreeVerified(authDev.entitlement.adFreeActive);
+                setDevices(authDev.devices);
+                setDeviceLimitError(null);
+              } catch (err) {
+                if (err instanceof DeviceLimitReachedError) {
+                  setDeviceLimitError({
+                    activeCount: err.activeCount,
+                    maxDevices: err.maxDevices,
+                    message: err.message,
+                  });
+                }
+              }
+            } catch {
+              // Offline or transient server outage: keep offline verified ECDSA state
+            }
+          }
+          return true;
+        }
+        await handleAccessRevoked(
+          info.restaurantId,
+          user.uid,
+          verified.reason === 'device_revoked'
+            ? 'Este dispositivo fue revocado por un administrador.'
+            : 'Tu acceso al restaurante fue revocado o expiró.'
+        );
+        return false;
+      }
+
+      await setMeta(cloudKnownUnlinkedMetaKey(user.uid), true);
+      setCloudRestaurantId('');
+      setCloudRole(null);
+      setEntitlement(buildDefaultFreeEntitlementState());
+      await reloadFromIndexedDb(LOCAL_RESTAURANT_ID, user.uid);
+      return false;
+    },
+    [deviceId, handleAccessRevoked, reloadFromIndexedDb]
+  );
+
+  // Listen to Firebase Auth state & separate Auth from operational Firestore usage
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       setEmailVerified(Boolean(user?.emailVerified));
       if (user && user.emailVerified) {
         try {
-          const info = await ensureUserAccountDoc(user.uid, user.displayName || 'Usuario', user.email || '');
-          setCloudRestaurantId(info.restaurantId);
-          if (info.role !== 'none' && info.restaurantId) {
-            setCloudRole(info.role as UserRole);
-            await setMeta('activeRestaurantId', info.restaurantId);
-            await reloadFromIndexedDb();
+          const linked = await hydrateCloudSessionForUser(user, false);
+          if (linked) {
+            setNeedsOnboarding(false);
           } else {
-            setCloudRole(null);
+            const done = await getMeta<boolean>(onboardingCompletedMetaKey(user.uid), false);
+            setNeedsOnboarding(!done);
           }
-        } catch (err) {
-          console.error('Error loading cloud user account:', err);
+        } catch {
+          console.error('Error verificando sesión de usuario.');
         }
       } else {
         setCloudRestaurantId('');
         setCloudRole(null);
+        setCloudSyncPaused(false);
+        setAdFreeVerified(false);
+        setIsPlatformAdmin(false);
+        setDeviceLimitError(null);
+        setEntitlement(buildDefaultFreeEntitlementState());
+        setNeedsOnboarding(false);
+        setActiveListenerSummary(false, null, []);
+        await reloadFromIndexedDb(undefined, user?.uid || null);
       }
       setAuthReady(true);
     });
     return () => unsub();
-  }, [reloadFromIndexedDb]);
+  }, [hydrateCloudSessionForUser, reloadFromIndexedDb]);
 
-  // Attach centralized real-time listeners when cloud-linked & online
+  // Attach role-scoped real-time listeners ONLY when cloud-linked, allowed by plan, & online
   useEffect(() => {
-    if (!isCloudLinked || !isOnline) return;
-    const unsub = attachActiveRestaurantListeners(restaurant.id, reloadFromIndexedDb);
+    if (!effectiveCloudSyncEnabled || !isOnline || !firebaseUser) {
+      setActiveListenerSummary(false, null, []);
+      return;
+    }
+    const activeRole = cloudRole || 'mesero';
+    const unsub = attachActiveRestaurantListeners({
+      restaurantId: restaurant.id,
+      uid: firebaseUser.uid,
+      deviceId,
+      activeRole,
+      onLocalDelta: applyLocalDelta,
+      onMembershipRoleChanged: (nextRole) => {
+        setCloudRole(nextRole);
+        void setMeta(`cachedCloudRole::${firebaseUser.uid}`, nextRole);
+      },
+      onAccessRevoked: (reason) => {
+        void handleAccessRevoked(restaurant.id, firebaseUser.uid, reason);
+      },
+    });
     return () => unsub();
-  }, [isCloudLinked, isOnline, restaurant.id, reloadFromIndexedDb]);
+  }, [
+    effectiveCloudSyncEnabled,
+    isOnline,
+    firebaseUser,
+    restaurant.id,
+    deviceId,
+    cloudRole,
+    applyLocalDelta,
+    handleAccessRevoked,
+  ]);
 
-  // Automatic Outbox sync when online & linked
+  // Evaluate offline cryptographic entitlement on mount / reconnect / restaurant change
+  useEffect(() => {
+    let cancelled = false;
+    const syncEntitlementState = async () => {
+      if (!restaurant.id || restaurant.id.startsWith('local_')) {
+        if (!cancelled) {
+          setEntitlement(buildDefaultFreeEntitlementState());
+          setAdFreeVerified(false);
+        }
+        return;
+      }
+
+      const offlineEnt = await evaluateOfflineEntitlementForRestaurant(
+        restaurant.id,
+        commercialConfigRef.current
+      );
+      if (!cancelled) {
+        setEntitlement(offlineEnt);
+        setAdFreeVerified(offlineEnt.adFreeActive);
+      }
+
+      if (!isCloudLinked || !isOnline || !firebaseUser) return;
+      const checkKey = `${firebaseUser.uid}:${restaurant.id}`;
+      if (
+        lastServerLicenseCheckRef.current.key === checkKey &&
+        Date.now() - lastServerLicenseCheckRef.current.atMs < 60_000
+      ) {
+        return;
+      }
+      lastServerLicenseCheckRef.current = { key: checkKey, atMs: Date.now() };
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        const statusRes = await refreshEntitlementStatusFromServer({
+          restaurantId: restaurant.id,
+          restaurantName: restaurantNameRef.current,
+          deviceId: deviceId || (await getOrCreateDeviceId()),
+          idToken,
+        });
+        if (!cancelled) {
+          setCommercialConfig(statusRes.commercialConfig);
+          setEntitlement(statusRes.entitlement);
+          setAdFreeVerified(statusRes.entitlement.adFreeActive);
+          if (statusRes.isPlatformAdmin) setIsPlatformAdmin(true);
+        }
+      } catch {
+        // Offline or unreachable backend: preserve evaluated offline ECDSA state
+      }
+    };
+    syncEntitlementState();
+    return () => {
+      cancelled = true;
+    };
+  }, [isCloudLinked, isOnline, firebaseUser, restaurant.id, deviceId]);
+
+  const cashMethodIds = useMemo(
+    () => new Set(restaurant.paymentMethods.filter((m) => m.isCash).map((m) => m.id)),
+    [restaurant.paymentMethods]
+  );
+
+  // Automatic Outbox sync when online, linked, & permitted by active license
   const syncNow = useCallback(async () => {
-    if (!isCloudLinked || !isOnline || isSyncing) return;
+    if (!effectiveCloudSyncEnabled || !isOnline || !firebaseUser || isSyncing) return;
     setIsSyncing(true);
     try {
-      await processOutboxQueue(restaurant.id, restaurant.taxRate, restaurant.incRate, reloadFromIndexedDb);
+      await processOutboxQueue(
+        restaurant.id,
+        firebaseUser.uid,
+        restaurant.taxRate,
+        restaurant.incRate,
+        cashMethodIds,
+        role,
+        applyLocalDelta
+      );
     } finally {
       setIsSyncing(false);
     }
-  }, [isCloudLinked, isOnline, isSyncing, restaurant.id, restaurant.taxRate, restaurant.incRate, reloadFromIndexedDb]);
+  }, [
+    effectiveCloudSyncEnabled,
+    isOnline,
+    firebaseUser,
+    isSyncing,
+    restaurant.id,
+    restaurant.taxRate,
+    restaurant.incRate,
+    cashMethodIds,
+    role,
+    applyLocalDelta,
+  ]);
 
   useEffect(() => {
-    if (isCloudLinked && isOnline && outbox.length > 0) {
+    if (effectiveCloudSyncEnabled && isOnline && activePendingOutbox.length > 0) {
       const timer = window.setTimeout(() => {
-        syncNow();
-      }, 400);
+        void syncNow();
+      }, 450);
       return () => window.clearTimeout(timer);
     }
-  }, [isCloudLinked, isOnline, outbox.length, syncNow]);
+  }, [effectiveCloudSyncEnabled, isOnline, activePendingOutbox.length, syncNow]);
 
   const syncStatus: SyncStatus = useMemo(() => {
     if (conflicts.length > 0) return 'conflict';
-    if (!isCloudLinked) return 'local_only';
+    if (!effectiveCloudSyncEnabled) return 'local_only';
     if (!isOnline) return 'offline';
     if (isSyncing) return 'syncing';
-    if (outbox.length > 0) return 'pending';
+    if (activePendingOutbox.length > 0 || failedOutboxOps.length > 0) return 'pending';
     return 'synced';
-  }, [conflicts.length, isCloudLinked, isOnline, isSyncing, outbox.length]);
+  }, [
+    conflicts.length,
+    effectiveCloudSyncEnabled,
+    isOnline,
+    isSyncing,
+    activePendingOutbox.length,
+    failedOutboxOps.length,
+  ]);
 
   const playKitchenBell = useCallback(() => {
     if (!kitchenSoundEnabled) return;
     try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
       const osc = ctx.createOscillator();
@@ -299,7 +919,6 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, [kitchenSoundEnabled]);
 
-  // Chime when new pending kitchen orders arrive from other devices
   useEffect(() => {
     const pendingCount = orders.filter((o) => o.status === 'pending').length;
     if (ready && pendingCount > prevPendingKitchenCountRef.current) {
@@ -314,9 +933,20 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   // ==========================================================
-  // MUTATIONS (LOCAL-FIRST + OUTBOX)
+  // MUTATIONS (ATOMIC INDEXEDDB + DEBOUNCED DRAFTS + SURGICAL DELTAS)
   // ==========================================================
-  const setTheme = async (next: ThemeMode) => {
+  const dismissRevocationNotice = useCallback(() => setRevocationNotice(''), []);
+
+  const cancelPendingDraftTimer = useCallback((orderId: string) => {
+    const existingTimer = draftDebounceTimersRef.current.get(orderId);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      draftDebounceTimersRef.current.delete(orderId);
+    }
+    draftBaseVersionRef.current.delete(orderId);
+  }, []);
+
+  const setTheme = useCallback(async (next: ThemeMode) => {
     setThemeState(next);
     if (next === 'dark') {
       document.documentElement.classList.add('dark');
@@ -324,101 +954,166 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       document.documentElement.classList.remove('dark');
     }
     await setMeta('theme', next);
-  };
+  }, []);
 
-  const setLocalRole = async (r: UserRole) => {
-    setLocalRoleState(r);
-    await setMeta('localRole', r);
-  };
+  const setLocalRole = useCallback(
+    async (r: UserRole) => {
+      if (hasCloudRestaurantRecord) {
+        throw new Error('En modo nube tu rol es asignado únicamente por un administrador.');
+      }
+      setLocalRoleState(r);
+      await setMeta('localRole', r);
+    },
+    [hasCloudRestaurantRecord]
+  );
 
-  const setLocalUserName = async (name: string) => {
+  const setLocalUserName = useCallback(async (name: string) => {
     const clean = name.trim().slice(0, 80) || 'Usuario';
     setLocalUserNameState(clean);
     await setMeta('localUserName', clean);
-  };
+  }, []);
 
-  const setKitchenSoundEnabled = async (enabled: boolean) => {
+  const setKitchenSoundEnabled = useCallback(async (enabled: boolean) => {
     setKitchenSoundState(enabled);
     await setMeta('kitchenSoundEnabled', enabled);
-  };
+  }, []);
 
-  const updateRestaurantConfig = async (patch: Partial<RestaurantConfig>) => {
-    const updated: RestaurantConfig = {
-      ...restaurant,
-      ...patch,
-      version: restaurant.version + 1,
-      updatedAtMs: Date.now(),
-    };
-    setRestaurant(updated);
-    await putRestaurantLocal(updated);
-
-    if (isCloudLinked) {
-      if (configDebounceRef.current) {
-        window.clearTimeout(configDebounceRef.current);
+  const updateRestaurantConfig = useCallback(
+    async (patch: Partial<RestaurantConfig>) => {
+      if (!canRoleEditRestaurantConfig(role)) {
+        throw new Error('Solo un administrador puede modificar la configuración del restaurante.');
       }
-      configDebounceRef.current = window.setTimeout(async () => {
-        await queueSyncOp({
-          entityType: 'restaurant',
-          entityId: updated.id,
-          action: 'upsert',
-          baseVersion: restaurant.version,
-          payload: updated,
-          priority: 'normal',
-        });
-        await reloadFromIndexedDb();
-      }, APP_CONFIG.sync.configDebounceMs);
-    }
-  };
+      const {
+        plan: _ignoredPlan,
+        ownerId: _ignoredOwner,
+        id: _ignoredId,
+        ...safePatch
+      } = patch;
 
-  const saveFloorPlan = async (nextTables: TableNode[], nextZones: ZoneDefinition[]) => {
-    const prevMap = new Map(tables.map((t) => [t.id, t]));
-    const nextMap = new Map(nextTables.map((t) => [t.id, t]));
-    const changedTables: TableNode[] = [];
+      const safeLogo =
+        safePatch.logoDataUrl !== undefined
+          ? isSafeLocalImageDataUrl(safePatch.logoDataUrl)
+            ? safePatch.logoDataUrl
+            : restaurant.logoDataUrl
+          : restaurant.logoDataUrl;
 
-    // Upserted or modified tables
-    for (const nt of nextTables) {
-      const prev = prevMap.get(nt.id);
-      const hasChanged =
-        !prev ||
-        prev.x !== nt.x ||
-        prev.y !== nt.y ||
-        prev.width !== nt.width ||
-        prev.height !== nt.height ||
-        prev.rotation !== nt.rotation ||
-        prev.name !== nt.name ||
-        prev.number !== nt.number ||
-        prev.capacity !== nt.capacity ||
-        prev.shape !== nt.shape ||
-        prev.kind !== nt.kind ||
-        prev.zoneId !== nt.zoneId;
+      const updated: RestaurantConfig = {
+        ...restaurant,
+        ...safePatch,
+        logoDataUrl: safeLogo,
+        taxRate:
+          safePatch.taxRate !== undefined
+            ? Math.max(0, Math.min(100, Number(safePatch.taxRate) || 0))
+            : restaurant.taxRate,
+        incRate:
+          safePatch.incRate !== undefined
+            ? Math.max(0, Math.min(100, Number(safePatch.incRate) || 0))
+            : restaurant.incRate,
+        suggestedTipRate:
+          safePatch.suggestedTipRate !== undefined
+            ? Math.max(0, Math.min(100, Number(safePatch.suggestedTipRate) || 0))
+            : restaurant.suggestedTipRate,
+        plan: restaurant.plan,
+        version: restaurant.version + 1,
+        updatedAtMs: Date.now(),
+      };
+      await commitLocalMutation({ restaurant: updated });
+      await applyLocalDelta({ restaurant: updated });
 
-      if (hasChanged) {
-        changedTables.push({
-          ...nt,
-          restaurantId: restaurant.id,
-          version: (prev?.version || 0) + 1,
-          updatedAtMs: Date.now(),
-        });
+      if (isCloudLinked) {
+        if (configDebounceRef.current) {
+          window.clearTimeout(configDebounceRef.current);
+        }
+        const restId = updated.id;
+        const uidSnap = activeUid;
+        const tKeySnap = activeTenantKey;
+        const baseVer = restaurant.version;
+        configDebounceRef.current = window.setTimeout(async () => {
+          const res = await commitLocalMutation({
+            outboxOps: [
+              {
+                restaurantId: restId,
+                uid: uidSnap,
+                tenantKey: tKeySnap,
+                entityType: 'restaurant',
+                entityId: restId,
+                action: 'upsert',
+                baseVersion: baseVer,
+                payload: updated,
+                priority: 'normal',
+              },
+            ],
+          });
+          await applyLocalDelta({ outbox: res.tenantOutbox });
+        }, APP_CONFIG.sync.configDebounceMs);
       }
-    }
+    },
+    [role, restaurant, isCloudLinked, activeUid, activeTenantKey, applyLocalDelta]
+  );
 
-    // Soft-deleted tables (tombstones for sync!)
-    for (const prev of tables) {
-      if (!nextMap.has(prev.id)) {
-        changedTables.push({
-          ...prev,
-          deleted: true,
-          version: prev.version + 1,
-          updatedAtMs: Date.now(),
-        });
+  const saveFloorPlan = useCallback(
+    async (nextTables: TableNode[], nextZones: ZoneDefinition[]) => {
+      if (!canRoleManageFloorPlan(role)) {
+        throw new Error('Solo un administrador puede editar la distribución de mesas.');
       }
-    }
+      const prevMap = new Map(tables.map((t) => [t.id, t]));
+      const nextMap = new Map(nextTables.map((t) => [t.id, t]));
+      const changedTables: TableNode[] = [];
 
-    if (changedTables.length > 0) {
-      await putTablesBatchLocal(changedTables);
+      for (const nt of nextTables) {
+        const prev = prevMap.get(nt.id);
+        const hasChanged =
+          !prev ||
+          prev.x !== nt.x ||
+          prev.y !== nt.y ||
+          prev.width !== nt.width ||
+          prev.height !== nt.height ||
+          prev.rotation !== nt.rotation ||
+          prev.name !== nt.name ||
+          prev.number !== nt.number ||
+          prev.capacity !== nt.capacity ||
+          prev.shape !== nt.shape ||
+          prev.kind !== nt.kind ||
+          prev.zoneId !== nt.zoneId;
+
+        if (hasChanged) {
+          changedTables.push({
+            ...nt,
+            restaurantId: restaurant.id,
+            version: (prev?.version || 0) + 1,
+            updatedAtMs: Date.now(),
+          });
+        }
+      }
+
+      for (const prev of tables) {
+        if (!nextMap.has(prev.id)) {
+          changedTables.push({
+            ...prev,
+            deleted: true,
+            version: prev.version + 1,
+            updatedAtMs: Date.now(),
+          });
+        }
+      }
+
+      const zonesChanged = JSON.stringify(restaurant.zones) !== JSON.stringify(nextZones);
+      const updatedRest: RestaurantConfig | undefined = zonesChanged
+        ? {
+            ...restaurant,
+            zones: nextZones,
+            version: restaurant.version + 1,
+            updatedAtMs: Date.now(),
+          }
+        : undefined;
+
+      const outboxOps: Parameters<typeof commitLocalMutation>[0]['outboxOps'] = [];
       if (isCloudLinked) {
         for (const ct of changedTables) {
-          await queueSyncOp({
+          outboxOps.push({
+            restaurantId: restaurant.id,
+            uid: activeUid,
+            tenantKey: activeTenantKey,
             entityType: 'table',
             entityId: ct.id,
             action: 'upsert',
@@ -427,1140 +1122,2559 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             priority: 'normal',
           });
         }
+        if (updatedRest) {
+          outboxOps.push({
+            restaurantId: restaurant.id,
+            uid: activeUid,
+            tenantKey: activeTenantKey,
+            entityType: 'restaurant',
+            entityId: updatedRest.id,
+            action: 'upsert',
+            baseVersion: restaurant.version,
+            payload: updatedRest,
+            priority: 'normal',
+          });
+        }
       }
-    }
 
-    const zonesChanged = JSON.stringify(restaurant.zones) !== JSON.stringify(nextZones);
-    if (zonesChanged) {
-      const updatedRest: RestaurantConfig = {
-        ...restaurant,
-        zones: nextZones,
-        version: restaurant.version + 1,
+      if (changedTables.length > 0 || updatedRest) {
+        const res = await commitLocalMutation({
+          ...(updatedRest ? { restaurant: updatedRest } : {}),
+          ...(changedTables.length > 0 ? { tables: changedTables } : {}),
+          ...(outboxOps.length > 0 ? { outboxOps } : {}),
+        });
+        await applyLocalDelta({
+          ...(updatedRest ? { restaurant: updatedRest } : {}),
+          ...(changedTables.length > 0 ? { tables: changedTables } : {}),
+          ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+        });
+      }
+    },
+    [role, tables, restaurant, isCloudLinked, activeUid, activeTenantKey, applyLocalDelta]
+  );
+
+  const updateTableStatus = useCallback(
+    async (tableId: string, status: TableStatus, patch?: Partial<TableNode>) => {
+      if (!canRoleUpdateTableStatus(role, status)) {
+        throw new Error('No tienes permisos para cambiar la mesa a este estado.');
+      }
+      const target = tables.find((t) => t.id === tableId);
+      if (!target) return;
+      const updated: TableNode = {
+        ...target,
+        ...(role === 'cocina' ? {} : patch),
+        status,
+        version: target.version + 1,
         updatedAtMs: Date.now(),
       };
-      await putRestaurantLocal(updatedRest);
-      if (isCloudLinked) {
-        await queueSyncOp({
-          entityType: 'restaurant',
-          entityId: updatedRest.id,
-          action: 'upsert',
-          baseVersion: restaurant.version,
-          payload: updatedRest,
-          priority: 'normal',
-        });
-      }
-    }
-
-    await reloadFromIndexedDb();
-  };
-
-  const updateTableStatus = async (tableId: string, status: TableStatus, patch?: Partial<TableNode>) => {
-    const target = tables.find((t) => t.id === tableId);
-    if (!target) return;
-    const updated: TableNode = {
-      ...target,
-      ...patch,
-      status,
-      version: target.version + 1,
-      updatedAtMs: Date.now(),
-    };
-    await putTableLocal(updated);
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'table',
-        entityId: updated.id,
-        action: 'upsert',
-        baseVersion: target.version,
-        payload: updated,
-        priority: 'high',
+      const res = await commitLocalMutation({
+        tables: [updated],
+        ...(isCloudLinked
+          ? {
+              outboxOps: [
+                {
+                  restaurantId: restaurant.id,
+                  uid: activeUid,
+                  tenantKey: activeTenantKey,
+                  entityType: 'table',
+                  entityId: updated.id,
+                  action: 'upsert',
+                  baseVersion: target.version,
+                  payload: updated,
+                  priority: 'high',
+                },
+              ],
+            }
+          : {}),
       });
-    }
-    await reloadFromIndexedDb();
-  };
-
-  const transferTableOrder = async (fromTableId: string, toTableId: string) => {
-    const fromTable = tables.find((t) => t.id === fromTableId);
-    const toTable = tables.find((t) => t.id === toTableId);
-    if (!fromTable || !toTable || !fromTable.currentOrderId) return;
-    if (toTable.currentOrderId) throw new Error('La mesa destino ya tiene un pedido activo.');
-
-    const order = orders.find((o) => o.id === fromTable.currentOrderId);
-    if (!order) return;
-
-    const now = Date.now();
-    const updatedOrder: OrderRecord = {
-      ...order,
-      tableId: toTable.id,
-      tableName: toTable.name,
-      version: order.version + 1,
-      updatedAtMs: now,
-    };
-    const updatedTo: TableNode = {
-      ...toTable,
-      status: fromTable.status,
-      currentOrderId: order.id,
-      guestCount: fromTable.guestCount || order.guestCount,
-      occupiedAt: fromTable.occupiedAt || now,
-      version: toTable.version + 1,
-      updatedAtMs: now,
-    };
-    const updatedFrom: TableNode = {
-      ...fromTable,
-      status: 'available',
-      currentOrderId: undefined,
-      guestCount: undefined,
-      occupiedAt: undefined,
-      version: fromTable.version + 1,
-      updatedAtMs: now,
-    };
-
-    await putOrderLocal(updatedOrder);
-    await putTablesBatchLocal([updatedFrom, updatedTo]);
-
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'order',
-        entityId: updatedOrder.id,
-        action: 'upsert',
-        baseVersion: order.version,
-        payload: updatedOrder,
-        priority: 'high',
+      await applyLocalDelta({
+        tables: [updated],
+        ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
       });
-      await queueSyncOp({
-        entityType: 'table',
-        entityId: updatedFrom.id,
-        action: 'upsert',
-        baseVersion: fromTable.version,
-        payload: updatedFrom,
-        priority: 'high',
-      });
-      await queueSyncOp({
-        entityType: 'table',
-        entityId: updatedTo.id,
-        action: 'upsert',
-        baseVersion: toTable.version,
-        payload: updatedTo,
-        priority: 'high',
-      });
-    }
-    await reloadFromIndexedDb();
-  };
+    },
+    [role, tables, isCloudLinked, restaurant.id, activeUid, activeTenantKey, applyLocalDelta]
+  );
 
-  const mergeTableOrders = async (sourceTableId: string, targetTableId: string) => {
-    const srcTable = tables.find((t) => t.id === sourceTableId);
-    const dstTable = tables.find((t) => t.id === targetTableId);
-    if (!srcTable?.currentOrderId || !dstTable?.currentOrderId) return;
+  const transferTableOrder = useCallback(
+    async (fromTableId: string, toTableId: string) =>
+      runWithOpLock(`transfer:${fromTableId}`, async () => {
+        if (!canRoleEditOrderItems(role)) {
+          throw new Error('Tu rol no tiene permiso para transferir mesas.');
+        }
+        const fromTable = tables.find((t) => t.id === fromTableId);
+        const toTable = tables.find((t) => t.id === toTableId);
+        if (!fromTable || !toTable || !fromTable.currentOrderId) return;
+        if (toTable.currentOrderId) throw new Error('La mesa destino ya tiene un pedido activo.');
 
-    const srcOrder = orders.find((o) => o.id === srcTable.currentOrderId);
-    const dstOrder = orders.find((o) => o.id === dstTable.currentOrderId);
-    if (!srcOrder || !dstOrder) return;
+        const order = ordersRef.current.find((o) => o.id === fromTable.currentOrderId);
+        if (!order || isTerminalOrderStatus(order.status)) return;
 
-    const now = Date.now();
-    const combinedItems = [...dstOrder.items, ...srcOrder.items];
-    const totals = calculateOrderTotals({
-      items: combinedItems,
-      discount: dstOrder.discount + srcOrder.discount,
-      taxRate: restaurant.taxRate,
-      incRate: restaurant.incRate,
-      tipAmount: dstOrder.tip + srcOrder.tip,
-    });
-
-    const updatedDstOrder: OrderRecord = {
-      ...dstOrder,
-      items: combinedItems,
-      payments: [...dstOrder.payments, ...srcOrder.payments],
-      paidAmount: dstOrder.paidAmount + srcOrder.paidAmount,
-      guestCount: (dstOrder.guestCount || 0) + (srcOrder.guestCount || 0),
-      ...totals,
-      version: dstOrder.version + 1,
-      updatedAtMs: now,
-    };
-    const cancelledSrcOrder: OrderRecord = {
-      ...srcOrder,
-      status: 'cancelled',
-      closedAtMs: now,
-      version: srcOrder.version + 1,
-      updatedAtMs: now,
-    };
-    const freedSrcTable: TableNode = {
-      ...srcTable,
-      status: 'available',
-      currentOrderId: undefined,
-      guestCount: undefined,
-      occupiedAt: undefined,
-      version: srcTable.version + 1,
-      updatedAtMs: now,
-    };
-
-    await putOrderLocal(updatedDstOrder);
-    await putOrderLocal(cancelledSrcOrder);
-    await putTableLocal(freedSrcTable);
-
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'order',
-        entityId: updatedDstOrder.id,
-        action: 'upsert',
-        baseVersion: dstOrder.version,
-        payload: updatedDstOrder,
-        priority: 'high',
-      });
-      await queueSyncOp({
-        entityType: 'order',
-        entityId: cancelledSrcOrder.id,
-        action: 'upsert',
-        baseVersion: srcOrder.version,
-        payload: cancelledSrcOrder,
-        priority: 'high',
-      });
-      await queueSyncOp({
-        entityType: 'table',
-        entityId: freedSrcTable.id,
-        action: 'upsert',
-        baseVersion: srcTable.version,
-        payload: freedSrcTable,
-        priority: 'high',
-      });
-    }
-    await reloadFromIndexedDb();
-  };
-
-  const saveProduct = async (product: MenuProduct) => {
-    const existing = products.find((p) => p.id === product.id);
-    const updated: MenuProduct = {
-      ...product,
-      restaurantId: restaurant.id,
-      price: roundCOP(product.price),
-      deleted: false,
-      version: (existing?.version || 0) + 1,
-      updatedAtMs: Date.now(),
-    };
-    await putProductLocal(updated);
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'product',
-        entityId: updated.id,
-        action: 'upsert',
-        baseVersion: existing?.version || 0,
-        payload: updated,
-        priority: 'normal',
-      });
-    }
-    await reloadFromIndexedDb();
-  };
-
-  const deleteProduct = async (productId: string) => {
-    const existing = products.find((p) => p.id === productId);
-    if (!existing) return;
-    const tombstone: MenuProduct = {
-      ...existing,
-      deleted: true,
-      version: existing.version + 1,
-      updatedAtMs: Date.now(),
-    };
-    await putProductLocal(tombstone);
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'product',
-        entityId: tombstone.id,
-        action: 'upsert',
-        baseVersion: existing.version,
-        payload: tombstone,
-        priority: 'normal',
-      });
-    }
-    await reloadFromIndexedDb();
-  };
-
-  const saveCategories = async (categories: CategoryDefinition[]) => {
-    await updateRestaurantConfig({ categories });
-  };
-
-  const allocateOrderNumber = async (): Promise<number> => {
-    const num = nextOrderNumberRef.current;
-    nextOrderNumberRef.current = num + 1;
-    await setMeta('nextOrderNumber', num + 1);
-    return num;
-  };
-
-  const openOrGetTableOrder = async (tableId: string, guestCount = 2): Promise<OrderRecord> => {
-    const table = tables.find((t) => t.id === tableId);
-    if (!table) throw new Error('Mesa no encontrada');
-
-    if (table.currentOrderId) {
-      const existingOrder = orders.find((o) => o.id === table.currentOrderId);
-      if (existingOrder && existingOrder.status !== 'paid' && existingOrder.status !== 'cancelled') {
-        return existingOrder;
-      }
-    }
-
-    const now = Date.now();
-    const orderNumber = await allocateOrderNumber();
-    const newOrder: OrderRecord = {
-      id: generateLocalId('ord'),
-      restaurantId: restaurant.id,
-      orderNumber,
-      tableId: table.id,
-      tableName: table.name,
-      orderType: 'dine_in',
-      status: 'open',
-      items: [],
-      subtotal: 0,
-      discount: 0,
-      tax: 0,
-      tip: 0,
-      total: 0,
-      paidAmount: 0,
-      payments: [],
-      waiterId: firebaseUser?.uid || 'local_user',
-      waiterName: userName,
-      guestCount,
-      openedAtMs: now,
-      version: 1,
-      updatedAtMs: now,
-    };
-
-    const updatedTable: TableNode = {
-      ...table,
-      status: 'occupied',
-      currentOrderId: newOrder.id,
-      guestCount,
-      occupiedAt: now,
-      version: table.version + 1,
-      updatedAtMs: now,
-    };
-
-    await putOrderLocal(newOrder);
-    await putTableLocal(updatedTable);
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'order',
-        entityId: newOrder.id,
-        action: 'upsert',
-        baseVersion: 0,
-        payload: newOrder,
-        priority: 'high',
-      });
-      await queueSyncOp({
-        entityType: 'table',
-        entityId: updatedTable.id,
-        action: 'upsert',
-        baseVersion: table.version,
-        payload: updatedTable,
-        priority: 'high',
-      });
-    }
-    await reloadFromIndexedDb();
-    return newOrder;
-  };
-
-  const createDirectOrder = async (
-    orderType: Extract<OrderType, 'takeaway' | 'direct'>,
-    label?: string
-  ): Promise<OrderRecord> => {
-    const now = Date.now();
-    const orderNumber = await allocateOrderNumber();
-    const newOrder: OrderRecord = {
-      id: generateLocalId('ord'),
-      restaurantId: restaurant.id,
-      orderNumber,
-      tableName: label || (orderType === 'takeaway' ? `Para llevar #${orderNumber}` : `Directo #${orderNumber}`),
-      orderType,
-      status: 'open',
-      items: [],
-      subtotal: 0,
-      discount: 0,
-      tax: 0,
-      tip: 0,
-      total: 0,
-      paidAmount: 0,
-      payments: [],
-      waiterId: firebaseUser?.uid || 'local_user',
-      waiterName: userName,
-      openedAtMs: now,
-      version: 1,
-      updatedAtMs: now,
-    };
-    await putOrderLocal(newOrder);
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'order',
-        entityId: newOrder.id,
-        action: 'upsert',
-        baseVersion: 0,
-        payload: newOrder,
-        priority: 'high',
-      });
-    }
-    await reloadFromIndexedDb();
-    return newOrder;
-  };
-
-  const updateOrderDraft = async (
-    orderId: string,
-    items: OrderItem[],
-    discount?: number,
-    tip?: number
-  ) => {
-    const existing = orders.find((o) => o.id === orderId);
-    if (!existing) return;
-
-    const totals = calculateOrderTotals({
-      items,
-      discount: discount ?? existing.discount,
-      taxRate: restaurant.taxRate,
-      incRate: restaurant.incRate,
-      tipAmount: tip ?? existing.tip,
-    });
-
-    const updated: OrderRecord = {
-      ...existing,
-      items,
-      ...totals,
-      version: existing.version + 1,
-      updatedAtMs: Date.now(),
-    };
-    await putOrderLocal(updated);
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'order',
-        entityId: updated.id,
-        action: 'upsert',
-        baseVersion: existing.version,
-        payload: updated,
-        priority: 'high',
-      });
-    }
-    await reloadFromIndexedDb();
-  };
-
-  const sendOrderToKitchen = async (orderId: string) => {
-    const existing = orders.find((o) => o.id === orderId);
-    if (!existing) return;
-
-    const now = Date.now();
-    const maxBatch = existing.items.reduce((m, i) => Math.max(m, i.batchNumber || 0), 0);
-    const nextBatch = maxBatch + 1;
-    let hasNewItems = false;
-
-    const nextItems: OrderItem[] = existing.items.map((item) => {
-      if (item.kitchenStatus === 'draft') {
-        hasNewItems = true;
-        return {
-          ...item,
-          batchNumber: nextBatch,
-          kitchenStatus: 'pending',
-          sentAtMs: now,
+        cancelPendingDraftTimer(order.id);
+        const now = Date.now();
+        const updatedOrder: OrderRecord = {
+          ...order,
+          tableId: toTable.id,
+          tableName: toTable.name,
+          version: order.version + 1,
+          updatedAtMs: now,
         };
-      }
-      return item;
-    });
-
-    if (!hasNewItems) return;
-
-    const updated: OrderRecord = {
-      ...existing,
-      status: 'pending',
-      items: nextItems,
-      version: existing.version + 1,
-      updatedAtMs: now,
-    };
-
-    await putOrderLocal(updated);
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'order',
-        entityId: updated.id,
-        action: 'upsert',
-        baseVersion: existing.version,
-        payload: updated,
-        priority: 'high',
-      });
-    }
-
-    if (existing.tableId) {
-      const table = tables.find((t) => t.id === existing.tableId);
-      if (table && table.status === 'available') {
-        await updateTableStatus(table.id, 'occupied', { currentOrderId: updated.id, occupiedAt: now });
-      }
-    }
-    await reloadFromIndexedDb();
-  };
-
-  const cancelOrderItem = async (orderId: string, itemId: string, reason: string) => {
-    const existing = orders.find((o) => o.id === orderId);
-    if (!existing) return;
-
-    const now = Date.now();
-    const nextItems = existing.items
-      .map((item) => {
-        if (item.itemId !== itemId) return item;
-        // Draft items never sent to kitchen can be removed; sent items stay as cancelled audit!
-        if (item.kitchenStatus === 'draft') return null;
-        return {
-          ...item,
-          kitchenStatus: 'cancelled' as const,
-          cancelReason: reason.trim() || 'Cancelado por mesero',
-          cancelledBy: userName,
-          cancelledAtMs: now,
+        const updatedTo: TableNode = {
+          ...toTable,
+          status: fromTable.status === 'available' ? 'occupied' : fromTable.status,
+          currentOrderId: order.id,
+          guestCount: fromTable.guestCount || order.guestCount,
+          occupiedAt: fromTable.occupiedAt || now,
+          version: toTable.version + 1,
+          updatedAtMs: now,
         };
-      })
-      .filter((x): x is OrderItem => x !== null);
-
-    const totals = calculateOrderTotals({
-      items: nextItems,
-      discount: existing.discount,
-      taxRate: restaurant.taxRate,
-      incRate: restaurant.incRate,
-      tipAmount: existing.tip,
-    });
-
-    const updated: OrderRecord = {
-      ...existing,
-      items: nextItems,
-      ...totals,
-      version: existing.version + 1,
-      updatedAtMs: now,
-    };
-    await putOrderLocal(updated);
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'order',
-        entityId: updated.id,
-        action: 'upsert',
-        baseVersion: existing.version,
-        payload: updated,
-        priority: 'high',
-      });
-    }
-    await reloadFromIndexedDb();
-  };
-
-  const requestTableBill = async (tableId: string) => {
-    await updateTableStatus(tableId, 'pending_payment');
-  };
-
-  const splitOrderByItems = async (sourceOrderId: string, itemIds: string[]): Promise<OrderRecord | null> => {
-    const src = orders.find((o) => o.id === sourceOrderId);
-    if (!src || itemIds.length === 0) return null;
-
-    const moveSet = new Set(itemIds);
-    const movedItems = src.items.filter((i) => moveSet.has(i.itemId));
-    const keptItems = src.items.filter((i) => !moveSet.has(i.itemId));
-    if (movedItems.length === 0 || keptItems.length === 0) return null;
-
-    const now = Date.now();
-    const orderNumber = await allocateOrderNumber();
-    const srcTotals = calculateOrderTotals({
-      items: keptItems,
-      discount: src.discount,
-      taxRate: restaurant.taxRate,
-      incRate: restaurant.incRate,
-      tipAmount: src.tip,
-    });
-    const newTotals = calculateOrderTotals({
-      items: movedItems,
-      discount: 0,
-      taxRate: restaurant.taxRate,
-      incRate: restaurant.incRate,
-      tipAmount: 0,
-    });
-
-    const updatedSrc: OrderRecord = {
-      ...src,
-      items: keptItems,
-      ...srcTotals,
-      version: src.version + 1,
-      updatedAtMs: now,
-    };
-    const splitOrder: OrderRecord = {
-      id: generateLocalId('ord'),
-      restaurantId: restaurant.id,
-      orderNumber,
-      tableId: src.tableId,
-      tableName: src.tableName ? `${src.tableName} (División)` : `División #${orderNumber}`,
-      orderType: src.orderType,
-      status: src.status,
-      items: movedItems,
-      ...newTotals,
-      paidAmount: 0,
-      payments: [],
-      waiterId: src.waiterId,
-      waiterName: src.waiterName,
-      openedAtMs: now,
-      version: 1,
-      updatedAtMs: now,
-    };
-
-    await putOrderLocal(updatedSrc);
-    await putOrderLocal(splitOrder);
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'order',
-        entityId: updatedSrc.id,
-        action: 'upsert',
-        baseVersion: src.version,
-        payload: updatedSrc,
-        priority: 'high',
-      });
-      await queueSyncOp({
-        entityType: 'order',
-        entityId: splitOrder.id,
-        action: 'upsert',
-        baseVersion: 0,
-        payload: splitOrder,
-        priority: 'high',
-      });
-    }
-    await reloadFromIndexedDb();
-    return splitOrder;
-  };
-
-  const recordOrderPayment = async (
-    orderId: string,
-    newPayments: Omit<OrderPayment, 'paidAtMs' | 'cashierId' | 'cashierName'>[],
-    tipAmount: number,
-    discountAmount: number
-  ): Promise<OrderRecord> => {
-    const existing = orders.find((o) => o.id === orderId);
-    if (!existing) throw new Error('Pedido no encontrado');
-
-    const now = Date.now();
-    const existingIds = new Set(existing.payments.map((p) => p.paymentId));
-    const stamped: OrderPayment[] = newPayments
-      .filter((p) => !existingIds.has(p.paymentId))
-      .map((p) => ({
-        ...p,
-        paidAtMs: now,
-        cashierId: firebaseUser?.uid || 'local_user',
-        cashierName: userName,
-      }));
-
-    const allPayments = [...existing.payments, ...stamped];
-    const paidAmount = allPayments.reduce((s, p) => s + roundCOP(p.amount), 0);
-
-    const totals = calculateOrderTotals({
-      items: existing.items,
-      discount: discountAmount,
-      taxRate: restaurant.taxRate,
-      incRate: restaurant.incRate,
-      tipAmount,
-    });
-
-    const isFullyPaid = paidAmount >= totals.total && totals.total > 0;
-    const updatedOrder: OrderRecord = {
-      ...existing,
-      ...totals,
-      payments: allPayments,
-      paidAmount,
-      status: isFullyPaid ? 'paid' : existing.status,
-      closedAtMs: isFullyPaid ? now : existing.closedAtMs,
-      version: existing.version + 1,
-      updatedAtMs: now,
-    };
-
-    await putOrderLocal(updatedOrder);
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'order',
-        entityId: updatedOrder.id,
-        action: 'upsert',
-        baseVersion: existing.version,
-        payload: updatedOrder,
-        priority: 'high',
-      });
-    }
-
-    // Update active cash session with newly recorded payments
-    if (activeCashSession && stamped.length > 0) {
-      const cashMethodIds = new Set(
-        restaurant.paymentMethods.filter((m) => m.isCash).map((m) => m.id)
-      );
-      const addedTotal = stamped.reduce((s, p) => s + p.amount, 0);
-      const addedCash = stamped
-        .filter((p) => cashMethodIds.has(p.methodId))
-        .reduce((s, p) => s + p.amount, 0);
-      const nextByMethod = { ...(activeCashSession.salesByMethod || {}) };
-      for (const p of stamped) {
-        nextByMethod[p.methodName] = (nextByMethod[p.methodName] || 0) + p.amount;
-      }
-
-      const updatedSession: CashSession = {
-        ...activeCashSession,
-        expectedCash: activeCashSession.expectedCash + addedCash,
-        totalSales: activeCashSession.totalSales + addedTotal,
-        salesByMethod: nextByMethod,
-        version: activeCashSession.version + 1,
-        updatedAtMs: now,
-      };
-      await putCashSessionLocal(updatedSession);
-      if (isCloudLinked) {
-        await queueSyncOp({
-          entityType: 'cashSession',
-          entityId: updatedSession.id,
-          action: 'upsert',
-          baseVersion: activeCashSession.version,
-          payload: updatedSession,
-          priority: 'high',
-        });
-      }
-    }
-
-    // Release table if fully paid and no other active order shares this table
-    if (isFullyPaid && existing.tableId) {
-      const otherOpenForTable = orders.some(
-        (o) =>
-          o.id !== existing.id &&
-          o.tableId === existing.tableId &&
-          o.status !== 'paid' &&
-          o.status !== 'cancelled'
-      );
-      if (!otherOpenForTable) {
-        await updateTableStatus(existing.tableId, 'available', {
+        const updatedFrom: TableNode = {
+          ...fromTable,
+          status: 'available',
           currentOrderId: undefined,
           guestCount: undefined,
           occupiedAt: undefined,
+          version: fromTable.version + 1,
+          updatedAtMs: now,
+        };
+
+        const res = await commitLocalMutation({
+          orders: [updatedOrder],
+          tables: [updatedFrom, updatedTo],
+          ...(isCloudLinked
+            ? {
+                outboxOps: [
+                  {
+                    restaurantId: restaurant.id,
+                    uid: activeUid,
+                    tenantKey: activeTenantKey,
+                    operationId: generateLocalId('op_trf'),
+                    entityType: 'order',
+                    entityId: updatedOrder.id,
+                    action: 'upsert',
+                    baseVersion: order.version,
+                    payload: updatedOrder,
+                    meta: {
+                      kind: 'table_transfer',
+                      tableId: fromTable.id,
+                      targetTableId: toTable.id,
+                    },
+                    priority: 'high',
+                  },
+                ],
+              }
+            : {}),
         });
-      }
-    }
+        await applyLocalDelta({
+          orders: [updatedOrder],
+          tables: [updatedFrom, updatedTo],
+          ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+        });
+      }),
+    [
+      runWithOpLock,
+      role,
+      tables,
+      cancelPendingDraftTimer,
+      isCloudLinked,
+      restaurant.id,
+      activeUid,
+      activeTenantKey,
+      applyLocalDelta,
+    ]
+  );
 
-    await reloadFromIndexedDb();
-    return updatedOrder;
-  };
-
-  const advanceKitchenOrder = async (orderId: string, nextStatus: OrderStatus) => {
-    const existing = orders.find((o) => o.id === orderId);
-    if (!existing) return;
-
-    const now = Date.now();
-    const itemTargetStatus =
-      nextStatus === 'preparing' || nextStatus === 'ready' || nextStatus === 'delivered'
-        ? nextStatus
-        : null;
-
-    const nextItems = existing.items.map((item) => {
-      if (item.kitchenStatus === 'cancelled' || item.kitchenStatus === 'draft') return item;
-      if (!itemTargetStatus) return item;
-      return { ...item, kitchenStatus: itemTargetStatus };
-    });
-
-    const updated: OrderRecord = {
-      ...existing,
-      status: nextStatus,
-      items: nextItems,
-      version: existing.version + 1,
-      updatedAtMs: now,
-    };
-    await putOrderLocal(updated);
-
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'order',
-        entityId: updated.id,
-        action: 'upsert',
-        baseVersion: existing.version,
-        payload: updated,
-        priority: 'high',
-      });
-    }
-
-    if (existing.tableId) {
-      const tbl = tables.find((t) => t.id === existing.tableId);
-      if (tbl && tbl.status !== 'pending_payment') {
-        if (nextStatus === 'preparing') {
-          await updateTableStatus(tbl.id, 'preparing');
-        } else if (nextStatus === 'ready') {
-          await updateTableStatus(tbl.id, 'ready');
-        } else if (nextStatus === 'delivered') {
-          await updateTableStatus(tbl.id, 'occupied');
+  const mergeTableOrders = useCallback(
+    async (sourceTableId: string, targetTableId: string) =>
+      runWithOpLock(`merge:${sourceTableId}:${targetTableId}`, async () => {
+        if (!canRoleEditOrderItems(role)) {
+          throw new Error('Tu rol no tiene permiso para unir mesas.');
         }
+        const srcTable = tables.find((t) => t.id === sourceTableId);
+        const dstTable = tables.find((t) => t.id === targetTableId);
+        if (!srcTable?.currentOrderId || !dstTable?.currentOrderId) return;
+
+        const srcOrder = ordersRef.current.find((o) => o.id === srcTable.currentOrderId);
+        const dstOrder = ordersRef.current.find((o) => o.id === dstTable.currentOrderId);
+        if (!srcOrder || !dstOrder) return;
+        if (isTerminalOrderStatus(srcOrder.status) || isTerminalOrderStatus(dstOrder.status)) {
+          throw new Error('No se pueden fusionar pedidos ya pagados o cancelados.');
+        }
+        if (
+          role === 'mesero' &&
+          (srcOrder.payments.length > 0 || dstOrder.payments.length > 0)
+        ) {
+          throw new Error('Solo Cajero o Administrador pueden unir cuentas con pagos registrados.');
+        }
+
+        cancelPendingDraftTimer(srcOrder.id);
+        cancelPendingDraftTimer(dstOrder.id);
+
+        const now = Date.now();
+        const combinedItems = mergeOrderItemsConcurrent(srcOrder.items, dstOrder.items);
+        const { payments: combinedPayments, paidAmount } = mergeOrderPaymentsIdempotent(
+          dstOrder.payments,
+          srcOrder.payments
+        );
+        const totals = calculateOrderTotals({
+          items: combinedItems,
+          discount: roundCOP(dstOrder.discount + srcOrder.discount),
+          taxRate: restaurant.taxRate,
+          incRate: restaurant.incRate,
+          tipAmount: roundCOP(dstOrder.tip + srcOrder.tip),
+        });
+
+        const updatedDstOrder: OrderRecord = {
+          ...dstOrder,
+          items: combinedItems,
+          payments: combinedPayments,
+          paidAmount,
+          guestCount: (dstOrder.guestCount || 0) + (srcOrder.guestCount || 0),
+          ...totals,
+          version: dstOrder.version + 1,
+          updatedAtMs: now,
+        };
+        const cancelledSrcOrder: OrderRecord = {
+          ...srcOrder,
+          status: 'cancelled',
+          closedAtMs: now,
+          version: srcOrder.version + 1,
+          updatedAtMs: now,
+        };
+        const freedSrcTable: TableNode = {
+          ...srcTable,
+          status: 'available',
+          currentOrderId: undefined,
+          guestCount: undefined,
+          occupiedAt: undefined,
+          version: srcTable.version + 1,
+          updatedAtMs: now,
+        };
+
+        const res = await commitLocalMutation({
+          orders: [updatedDstOrder, cancelledSrcOrder],
+          tables: [freedSrcTable],
+          ...(isCloudLinked
+            ? {
+                outboxOps: [
+                  {
+                    restaurantId: restaurant.id,
+                    uid: activeUid,
+                    tenantKey: activeTenantKey,
+                    operationId: generateLocalId('op_mrg'),
+                    entityType: 'order',
+                    entityId: updatedDstOrder.id,
+                    action: 'upsert',
+                    baseVersion: dstOrder.version,
+                    payload: updatedDstOrder,
+                    meta: {
+                      kind: 'table_merge',
+                      tableId: srcTable.id,
+                      targetTableId: dstTable.id,
+                      relatedOrderId: srcOrder.id,
+                    },
+                    priority: 'high',
+                  },
+                ],
+              }
+            : {}),
+        });
+        await applyLocalDelta({
+          orders: [updatedDstOrder, cancelledSrcOrder],
+          tables: [freedSrcTable],
+          ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+        });
+      }),
+    [
+      runWithOpLock,
+      role,
+      tables,
+      cancelPendingDraftTimer,
+      restaurant.taxRate,
+      restaurant.incRate,
+      restaurant.id,
+      isCloudLinked,
+      activeUid,
+      activeTenantKey,
+      applyLocalDelta,
+    ]
+  );
+
+  const saveProduct = useCallback(
+    async (product: MenuProduct) => {
+      if (!canRoleManageMenu(role)) {
+        throw new Error('Solo un administrador puede modificar productos del menú.');
       }
-    }
+      const existing = products.find((p) => p.id === product.id);
+      const cleanImageUrl =
+        product.imageUrl && product.imageUrl.trim()
+          ? isSafeHttpUrl(product.imageUrl)
+            ? product.imageUrl.trim().slice(0, 400)
+            : (() => {
+                throw new Error('La URL de imagen debe iniciar por https:// y ser válida.');
+              })()
+          : undefined;
+      const cleanLocalImg =
+        product.localImageDataUrl && isSafeLocalImageDataUrl(product.localImageDataUrl)
+          ? product.localImageDataUrl
+          : undefined;
 
-    await reloadFromIndexedDb();
-  };
-
-  const openCashSession = async (initialBase: number) => {
-    if (activeCashSession) throw new Error('Ya existe un turno de caja abierto.');
-    const now = Date.now();
-    const cleanBase = Math.max(0, roundCOP(initialBase));
-    const session: CashSession = {
-      id: generateLocalId('cash'),
-      restaurantId: restaurant.id,
-      status: 'open',
-      openedBy: firebaseUser?.uid || 'local_user',
-      openedByName: userName,
-      openedAtMs: now,
-      initialBase: cleanBase,
-      movements: [],
-      expectedCash: cleanBase,
-      totalSales: 0,
-      salesByMethod: {},
-      version: 1,
-      updatedAtMs: now,
-    };
-    await putCashSessionLocal(session);
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'cashSession',
-        entityId: session.id,
-        action: 'upsert',
-        baseVersion: 0,
-        payload: session,
-        priority: 'high',
+      const updated: MenuProduct = {
+        ...product,
+        restaurantId: restaurant.id,
+        price: Math.max(0, Math.min(100_000_000, roundCOP(product.price))),
+        imageUrl: cleanImageUrl,
+        localImageDataUrl: cleanLocalImg,
+        deleted: false,
+        version: (existing?.version || 0) + 1,
+        updatedAtMs: Date.now(),
+      };
+      const res = await commitLocalMutation({
+        products: [updated],
+        ...(isCloudLinked
+          ? {
+              outboxOps: [
+                {
+                  restaurantId: restaurant.id,
+                  uid: activeUid,
+                  tenantKey: activeTenantKey,
+                  entityType: 'product',
+                  entityId: updated.id,
+                  action: 'upsert',
+                  baseVersion: existing?.version || 0,
+                  payload: updated,
+                  priority: 'normal',
+                },
+              ],
+            }
+          : {}),
       });
-    }
-    await reloadFromIndexedDb();
-  };
-
-  const addCashMovement = async (type: CashMovement['type'], amount: number, reason: string) => {
-    if (!activeCashSession) throw new Error('No hay una caja abierta.');
-    const cleanAmount = Math.max(0, roundCOP(amount));
-    const now = Date.now();
-    const movement: CashMovement = {
-      id: generateLocalId('mov'),
-      type,
-      amount: cleanAmount,
-      reason: reason.trim() || (type === 'income' ? 'Ingreso manual' : 'Egreso manual'),
-      createdBy: userName,
-      createdAtMs: now,
-    };
-    const delta = type === 'income' ? cleanAmount : -cleanAmount;
-    const updated: CashSession = {
-      ...activeCashSession,
-      movements: [...activeCashSession.movements, movement],
-      expectedCash: activeCashSession.expectedCash + delta,
-      version: activeCashSession.version + 1,
-      updatedAtMs: now,
-    };
-    await putCashSessionLocal(updated);
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'cashSession',
-        entityId: updated.id,
-        action: 'upsert',
-        baseVersion: activeCashSession.version,
-        payload: updated,
-        priority: 'high',
+      await applyLocalDelta({
+        products: [updated],
+        ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
       });
-    }
-    await reloadFromIndexedDb();
-  };
+    },
+    [role, products, restaurant.id, isCloudLinked, activeUid, activeTenantKey, applyLocalDelta]
+  );
 
-  const closeCashSession = async (countedCash: number) => {
-    if (!activeCashSession) throw new Error('No hay una caja abierta.');
-    const now = Date.now();
-    const cleanCounted = Math.max(0, roundCOP(countedCash));
-    const updated: CashSession = {
-      ...activeCashSession,
-      status: 'closed',
-      countedCash: cleanCounted,
-      difference: cleanCounted - activeCashSession.expectedCash,
-      closedBy: firebaseUser?.uid || 'local_user',
-      closedByName: userName,
-      closedAtMs: now,
-      version: activeCashSession.version + 1,
-      updatedAtMs: now,
-    };
-    await putCashSessionLocal(updated);
-    if (isCloudLinked) {
-      await queueSyncOp({
-        entityType: 'cashSession',
-        entityId: updated.id,
-        action: 'upsert',
-        baseVersion: activeCashSession.version,
-        payload: updated,
-        priority: 'high',
+  const deleteProduct = useCallback(
+    async (productId: string) => {
+      if (!canRoleManageMenu(role)) {
+        throw new Error('Solo un administrador puede eliminar productos del menú.');
+      }
+      const existing = products.find((p) => p.id === productId);
+      if (!existing) return;
+      const tombstone: MenuProduct = {
+        ...existing,
+        deleted: true,
+        version: existing.version + 1,
+        updatedAtMs: Date.now(),
+      };
+      const res = await commitLocalMutation({
+        products: [tombstone],
+        ...(isCloudLinked
+          ? {
+              outboxOps: [
+                {
+                  restaurantId: restaurant.id,
+                  uid: activeUid,
+                  tenantKey: activeTenantKey,
+                  entityType: 'product',
+                  entityId: tombstone.id,
+                  action: 'upsert',
+                  baseVersion: existing.version,
+                  payload: tombstone,
+                  priority: 'normal',
+                },
+              ],
+            }
+          : {}),
       });
-    }
-    await reloadFromIndexedDb();
-  };
+      await applyLocalDelta({
+        products: [tombstone],
+        ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+      });
+    },
+    [role, products, isCloudLinked, restaurant.id, activeUid, activeTenantKey, applyLocalDelta]
+  );
+
+  const saveCategories = useCallback(
+    async (categories: CategoryDefinition[]) => {
+      if (!canRoleManageMenu(role)) {
+        throw new Error('Solo un administrador puede modificar categorías.');
+      }
+      await updateRestaurantConfig({ categories });
+    },
+    [role, updateRestaurantConfig]
+  );
+
+  const computeNextDistributedOrderNumber = useCallback((): {
+    orderNumber: number;
+    nextSeq: number;
+  } => {
+    const seq = Math.max(1, nextOrderNumberRef.current);
+    nextOrderNumberRef.current = seq + 1;
+    const slot = deriveDeviceSlot(deviceId || activeUid);
+    return {
+      orderNumber: allocateUniqueOrderNumber(seq, slot),
+      nextSeq: seq + 1,
+    };
+  }, [deviceId, activeUid]);
+
+  const openOrGetTableOrder = useCallback(
+    async (tableId: string, guestCount = 2): Promise<OrderRecord> =>
+      runWithOpLock(`openTable:${tableId}`, async () => {
+        if (!canRoleEditOrderItems(role)) {
+          throw new Error('Tu rol no puede abrir pedidos en mesa.');
+        }
+        const table = tables.find((t) => t.id === tableId);
+        if (!table) throw new Error('Mesa no encontrada');
+
+        if (table.currentOrderId) {
+          const existingOrder = ordersRef.current.find((o) => o.id === table.currentOrderId);
+          if (existingOrder && !isTerminalOrderStatus(existingOrder.status)) {
+            return existingOrder;
+          }
+        }
+
+        const fallbackActiveOrder = ordersRef.current.find(
+          (o) => o.tableId === tableId && !isTerminalOrderStatus(o.status)
+        );
+        if (fallbackActiveOrder) {
+          return fallbackActiveOrder;
+        }
+
+        const now = Date.now();
+        const { orderNumber, nextSeq } = computeNextDistributedOrderNumber();
+        const cleanGuests = Math.max(1, Math.min(50, Math.round(guestCount || 2)));
+        const newOrder: OrderRecord = {
+          id: generateLocalId('ord'),
+          restaurantId: restaurant.id,
+          orderNumber,
+          tableId: table.id,
+          tableName: table.name,
+          orderType: 'dine_in',
+          status: 'open',
+          items: [],
+          subtotal: 0,
+          discount: 0,
+          ivaTax: 0,
+          incTax: 0,
+          tax: 0,
+          tip: 0,
+          total: 0,
+          paidAmount: 0,
+          payments: [],
+          waiterId: firebaseUser?.uid || 'local_user',
+          waiterName: userName,
+          guestCount: cleanGuests,
+          openedAtMs: now,
+          version: 1,
+          updatedAtMs: now,
+        };
+
+        const updatedTable: TableNode = {
+          ...table,
+          status: 'occupied',
+          currentOrderId: newOrder.id,
+          guestCount: cleanGuests,
+          occupiedAt: now,
+          version: table.version + 1,
+          updatedAtMs: now,
+        };
+
+        const res = await commitLocalMutation({
+          orders: [newOrder],
+          tables: [updatedTable],
+          meta: [{ key: orderSeqMetaKey(activeTenantKey), value: nextSeq }],
+          ...(isCloudLinked
+            ? {
+                outboxOps: [
+                  {
+                    restaurantId: restaurant.id,
+                    uid: activeUid,
+                    tenantKey: activeTenantKey,
+                    operationId: generateLocalId('op_open'),
+                    entityType: 'order',
+                    entityId: newOrder.id,
+                    action: 'upsert',
+                    baseVersion: 0,
+                    payload: newOrder,
+                    meta: {
+                      kind: 'open_table_order',
+                      tableId: table.id,
+                    },
+                    priority: 'high',
+                  },
+                ],
+              }
+            : {}),
+        });
+        await applyLocalDelta({
+          orders: [newOrder],
+          tables: [updatedTable],
+          nextOrderNumber: nextSeq,
+          ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+        });
+        return newOrder;
+      }),
+    [
+      runWithOpLock,
+      role,
+      tables,
+      computeNextDistributedOrderNumber,
+      restaurant.id,
+      firebaseUser,
+      userName,
+      activeTenantKey,
+      isCloudLinked,
+      activeUid,
+      applyLocalDelta,
+    ]
+  );
+
+  const createDirectOrder = useCallback(
+    async (
+      orderType: Extract<OrderType, 'takeaway' | 'direct'>,
+      label?: string
+    ): Promise<OrderRecord> =>
+      runWithOpLock('createDirectOrder', async () => {
+        if (!canRoleEditOrderItems(role)) {
+          throw new Error('Tu rol no puede crear pedidos.');
+        }
+        const now = Date.now();
+        const { orderNumber, nextSeq } = computeNextDistributedOrderNumber();
+        const newOrder: OrderRecord = {
+          id: generateLocalId('ord'),
+          restaurantId: restaurant.id,
+          orderNumber,
+          tableName:
+            label || (orderType === 'takeaway' ? `Para llevar #${orderNumber}` : `Directo #${orderNumber}`),
+          orderType,
+          status: 'open',
+          items: [],
+          subtotal: 0,
+          discount: 0,
+          ivaTax: 0,
+          incTax: 0,
+          tax: 0,
+          tip: 0,
+          total: 0,
+          paidAmount: 0,
+          payments: [],
+          waiterId: firebaseUser?.uid || 'local_user',
+          waiterName: userName,
+          openedAtMs: now,
+          version: 1,
+          updatedAtMs: now,
+        };
+        const res = await commitLocalMutation({
+          orders: [newOrder],
+          meta: [{ key: orderSeqMetaKey(activeTenantKey), value: nextSeq }],
+          ...(isCloudLinked
+            ? {
+                outboxOps: [
+                  {
+                    restaurantId: restaurant.id,
+                    uid: activeUid,
+                    tenantKey: activeTenantKey,
+                    entityType: 'order',
+                    entityId: newOrder.id,
+                    action: 'upsert',
+                    baseVersion: 0,
+                    payload: newOrder,
+                    priority: 'high',
+                  },
+                ],
+              }
+            : {}),
+        });
+        await applyLocalDelta({
+          orders: [newOrder],
+          nextOrderNumber: nextSeq,
+          ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+        });
+        return newOrder;
+      }),
+    [
+      runWithOpLock,
+      role,
+      computeNextDistributedOrderNumber,
+      restaurant.id,
+      firebaseUser,
+      userName,
+      activeTenantKey,
+      isCloudLinked,
+      activeUid,
+      applyLocalDelta,
+    ]
+  );
+
+  /**
+   * Commits draft edits locally in IndexedDB + React immediately, and debounces outbox enqueuing
+   * to coalesce rapid item taps/notes without delaying kitchen send or checkout.
+   */
+  const updateOrderDraft = useCallback(
+    async (orderId: string, items: OrderItem[], discount?: number, tip?: number) => {
+      if (!canRoleEditOrderItems(role)) {
+        throw new Error('Tu rol no puede modificar productos de un pedido.');
+      }
+      const existing = ordersRef.current.find((o) => o.id === orderId);
+      if (!existing) return;
+      if (isTerminalOrderStatus(existing.status)) {
+        throw new Error('Los pedidos pagados o cancelados son inmutables.');
+      }
+
+      const sanitizedItems = items.slice(0, 100).map((it) => ({
+        ...it,
+        unitPrice: Math.max(0, roundCOP(it.unitPrice)),
+        variantPrice: Math.max(0, roundCOP(it.variantPrice || 0)),
+        quantity: Math.max(1, Math.min(200, Math.round(it.quantity || 1))),
+        addons: (it.addons || []).map((a) => ({
+          ...a,
+          extraPrice: Math.max(0, roundCOP(a.extraPrice)),
+        })),
+      }));
+
+      const canDiscountOrTip = canRoleApplyDiscountOrTip(role);
+      const requestedDiscount = canDiscountOrTip ? discount ?? existing.discount : existing.discount;
+      const requestedTip = canDiscountOrTip ? tip ?? existing.tip : existing.tip;
+
+      const totals = calculateOrderTotals({
+        items: sanitizedItems,
+        discount: requestedDiscount,
+        taxRate: restaurant.taxRate,
+        incRate: restaurant.incRate,
+        tipAmount: requestedTip,
+      });
+
+      const updated: OrderRecord = {
+        ...existing,
+        items: sanitizedItems,
+        ...totals,
+        version: existing.version + 1,
+        updatedAtMs: Date.now(),
+      };
+
+      await commitLocalMutation({ orders: [updated] });
+      await applyLocalDelta({ orders: [updated] });
+
+      if (isCloudLinked) {
+        if (!draftBaseVersionRef.current.has(orderId)) {
+          draftBaseVersionRef.current.set(orderId, existing.version);
+        }
+        const existingTimer = draftDebounceTimersRef.current.get(orderId);
+        if (existingTimer !== undefined) {
+          window.clearTimeout(existingTimer);
+        }
+
+        const restId = restaurant.id;
+        const uidSnap = activeUid;
+        const tKeySnap = activeTenantKey;
+        const timerId = window.setTimeout(async () => {
+          draftDebounceTimersRef.current.delete(orderId);
+          const baseVer = draftBaseVersionRef.current.get(orderId) ?? existing.version;
+          draftBaseVersionRef.current.delete(orderId);
+          const latestOrder = ordersRef.current.find((o) => o.id === orderId) || updated;
+          if (isTerminalOrderStatus(latestOrder.status)) return;
+          const res = await commitLocalMutation({
+            outboxOps: [
+              {
+                restaurantId: restId,
+                uid: uidSnap,
+                tenantKey: tKeySnap,
+                entityType: 'order',
+                entityId: latestOrder.id,
+                action: 'upsert',
+                baseVersion: baseVer,
+                payload: latestOrder,
+                priority: 'normal',
+              },
+            ],
+          });
+          await applyLocalDelta({ outbox: res.tenantOutbox });
+        }, APP_CONFIG.sync.draftDebounceMs);
+        draftDebounceTimersRef.current.set(orderId, timerId);
+      }
+    },
+    [
+      role,
+      restaurant.taxRate,
+      restaurant.incRate,
+      restaurant.id,
+      isCloudLinked,
+      activeUid,
+      activeTenantKey,
+      applyLocalDelta,
+    ]
+  );
+
+  const sendOrderToKitchen = useCallback(
+    async (orderId: string) =>
+      runWithOpLock(`sendKitchen:${orderId}`, async () => {
+        if (!canRoleSendToKitchen(role)) {
+          throw new Error('Tu rol no puede enviar pedidos a cocina.');
+        }
+        const existing = ordersRef.current.find((o) => o.id === orderId);
+        if (!existing || isTerminalOrderStatus(existing.status)) return;
+
+        const baseVer = draftBaseVersionRef.current.get(orderId) ?? existing.version;
+        cancelPendingDraftTimer(orderId);
+
+        const now = Date.now();
+        const maxBatch = existing.items.reduce((m, i) => Math.max(m, i.batchNumber || 0), 0);
+        const nextBatch = maxBatch + 1;
+        let hasNewItems = false;
+
+        const nextItems: OrderItem[] = existing.items.map((item) => {
+          if (item.kitchenStatus === 'draft') {
+            hasNewItems = true;
+            return {
+              ...item,
+              batchNumber: nextBatch,
+              kitchenStatus: 'pending',
+              sentAtMs: now,
+            };
+          }
+          return item;
+        });
+
+        if (!hasNewItems) return;
+
+        const updated: OrderRecord = {
+          ...existing,
+          status: 'pending',
+          items: nextItems,
+          version: existing.version + 1,
+          updatedAtMs: now,
+        };
+
+        const outboxOps: Parameters<typeof commitLocalMutation>[0]['outboxOps'] = [];
+        let updatedTable: TableNode | undefined;
+
+        if (isCloudLinked) {
+          outboxOps.push({
+            restaurantId: restaurant.id,
+            uid: activeUid,
+            tenantKey: activeTenantKey,
+            entityType: 'order',
+            entityId: updated.id,
+            action: 'upsert',
+            baseVersion: baseVer,
+            payload: updated,
+            priority: 'high',
+          });
+        }
+
+        if (existing.tableId) {
+          const table = tables.find((t) => t.id === existing.tableId);
+          if (table && table.status === 'available') {
+            updatedTable = {
+              ...table,
+              status: 'occupied',
+              currentOrderId: updated.id,
+              occupiedAt: table.occupiedAt || now,
+              version: table.version + 1,
+              updatedAtMs: now,
+            };
+            if (isCloudLinked) {
+              outboxOps.push({
+                restaurantId: restaurant.id,
+                uid: activeUid,
+                tenantKey: activeTenantKey,
+                entityType: 'table',
+                entityId: updatedTable.id,
+                action: 'upsert',
+                baseVersion: table.version,
+                payload: updatedTable,
+                priority: 'high',
+              });
+            }
+          }
+        }
+
+        const res = await commitLocalMutation({
+          orders: [updated],
+          ...(updatedTable ? { tables: [updatedTable] } : {}),
+          ...(outboxOps.length > 0 ? { outboxOps } : {}),
+        });
+        await applyLocalDelta({
+          orders: [updated],
+          ...(updatedTable ? { tables: [updatedTable] } : {}),
+          ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+        });
+      }),
+    [
+      runWithOpLock,
+      role,
+      cancelPendingDraftTimer,
+      isCloudLinked,
+      restaurant.id,
+      activeUid,
+      activeTenantKey,
+      tables,
+      applyLocalDelta,
+    ]
+  );
+
+  const cancelOrderItem = useCallback(
+    async (orderId: string, itemId: string, reason: string) => {
+      if (!canRoleEditOrderItems(role)) {
+        throw new Error('Tu rol no puede cancelar ítems de pedidos.');
+      }
+      const existing = ordersRef.current.find((o) => o.id === orderId);
+      if (!existing || isTerminalOrderStatus(existing.status)) {
+        throw new Error('No se pueden modificar ítems de un pedido cerrado.');
+      }
+
+      const baseVer = draftBaseVersionRef.current.get(orderId) ?? existing.version;
+      cancelPendingDraftTimer(orderId);
+
+      const now = Date.now();
+      const nextItems = existing.items
+        .map((item) => {
+          if (item.itemId !== itemId) return item;
+          if (item.kitchenStatus === 'draft') return null;
+          return {
+            ...item,
+            kitchenStatus: 'cancelled' as const,
+            cancelReason: reason.trim().slice(0, 120) || 'Cancelado por mesero',
+            cancelledBy: userName,
+            cancelledAtMs: now,
+          };
+        })
+        .filter((x): x is OrderItem => x !== null);
+
+      const totals = calculateOrderTotals({
+        items: nextItems,
+        discount: existing.discount,
+        taxRate: restaurant.taxRate,
+        incRate: restaurant.incRate,
+        tipAmount: existing.tip,
+      });
+
+      const updated: OrderRecord = {
+        ...existing,
+        items: nextItems,
+        ...totals,
+        version: existing.version + 1,
+        updatedAtMs: now,
+      };
+      const res = await commitLocalMutation({
+        orders: [updated],
+        ...(isCloudLinked
+          ? {
+              outboxOps: [
+                {
+                  restaurantId: restaurant.id,
+                  uid: activeUid,
+                  tenantKey: activeTenantKey,
+                  entityType: 'order',
+                  entityId: updated.id,
+                  action: 'upsert',
+                  baseVersion: baseVer,
+                  payload: updated,
+                  priority: 'high',
+                },
+              ],
+            }
+          : {}),
+      });
+      await applyLocalDelta({
+        orders: [updated],
+        ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+      });
+    },
+    [
+      role,
+      cancelPendingDraftTimer,
+      userName,
+      restaurant.taxRate,
+      restaurant.incRate,
+      restaurant.id,
+      isCloudLinked,
+      activeUid,
+      activeTenantKey,
+      applyLocalDelta,
+    ]
+  );
+
+  const requestTableBill = useCallback(
+    async (tableId: string) => {
+      await updateTableStatus(tableId, 'pending_payment');
+    },
+    [updateTableStatus]
+  );
+
+  const splitOrderByItems = useCallback(
+    async (sourceOrderId: string, itemIds: string[]): Promise<OrderRecord | null> =>
+      runWithOpLock(`split:${sourceOrderId}`, async () => {
+        if (!canRoleEditOrderItems(role)) {
+          throw new Error('Tu rol no tiene permiso para dividir cuentas.');
+        }
+        const src = ordersRef.current.find((o) => o.id === sourceOrderId);
+        if (!src || isTerminalOrderStatus(src.status) || itemIds.length === 0) return null;
+
+        if (src.paidAmount > 0 || src.payments.length > 0) {
+          throw new Error(
+            'No se puede dividir un pedido que ya tiene pagos parciales. Completa el cobro o anula antes de dividir.'
+          );
+        }
+
+        const baseVer = draftBaseVersionRef.current.get(sourceOrderId) ?? src.version;
+        cancelPendingDraftTimer(sourceOrderId);
+
+        const moveSet = new Set(itemIds);
+        const movedItems = src.items.filter((i) => moveSet.has(i.itemId) && i.kitchenStatus !== 'cancelled');
+        const keptItems = src.items.filter((i) => !moveSet.has(i.itemId));
+        if (movedItems.length === 0 || keptItems.length === 0) return null;
+
+        const now = Date.now();
+        const { orderNumber, nextSeq } = computeNextDistributedOrderNumber();
+        const srcTotals = calculateOrderTotals({
+          items: keptItems,
+          discount: src.discount,
+          taxRate: restaurant.taxRate,
+          incRate: restaurant.incRate,
+          tipAmount: src.tip,
+        });
+        const newTotals = calculateOrderTotals({
+          items: movedItems,
+          discount: 0,
+          taxRate: restaurant.taxRate,
+          incRate: restaurant.incRate,
+          tipAmount: 0,
+        });
+
+        const updatedSrc: OrderRecord = {
+          ...src,
+          items: keptItems,
+          ...srcTotals,
+          version: src.version + 1,
+          updatedAtMs: now,
+        };
+        const splitOrder: OrderRecord = {
+          id: generateLocalId('ord'),
+          restaurantId: restaurant.id,
+          orderNumber,
+          tableId: src.tableId,
+          tableName: src.tableName ? `${src.tableName} (División)` : `División #${orderNumber}`,
+          orderType: src.orderType,
+          status: src.status,
+          items: movedItems,
+          ...newTotals,
+          paidAmount: 0,
+          payments: [],
+          waiterId: src.waiterId,
+          waiterName: src.waiterName,
+          openedAtMs: now,
+          version: 1,
+          updatedAtMs: now,
+        };
+
+        const res = await commitLocalMutation({
+          orders: [updatedSrc, splitOrder],
+          meta: [{ key: orderSeqMetaKey(activeTenantKey), value: nextSeq }],
+          ...(isCloudLinked
+            ? {
+                outboxOps: [
+                  {
+                    restaurantId: restaurant.id,
+                    uid: activeUid,
+                    tenantKey: activeTenantKey,
+                    entityType: 'order',
+                    entityId: updatedSrc.id,
+                    action: 'upsert',
+                    baseVersion: baseVer,
+                    payload: updatedSrc,
+                    priority: 'high',
+                  },
+                  {
+                    restaurantId: restaurant.id,
+                    uid: activeUid,
+                    tenantKey: activeTenantKey,
+                    entityType: 'order',
+                    entityId: splitOrder.id,
+                    action: 'upsert',
+                    baseVersion: 0,
+                    payload: splitOrder,
+                    priority: 'high',
+                  },
+                ],
+              }
+            : {}),
+        });
+        await applyLocalDelta({
+          orders: [updatedSrc, splitOrder],
+          nextOrderNumber: nextSeq,
+          ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+        });
+        return splitOrder;
+      }),
+    [
+      runWithOpLock,
+      role,
+      cancelPendingDraftTimer,
+      computeNextDistributedOrderNumber,
+      restaurant.taxRate,
+      restaurant.incRate,
+      restaurant.id,
+      activeTenantKey,
+      isCloudLinked,
+      activeUid,
+      applyLocalDelta,
+    ]
+  );
+
+  const recordOrderPayment = useCallback(
+    async (
+      orderId: string,
+      newPayments: Omit<OrderPayment, 'paidAtMs' | 'cashierId' | 'cashierName'>[],
+      tipAmount: number,
+      discountAmount: number
+    ): Promise<OrderRecord> =>
+      runWithOpLock(`pay:${orderId}`, async () => {
+        if (!canRoleRecordPayment(role)) {
+          throw new Error('Solo Cajero o Administrador pueden registrar pagos.');
+        }
+        const existing = ordersRef.current.find((o) => o.id === orderId);
+        if (!existing) throw new Error('Pedido no encontrado');
+        if (isTerminalOrderStatus(existing.status)) {
+          throw new Error('Este pedido ya está cerrado y no admite nuevos pagos directos.');
+        }
+
+        const baseVer = draftBaseVersionRef.current.get(orderId) ?? existing.version;
+        cancelPendingDraftTimer(orderId);
+
+        const enabledMethods = new Map(
+          restaurant.paymentMethods.filter((m) => m.enabled).map((m) => [m.id, m])
+        );
+
+        const now = Date.now();
+        const existingIds = new Set(existing.payments.map((p) => p.paymentId));
+        const seenBatchIds = new Set<string>();
+        const stamped: OrderPayment[] = [];
+
+        for (const p of newPayments) {
+          if (!p.paymentId || existingIds.has(p.paymentId) || seenBatchIds.has(p.paymentId)) {
+            continue;
+          }
+          seenBatchIds.add(p.paymentId);
+          const cleanAmt = Math.max(0, roundCOP(p.amount));
+          const cleanReceived = Math.max(0, roundCOP(p.receivedAmount));
+          const cfgMethod = enabledMethods.get(p.methodId);
+          if (!cfgMethod) {
+            throw new Error(`El método de pago "${p.methodName}" no está habilitado.`);
+          }
+          if (cleanAmt <= 0) {
+            throw new Error('El monto del pago debe ser mayor a 0 COP.');
+          }
+          if (cfgMethod.isCash && cleanReceived < cleanAmt) {
+            throw new Error('El monto recibido en efectivo no puede ser menor al valor aplicado.');
+          }
+          const changeAmount = cfgMethod.isCash ? Math.max(0, cleanReceived - cleanAmt) : 0;
+          stamped.push({
+            ...p,
+            methodName: cfgMethod.name,
+            amount: cleanAmt,
+            receivedAmount: cfgMethod.isCash ? cleanReceived : cleanAmt,
+            changeAmount,
+            tipAmount: Math.max(0, roundCOP(p.tipAmount || 0)),
+            paidAtMs: now,
+            cashierId: firebaseUser?.uid || 'local_user',
+            cashierName: userName,
+          });
+        }
+
+        if (stamped.length === 0 && existing.payments.length === 0) {
+          throw new Error('Debes registrar al menos un monto de pago válido.');
+        }
+
+        const allPayments = [...existing.payments, ...stamped];
+        const paidAmount = allPayments.reduce((s, p) => s + roundCOP(p.amount), 0);
+
+        const totals = calculateOrderTotals({
+          items: existing.items,
+          discount: discountAmount,
+          taxRate: restaurant.taxRate,
+          incRate: restaurant.incRate,
+          tipAmount,
+        });
+
+        const isFullyPaid = paidAmount >= totals.total && totals.total > 0;
+        const updatedOrder: OrderRecord = {
+          ...existing,
+          ...totals,
+          payments: allPayments,
+          paidAmount,
+          status: isFullyPaid ? 'paid' : existing.status,
+          closedAtMs: isFullyPaid ? now : existing.closedAtMs,
+          version: existing.version + 1,
+          updatedAtMs: now,
+        };
+
+        let updatedSession: CashSession | undefined;
+        if (activeCashSession && stamped.length > 0) {
+          const sessionApply = applyPaymentsToCashSessionIdempotent(
+            activeCashSession,
+            stamped,
+            cashMethodIds,
+            now
+          );
+          if (sessionApply.appliedCount > 0) {
+            updatedSession = sessionApply.session;
+          }
+        }
+
+        let freedTable: TableNode | undefined;
+        if (isFullyPaid && existing.tableId) {
+          const otherOpenForTable = ordersRef.current.some(
+            (o) =>
+              o.id !== existing.id &&
+              o.tableId === existing.tableId &&
+              !isTerminalOrderStatus(o.status)
+          );
+          if (!otherOpenForTable) {
+            const tbl = tables.find((t) => t.id === existing.tableId);
+            if (tbl) {
+              freedTable = {
+                ...tbl,
+                status: 'available',
+                currentOrderId: undefined,
+                guestCount: undefined,
+                occupiedAt: undefined,
+                version: tbl.version + 1,
+                updatedAtMs: now,
+              };
+            }
+          }
+        }
+
+        const res = await commitLocalMutation({
+          orders: [updatedOrder],
+          ...(updatedSession ? { cashSessions: [updatedSession] } : {}),
+          ...(freedTable ? { tables: [freedTable] } : {}),
+          ...(isCloudLinked
+            ? {
+                outboxOps: [
+                  {
+                    restaurantId: restaurant.id,
+                    uid: activeUid,
+                    tenantKey: activeTenantKey,
+                    operationId: generateLocalId('op_pay'),
+                    entityType: 'order',
+                    entityId: updatedOrder.id,
+                    action: 'upsert',
+                    baseVersion: baseVer,
+                    payload: updatedOrder,
+                    meta: {
+                      kind: 'payment_atomic',
+                      tableId: freedTable?.id,
+                      cashSessionId: updatedSession?.id || activeCashSession?.id,
+                      paymentIds: stamped.map((p) => p.paymentId),
+                    },
+                    priority: 'high',
+                  },
+                ],
+              }
+            : {}),
+        });
+
+        await applyLocalDelta({
+          orders: [updatedOrder],
+          ...(updatedSession ? { cashSessions: [updatedSession] } : {}),
+          ...(freedTable ? { tables: [freedTable] } : {}),
+          ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+        });
+        return updatedOrder;
+      }),
+    [
+      runWithOpLock,
+      role,
+      cancelPendingDraftTimer,
+      restaurant.paymentMethods,
+      restaurant.taxRate,
+      restaurant.incRate,
+      restaurant.id,
+      firebaseUser,
+      userName,
+      activeCashSession,
+      cashMethodIds,
+      tables,
+      isCloudLinked,
+      activeUid,
+      activeTenantKey,
+      applyLocalDelta,
+    ]
+  );
+
+  const advanceKitchenOrder = useCallback(
+    async (orderId: string, nextStatus: OrderStatus) =>
+      runWithOpLock(`kitchen:${orderId}:${nextStatus}`, async () => {
+        const existing = ordersRef.current.find((o) => o.id === orderId);
+        if (!existing) return;
+        if (!canRoleAdvanceKitchenOrder(role, existing.status, nextStatus)) {
+          throw new Error('Transición de estado no autorizada para este pedido o rol.');
+        }
+
+        const now = Date.now();
+        const updated: OrderRecord = {
+          ...existing,
+          status: nextStatus,
+          version: existing.version + 1,
+          updatedAtMs: now,
+        };
+
+        let updatedTable: TableNode | undefined;
+        if (existing.tableId && role !== 'cocina') {
+          const tbl = tables.find((t) => t.id === existing.tableId);
+          if (tbl && tbl.status !== 'pending_payment') {
+            const targetTblStatus: TableStatus | null =
+              nextStatus === 'preparing'
+                ? 'preparing'
+                : nextStatus === 'ready'
+                ? 'ready'
+                : nextStatus === 'delivered'
+                ? 'occupied'
+                : null;
+            if (targetTblStatus && canRoleUpdateTableStatus(role, targetTblStatus)) {
+              updatedTable = {
+                ...tbl,
+                status: targetTblStatus,
+                version: tbl.version + 1,
+                updatedAtMs: now,
+              };
+            }
+          }
+        }
+
+        const outboxOps: Parameters<typeof commitLocalMutation>[0]['outboxOps'] = [];
+        if (isCloudLinked) {
+          outboxOps.push({
+            restaurantId: restaurant.id,
+            uid: activeUid,
+            tenantKey: activeTenantKey,
+            entityType: 'order',
+            entityId: updated.id,
+            action: 'upsert',
+            baseVersion: existing.version,
+            payload: updated,
+            priority: 'high',
+          });
+          if (updatedTable) {
+            outboxOps.push({
+              restaurantId: restaurant.id,
+              uid: activeUid,
+              tenantKey: activeTenantKey,
+              entityType: 'table',
+              entityId: updatedTable.id,
+              action: 'upsert',
+              baseVersion: updatedTable.version - 1,
+              payload: updatedTable,
+              priority: 'high',
+            });
+          }
+        }
+
+        const res = await commitLocalMutation({
+          orders: [updated],
+          ...(updatedTable ? { tables: [updatedTable] } : {}),
+          ...(outboxOps.length > 0 ? { outboxOps } : {}),
+        });
+        await applyLocalDelta({
+          orders: [updated],
+          ...(updatedTable ? { tables: [updatedTable] } : {}),
+          ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+        });
+      }),
+    [
+      runWithOpLock,
+      role,
+      tables,
+      isCloudLinked,
+      restaurant.id,
+      activeUid,
+      activeTenantKey,
+      applyLocalDelta,
+    ]
+  );
+
+  const openCashSession = useCallback(
+    async (initialBase: number) =>
+      runWithOpLock('cash:open', async () => {
+        if (!canRoleManageCashRegister(role)) {
+          throw new Error('Solo Cajero o Administrador pueden abrir la caja.');
+        }
+        if (activeCashSession) throw new Error('Ya existe un turno de caja abierto.');
+        const now = Date.now();
+        const cleanBase = Math.max(0, roundCOP(initialBase));
+        const session: CashSession = {
+          id: generateLocalId('cash'),
+          restaurantId: restaurant.id,
+          status: 'open',
+          openedBy: firebaseUser?.uid || 'local_user',
+          openedByName: userName,
+          openedAtMs: now,
+          initialBase: cleanBase,
+          movements: [],
+          expectedCash: cleanBase,
+          totalSales: 0,
+          salesByMethod: {},
+          appliedPaymentIds: [],
+          version: 1,
+          updatedAtMs: now,
+        };
+        const res = await commitLocalMutation({
+          cashSessions: [session],
+          ...(isCloudLinked
+            ? {
+                outboxOps: [
+                  {
+                    restaurantId: restaurant.id,
+                    uid: activeUid,
+                    tenantKey: activeTenantKey,
+                    operationId: generateLocalId('op_cs_open'),
+                    entityType: 'cashSession',
+                    entityId: session.id,
+                    action: 'upsert',
+                    baseVersion: 0,
+                    payload: session,
+                    priority: 'high',
+                  },
+                ],
+              }
+            : {}),
+        });
+        await applyLocalDelta({
+          cashSessions: [session],
+          ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+        });
+      }),
+    [
+      runWithOpLock,
+      role,
+      activeCashSession,
+      restaurant.id,
+      firebaseUser,
+      userName,
+      isCloudLinked,
+      activeUid,
+      activeTenantKey,
+      applyLocalDelta,
+    ]
+  );
+
+  const addCashMovement = useCallback(
+    async (type: CashMovement['type'], amount: number, reason: string) =>
+      runWithOpLock('cash:movement', async () => {
+        if (!canRoleManageCashRegister(role)) {
+          throw new Error('Solo Cajero o Administrador pueden registrar movimientos de caja.');
+        }
+        if (!activeCashSession || activeCashSession.status !== 'open') {
+          throw new Error('No hay una caja abierta.');
+        }
+        const cleanAmount = Math.max(0, roundCOP(amount));
+        if (cleanAmount <= 0) {
+          throw new Error('El valor del movimiento debe ser mayor a 0 COP.');
+        }
+        const now = Date.now();
+        const movement: CashMovement = {
+          id: generateLocalId('mov'),
+          type,
+          amount: cleanAmount,
+          reason: reason.trim().slice(0, 150) || (type === 'income' ? 'Ingreso manual' : 'Egreso manual'),
+          createdBy: userName,
+          createdAtMs: now,
+        };
+        const applied = applyMovementToCashSessionIdempotent(activeCashSession, movement, now);
+        if (!applied.applied) return;
+
+        const res = await commitLocalMutation({
+          cashSessions: [applied.session],
+          ...(isCloudLinked
+            ? {
+                outboxOps: [
+                  {
+                    restaurantId: restaurant.id,
+                    uid: activeUid,
+                    tenantKey: activeTenantKey,
+                    operationId: generateLocalId('op_mov'),
+                    entityType: 'cashSession',
+                    entityId: applied.session.id,
+                    action: 'upsert',
+                    baseVersion: activeCashSession.version,
+                    payload: applied.session,
+                    meta: { movementIds: [movement.id] },
+                    priority: 'high',
+                  },
+                ],
+              }
+            : {}),
+        });
+        await applyLocalDelta({
+          cashSessions: [applied.session],
+          ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+        });
+      }),
+    [
+      runWithOpLock,
+      role,
+      activeCashSession,
+      userName,
+      isCloudLinked,
+      restaurant.id,
+      activeUid,
+      activeTenantKey,
+      applyLocalDelta,
+    ]
+  );
+
+  const closeCashSession = useCallback(
+    async (countedCash: number) =>
+      runWithOpLock('cash:close', async () => {
+        if (!canRoleManageCashRegister(role)) {
+          throw new Error('Solo Cajero o Administrador pueden cerrar la caja.');
+        }
+        if (!activeCashSession || activeCashSession.status !== 'open') {
+          throw new Error('No hay una caja abierta.');
+        }
+        const now = Date.now();
+        const cleanCounted = Math.max(0, roundCOP(countedCash));
+        const updated: CashSession = {
+          ...activeCashSession,
+          status: 'closed',
+          countedCash: cleanCounted,
+          difference: roundCOP(cleanCounted - activeCashSession.expectedCash),
+          closedBy: firebaseUser?.uid || 'local_user',
+          closedByName: userName,
+          closedAtMs: now,
+          version: activeCashSession.version + 1,
+          updatedAtMs: now,
+        };
+        const res = await commitLocalMutation({
+          cashSessions: [updated],
+          ...(isCloudLinked
+            ? {
+                outboxOps: [
+                  {
+                    restaurantId: restaurant.id,
+                    uid: activeUid,
+                    tenantKey: activeTenantKey,
+                    operationId: generateLocalId('op_cs_close'),
+                    entityType: 'cashSession',
+                    entityId: updated.id,
+                    action: 'upsert',
+                    baseVersion: activeCashSession.version,
+                    payload: updated,
+                    meta: { kind: 'cash_close', cashSessionId: updated.id },
+                    priority: 'high',
+                  },
+                ],
+              }
+            : {}),
+        });
+        await applyLocalDelta({
+          cashSessions: [updated],
+          ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
+        });
+      }),
+    [
+      runWithOpLock,
+      role,
+      activeCashSession,
+      firebaseUser,
+      userName,
+      isCloudLinked,
+      restaurant.id,
+      activeUid,
+      activeTenantKey,
+      applyLocalDelta,
+    ]
+  );
+
+  // ==========================================================
+  // AUDITABLE POST-CLOSE FINANCIAL ADJUSTMENTS (APPEND-ONLY)
+  // ==========================================================
+  const createOrderAdjustmentAction = useCallback(
+    async (
+      orderId: string,
+      type: OrderAdjustmentType,
+      amountDelta: number,
+      reason: string
+    ): Promise<OrderAdjustment> => {
+      if (!canRoleCreateAdjustment(role)) {
+        throw new Error('Solo un administrador puede registrar ajustes financieros.');
+      }
+      if (!isCloudLinked || !firebaseUser) {
+        throw new Error('Vincula el restaurante a la nube para registrar ajustes auditables.');
+      }
+      const target = ordersRef.current.find((o) => o.id === orderId);
+      if (!target || !isTerminalOrderStatus(target.status)) {
+        throw new Error('Los ajustes auditables solo aplican a pedidos pagados o cancelados.');
+      }
+      return createOrderAdjustment({
+        restaurantId: restaurant.id,
+        orderId,
+        type,
+        amountDelta,
+        reason,
+        createdBy: firebaseUser.uid,
+        createdByName: userName,
+      });
+    },
+    [role, isCloudLinked, firebaseUser, restaurant.id, userName]
+  );
+
+  const fetchOrderAdjustmentsAction = useCallback(
+    async (orderId: string): Promise<OrderAdjustment[]> => {
+      if (!isCloudLinked || !isOnline || !canRoleRecordPayment(role)) return [];
+      return fetchOrderAdjustments(restaurant.id, orderId);
+    },
+    [isCloudLinked, isOnline, role, restaurant.id]
+  );
+
+  const createCashSessionAdjustmentAction = useCallback(
+    async (
+      cashSessionId: string,
+      type: CashSessionAdjustmentType,
+      amountDelta: number,
+      reason: string
+    ): Promise<CashSessionAdjustment> => {
+      if (!canRoleCreateAdjustment(role)) {
+        throw new Error('Solo un administrador puede registrar ajustes de caja.');
+      }
+      if (!isCloudLinked || !firebaseUser) {
+        throw new Error('Vincula el restaurante a la nube para registrar ajustes auditables.');
+      }
+      const target = cashSessions.find((s) => s.id === cashSessionId);
+      if (!target || target.status !== 'closed') {
+        throw new Error('Los ajustes de caja solo aplican a cierres finalizados.');
+      }
+      return createCashSessionAdjustment({
+        restaurantId: restaurant.id,
+        cashSessionId,
+        type,
+        amountDelta,
+        reason,
+        createdBy: firebaseUser.uid,
+        createdByName: userName,
+      });
+    },
+    [role, isCloudLinked, firebaseUser, cashSessions, restaurant.id, userName]
+  );
+
+  const fetchCashSessionAdjustmentsAction = useCallback(
+    async (cashSessionId: string): Promise<CashSessionAdjustment[]> => {
+      if (!isCloudLinked || !isOnline || !canRoleRecordPayment(role)) return [];
+      return fetchCashSessionAdjustments(restaurant.id, cashSessionId);
+    },
+    [isCloudLinked, isOnline, role, restaurant.id]
+  );
 
   // ==========================================================
   // AUTHENTICATION & CLOUD MULTI-TENANT ACTIONS
   // ==========================================================
-  const signInWithGoogle = async () => {
+  const signInWithGoogle = useCallback(async () => {
     const provider = new GoogleAuthProvider();
     await signInWithPopup(auth, provider);
-  };
+  }, []);
 
-  const registerWithEmail = async (name: string, email: string, password: string) => {
+  const registerWithEmail = useCallback(async (name: string, email: string, password: string) => {
     const cred = await createUserWithEmailAndPassword(auth, email, password);
     await updateProfile(cred.user, { displayName: name.trim() });
     await sendEmailVerification(cred.user);
     return { needsVerification: !cred.user.emailVerified };
-  };
+  }, []);
 
-  const loginWithEmail = async (email: string, password: string) => {
+  const loginWithEmail = useCallback(async (email: string, password: string) => {
     await signInWithEmailAndPassword(auth, email, password);
-  };
+  }, []);
 
-  const resetPassword = async (email: string) => {
+  const resetPassword = useCallback(async (email: string) => {
     await sendPasswordResetEmail(auth, email);
-  };
+  }, []);
 
-  const resendVerificationEmail = async () => {
+  const resendVerificationEmail = useCallback(async () => {
     if (!auth.currentUser) throw new Error('No hay una sesión activa.');
     await sendEmailVerification(auth.currentUser);
-  };
+  }, []);
 
-  const refreshEmailVerification = async (): Promise<boolean> => {
+  const refreshEmailVerification = useCallback(async (): Promise<boolean> => {
     const current = auth.currentUser;
     if (!current) return false;
     await current.reload();
     const verified = Boolean(auth.currentUser?.emailVerified);
     setEmailVerified(verified);
     if (verified && auth.currentUser) {
-      const info = await ensureUserAccountDoc(
-        auth.currentUser.uid,
-        auth.currentUser.displayName || 'Usuario',
-        auth.currentUser.email || ''
-      );
-      setCloudRestaurantId(info.restaurantId);
-      if (info.role !== 'none' && info.restaurantId) {
-        setCloudRole(info.role as UserRole);
-        await setMeta('activeRestaurantId', info.restaurantId);
-        await reloadFromIndexedDb();
-      }
+      await hydrateCloudSessionForUser(auth.currentUser, true);
     }
     return verified;
-  };
+  }, [hydrateCloudSessionForUser]);
 
-  const signOutCloud = async () => {
+  const toggleCloudSyncPause = useCallback(async () => {
+    if (!firebaseUser) return;
+    const nextPaused = !cloudSyncPaused;
+    setCloudSyncPaused(nextPaused);
+    await setMeta(cloudSyncPausedMetaKey(firebaseUser.uid), nextPaused);
+    if (!nextPaused) {
+      await hydrateCloudSessionForUser(firebaseUser, true);
+    } else {
+      setActiveListenerSummary(false, null, []);
+    }
+  }, [firebaseUser, cloudSyncPaused, hydrateCloudSessionForUser]);
+
+  const checkCloudLinkNow = useCallback(async (): Promise<boolean> => {
+    if (!firebaseUser || !firebaseUser.emailVerified) return false;
+    await setMeta(cloudKnownUnlinkedMetaKey(firebaseUser.uid), false);
+    await setMeta(cloudSyncPausedMetaKey(firebaseUser.uid), false);
+    setCloudSyncPaused(false);
+    return hydrateCloudSessionForUser(firebaseUser, true);
+  }, [firebaseUser, hydrateCloudSessionForUser]);
+
+  const retryPermanentOutbox = useCallback(async () => {
+    if (!firebaseUser || !isCloudLinked) return;
+    const nextOutbox = await retryPermanentOutboxOpsForTenant(restaurant.id, firebaseUser.uid);
+    setOutbox(nextOutbox);
+  }, [firebaseUser, isCloudLinked, restaurant.id]);
+
+  const signOutCloud = useCallback(async () => {
     await signOut(auth);
     setEmailVerified(false);
-    await clearOutboxAndSwitchRestaurant(LOCAL_RESTAURANT_ID);
-    await reloadFromIndexedDb();
-  };
+    setCloudRestaurantId('');
+    setCloudRole(null);
+    setCloudSyncPaused(false);
+    setMembers([]);
+    setInvitations([]);
+    setDevices([]);
+    setAdFreeVerified(false);
+    setIsPlatformAdmin(false);
+    setDeviceLimitError(null);
+    setEntitlement(buildDefaultFreeEntitlementState());
+    setActiveListenerSummary(false, null, []);
+    await switchActiveTenantContext(LOCAL_RESTAURANT_ID);
+    await reloadFromIndexedDb(LOCAL_RESTAURANT_ID, null);
+  }, [reloadFromIndexedDb]);
 
-  const createAndMigrateCloudRestaurant = async (customName?: string) => {
-    if (!firebaseUser || !firebaseUser.emailVerified) {
-      throw new Error('Debes iniciar sesión con un correo verificado para sincronizar en la nube.');
+  const refreshLicenseStatus = useCallback(async () => {
+    if (!firebaseUser || !isCloudLinked || !isOnline) {
+      const offlineEnt = await evaluateOfflineEntitlementForRestaurant(
+        restaurant.id,
+        commercialConfig
+      );
+      setEntitlement(offlineEnt);
+      setAdFreeVerified(offlineEnt.adFreeActive);
+      return;
     }
-    const baseRest = customName
-      ? { ...restaurant, name: customName.trim() || restaurant.name }
-      : restaurant;
-    const newId = await createCloudRestaurantAndMigrate({
-      uid: firebaseUser.uid,
-      displayName: firebaseUser.displayName || localUserName,
-      localRestaurant: baseRest,
-      localTables: tables,
-      localProducts: products,
-      localOrders: orders,
-      localCashSessions: cashSessions,
-    });
-    setCloudRestaurantId(newId);
-    setCloudRole('admin');
-    await reloadFromIndexedDb();
-  };
-
-  const joinRestaurantWithInvite = async (targetRestaurantId: string, inviteCode: string) => {
-    if (!firebaseUser || !firebaseUser.emailVerified) {
-      throw new Error('Debes iniciar sesión con un correo verificado.');
-    }
-    const res = await acceptCloudInvitation({
-      uid: firebaseUser.uid,
-      displayName: firebaseUser.displayName || localUserName,
-      restaurantId: targetRestaurantId.trim(),
-      inviteCode: inviteCode.trim(),
-    });
-    setCloudRestaurantId(targetRestaurantId.trim());
-    setCloudRole(res.role);
-    await clearOutboxAndSwitchRestaurant(targetRestaurantId.trim());
-    await reloadFromIndexedDb();
-  };
-
-  const createInvite = async (inviteRole: UserRole) => {
-    if (!firebaseUser || !isCloudLinked) {
-      throw new Error('Vincula tu restaurante a la nube primero.');
-    }
-    return createCloudInvitation({
+    const currentDeviceId = deviceId || (await getOrCreateDeviceId());
+    const idToken = await firebaseUser.getIdToken();
+    const statusRes = await refreshEntitlementStatusFromServer({
       restaurantId: restaurant.id,
       restaurantName: restaurant.name,
-      role: inviteRole,
-      createdBy: firebaseUser.uid,
+      deviceId: currentDeviceId,
+      idToken,
     });
-  };
+    setCommercialConfig(statusRes.commercialConfig);
+    setEntitlement(statusRes.entitlement);
+    setAdFreeVerified(statusRes.entitlement.adFreeActive);
+    if (statusRes.isPlatformAdmin) setIsPlatformAdmin(true);
 
-  const loadMembers = async () => {
-    if (!isCloudLinked) return;
+    if (deviceLimitError && statusRes.activeDeviceCount < statusRes.maxDevices) {
+      try {
+        const authDev = await authorizeDeviceOnServer({
+          restaurantId: restaurant.id,
+          restaurantName: restaurant.name,
+          deviceId: currentDeviceId,
+          deviceLabel: getDefaultDeviceLabel(),
+          userName: firebaseUser.displayName || localUserName,
+          idToken,
+        });
+        setEntitlement(authDev.entitlement);
+        setAdFreeVerified(authDev.entitlement.adFreeActive);
+        setDevices(authDev.devices);
+        setDeviceLimitError(null);
+      } catch {
+        // Keep current limit state if still blocked
+      }
+    }
+  }, [
+    firebaseUser,
+    isCloudLinked,
+    isOnline,
+    restaurant.id,
+    restaurant.name,
+    commercialConfig,
+    deviceId,
+    deviceLimitError,
+    localUserName,
+  ]);
+
+  const createAndMigrateCloudRestaurant = useCallback(
+    async (customName?: string) => {
+      if (!firebaseUser || !firebaseUser.emailVerified) {
+        throw new Error('Debes iniciar sesión con un correo verificado para sincronizar en la nube.');
+      }
+      const currentDeviceId = deviceId || (await getOrCreateDeviceId());
+      const baseRest = customName
+        ? { ...restaurant, name: customName.trim() || restaurant.name }
+        : restaurant;
+      const newId = await createCloudRestaurantAndMigrate({
+        uid: firebaseUser.uid,
+        displayName: firebaseUser.displayName || localUserName,
+        email: firebaseUser.email || '',
+        localRestaurant: baseRest,
+        localTables: tables,
+        localProducts: products,
+        localOrders: ordersRef.current,
+        localCashSessions: cashSessions,
+      });
+      await setMeta(cloudKnownUnlinkedMetaKey(firebaseUser.uid), false);
+      await setMeta(cloudSyncPausedMetaKey(firebaseUser.uid), false);
+      await setMeta(`cachedCloudRole::${firebaseUser.uid}`, 'admin');
+      await registerOrHeartbeatDevice({
+        restaurantId: newId,
+        deviceId: currentDeviceId,
+        uid: firebaseUser.uid,
+        userName: firebaseUser.displayName || localUserName,
+        role: 'admin',
+      });
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        const authDev = await authorizeDeviceOnServer({
+          restaurantId: newId,
+          restaurantName: baseRest.name,
+          deviceId: currentDeviceId,
+          deviceLabel: getDefaultDeviceLabel(),
+          userName: firebaseUser.displayName || localUserName,
+          idToken,
+        });
+        setEntitlement(authDev.entitlement);
+        setAdFreeVerified(authDev.entitlement.adFreeActive);
+        setDevices(authDev.devices);
+        setDeviceLimitError(null);
+      } catch {
+        // Best effort offline/backend fallback
+      }
+      setCloudSyncPaused(false);
+      setCloudRestaurantId(newId);
+      setCloudRole('admin');
+      await reloadFromIndexedDb(newId, firebaseUser.uid);
+    },
+    [firebaseUser, deviceId, restaurant, localUserName, tables, products, cashSessions, reloadFromIndexedDb]
+  );
+
+  const joinRestaurantWithInvite = useCallback(
+    async (targetRestaurantId: string, inviteCode: string) => {
+      if (!firebaseUser || !firebaseUser.emailVerified) {
+        throw new Error('Debes iniciar sesión con un correo verificado.');
+      }
+      const cleanRestId = targetRestaurantId.trim();
+      const currentDeviceId = deviceId || (await getOrCreateDeviceId());
+      const res = await acceptCloudInvitation({
+        uid: firebaseUser.uid,
+        displayName: firebaseUser.displayName || localUserName,
+        email: firebaseUser.email || '',
+        restaurantId: cleanRestId,
+        inviteCode: inviteCode.trim(),
+      });
+      await setMeta(cloudKnownUnlinkedMetaKey(firebaseUser.uid), false);
+      await setMeta(cloudSyncPausedMetaKey(firebaseUser.uid), false);
+      await setMeta(`cachedCloudRole::${firebaseUser.uid}`, res.role);
+
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        const authDev = await authorizeDeviceOnServer({
+          restaurantId: cleanRestId,
+          restaurantName: res.restaurantName,
+          deviceId: currentDeviceId,
+          deviceLabel: getDefaultDeviceLabel(),
+          userName: firebaseUser.displayName || localUserName,
+          idToken,
+        });
+        setEntitlement(authDev.entitlement);
+        setAdFreeVerified(authDev.entitlement.adFreeActive);
+        setDevices(authDev.devices);
+        setDeviceLimitError(null);
+        await registerOrHeartbeatDevice({
+          restaurantId: cleanRestId,
+          deviceId: currentDeviceId,
+          uid: firebaseUser.uid,
+          userName: firebaseUser.displayName || localUserName,
+          role: res.role,
+        });
+      } catch (err) {
+        if (err instanceof DeviceLimitReachedError) {
+          setDeviceLimitError({
+            activeCount: err.activeCount,
+            maxDevices: err.maxDevices,
+            message: err.message,
+          });
+          setCloudSyncPaused(false);
+          setCloudRestaurantId(cleanRestId);
+          setCloudRole(res.role);
+          await switchActiveTenantContext(cleanRestId);
+          await reloadFromIndexedDb(cleanRestId, firebaseUser.uid);
+          throw err;
+        }
+        await registerOrHeartbeatDevice({
+          restaurantId: cleanRestId,
+          deviceId: currentDeviceId,
+          uid: firebaseUser.uid,
+          userName: firebaseUser.displayName || localUserName,
+          role: res.role,
+        });
+      }
+
+      setCloudSyncPaused(false);
+      setCloudRestaurantId(cleanRestId);
+      setCloudRole(res.role);
+      await switchActiveTenantContext(cleanRestId);
+      await reloadFromIndexedDb(cleanRestId, firebaseUser.uid);
+    },
+    [firebaseUser, deviceId, localUserName, reloadFromIndexedDb]
+  );
+
+  const createInvite = useCallback(
+    async (inviteRole: UserRole) => {
+      if (!firebaseUser || !isCloudLinked) {
+        throw new Error('Vincula tu restaurante a la nube primero.');
+      }
+      if (!canRoleManageTeamOrDevices(role)) {
+        throw new Error('Solo un administrador puede generar invitaciones.');
+      }
+      const inv = await createCloudInvitation({
+        restaurantId: restaurant.id,
+        restaurantName: restaurant.name,
+        role: inviteRole,
+        createdBy: firebaseUser.uid,
+      });
+      setInvitations((prev) => [inv, ...prev]);
+      return inv;
+    },
+    [firebaseUser, isCloudLinked, role, restaurant.id, restaurant.name]
+  );
+
+  const loadInvitations = useCallback(async () => {
+    if (!isCloudLinked || !canRoleManageTeamOrDevices(role)) return;
+    const list = await fetchRestaurantInvitations(restaurant.id);
+    const idb = await getDb();
+    const tx = idb.transaction('invitations', 'readwrite');
+    await tx.store.clear();
+    for (const inv of list) await tx.store.put(inv);
+    await tx.done;
+    setInvitations(list);
+  }, [isCloudLinked, role, restaurant.id]);
+
+  const revokeInvite = useCallback(
+    async (inviteCode: string) => {
+      if (!isCloudLinked || !canRoleManageTeamOrDevices(role)) return;
+      await revokeCloudInvitation(restaurant.id, inviteCode);
+      await loadInvitations();
+    },
+    [isCloudLinked, role, restaurant.id, loadInvitations]
+  );
+
+  const loadMembers = useCallback(async () => {
+    if (!isCloudLinked || !canRoleManageTeamOrDevices(role)) return;
     const list = await fetchRestaurantMembers(restaurant.id);
     const idb = await getDb();
     const tx = idb.transaction('members', 'readwrite');
+    await tx.store.clear();
     for (const m of list) await tx.store.put(m);
     await tx.done;
     setMembers(list);
-  };
+  }, [isCloudLinked, role, restaurant.id]);
 
-  const updateMemberRole = async (memberId: string, nextRole: UserRole, status: 'active' | 'revoked') => {
-    if (!isCloudLinked) return;
-    await updateCloudMemberRole(restaurant.id, memberId, nextRole, status);
-    await loadMembers();
-  };
+  const updateMemberRole = useCallback(
+    async (memberId: string, nextRole: UserRole, status: 'active' | 'revoked') => {
+      if (!isCloudLinked || !canRoleManageTeamOrDevices(role)) return;
+      await updateCloudMemberRole(restaurant.id, memberId, nextRole, status);
+      await loadMembers();
+    },
+    [isCloudLinked, role, restaurant.id, loadMembers]
+  );
 
-  const pullHistoricalOrders = async (startMs: number, endMs: number) => {
-    if (!isCloudLinked || !isOnline) return 0;
-    const fetched = await fetchHistoricalOrdersFromCloud(restaurant.id, startMs, endMs);
-    await reloadFromIndexedDb();
-    return fetched.length;
-  };
+  const loadDevices = useCallback(async () => {
+    if (!isCloudLinked || !canRoleManageTeamOrDevices(role)) return;
+    const list = await fetchRestaurantDevices(restaurant.id);
+    setDevices(list);
+  }, [isCloudLinked, role, restaurant.id]);
 
-  const resolveConflict = async (conflictId: string, resolution: 'keep_remote' | 'keep_local') => {
-    const conf = conflicts.find((c) => c.id === conflictId);
-    if (!conf) return;
+  const revokeDevice = useCallback(
+    async (targetDeviceId: string, status: 'active' | 'revoked') => {
+      if (!isCloudLinked || !canRoleManageTeamOrDevices(role) || !firebaseUser) return;
+      if (isOnline) {
+        const idToken = await firebaseUser.getIdToken();
+        await revokeDeviceOnServer({
+          restaurantId: restaurant.id,
+          deviceId: targetDeviceId,
+          status,
+          idToken,
+        });
+      }
+      await revokeCloudDevice(restaurant.id, targetDeviceId, status);
+      await loadDevices();
+      await refreshLicenseStatus();
+    },
+    [isCloudLinked, role, firebaseUser, isOnline, restaurant.id, loadDevices, refreshLicenseStatus]
+  );
 
-    if (resolution === 'keep_local' && conf.entityType === 'order') {
-      const localOrd = conf.localSnapshot as OrderRecord;
-      const bumped: OrderRecord = {
-        ...localOrd,
-        version: Date.now(),
-        updatedAtMs: Date.now(),
-      };
-      await putOrderLocal(bumped);
-      await queueSyncOp({
-        entityType: 'order',
-        entityId: bumped.id,
-        action: 'upsert',
-        baseVersion: bumped.version - 1,
-        payload: bumped,
-        priority: 'high',
+  const createDeviceLinkQr = useCallback(
+    async (inviteRole: UserRole): Promise<DeviceLinkRecord> => {
+      if (!firebaseUser || !isCloudLinked) {
+        throw new Error('Vincula tu restaurante a la nube primero.');
+      }
+      if (!canRoleManageTeamOrDevices(role)) {
+        throw new Error('Solo un administrador puede vincular nuevos dispositivos.');
+      }
+      const inv = await createCloudInvitation({
+        restaurantId: restaurant.id,
+        restaurantName: restaurant.name,
+        role: inviteRole,
+        createdBy: firebaseUser.uid,
       });
-    } else if (resolution === 'keep_remote' && conf.entityType === 'order') {
-      await putOrderLocal(conf.remoteSnapshot as OrderRecord);
-    }
+      setInvitations((prev) => [inv, ...prev]);
 
-    await removeConflictLocal(conflictId);
-    await reloadFromIndexedDb();
-  };
+      const idToken = await firebaseUser.getIdToken();
+      return createDeviceLinkOnServer({
+        restaurantId: restaurant.id,
+        restaurantName: restaurant.name,
+        role: inviteRole,
+        inviteCode: inv.code,
+        idToken,
+      });
+    },
+    [firebaseUser, isCloudLinked, role, restaurant.id, restaurant.name]
+  );
 
-  const exportBackup = async () => exportFullBackupJson(restaurant.id);
+  const joinWithDeviceLinkCode = useCallback(
+    async (payloadOrCode: string) => {
+      if (!firebaseUser || !firebaseUser.emailVerified) {
+        throw new Error('Debes iniciar sesión con un correo verificado.');
+      }
+      const trimmed = payloadOrCode.trim();
+      if (!trimmed) {
+        throw new Error('Pega el código de vinculación o contenido del QR.');
+      }
+      let linkCode = trimmed;
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed) as { linkCode?: string };
+          if (parsed.linkCode) linkCode = parsed.linkCode;
+        } catch {
+          throw new Error('El contenido QR no es válido.');
+        }
+      }
 
-  const importBackup = async (jsonString: string) => {
-    const parsed = JSON.parse(jsonString) as {
-      schemaVersion?: number;
-      restaurant?: RestaurantConfig;
-      tables?: TableNode[];
-      products?: MenuProduct[];
-      orders?: OrderRecord[];
-      cashSessions?: CashSession[];
-    };
+      const currentDeviceId = deviceId || (await getOrCreateDeviceId());
+      const idToken = await firebaseUser.getIdToken();
+      const redeemed = await redeemDeviceLinkOnServer({
+        linkCode,
+        deviceId: currentDeviceId,
+        deviceLabel: getDefaultDeviceLabel(),
+        userName: firebaseUser.displayName || localUserName,
+        idToken,
+      });
 
-    if (!parsed || parsed.schemaVersion !== 1 || !parsed.restaurant) {
-      throw new Error('El archivo de respaldo no tiene una estructura válida de Comandero (v1).');
-    }
+      const currentMember = await resolveVerifiedMembership(
+        firebaseUser.uid,
+        redeemed.restaurantId,
+        currentDeviceId
+      );
+      let finalRole: UserRole = currentMember.role || redeemed.role;
 
-    const idb = await getDb();
-    const targetRestId = restaurant.id;
-    const tx = idb.transaction(['restaurant', 'tables', 'products', 'orders', 'cashSessions'], 'readwrite');
+      if (!currentMember.active) {
+        if (!redeemed.inviteCode) {
+          throw new Error('La vinculación no incluye una invitación válida para activar tu cuenta.');
+        }
+        const accepted = await acceptCloudInvitation({
+          uid: firebaseUser.uid,
+          displayName: firebaseUser.displayName || localUserName,
+          email: firebaseUser.email || '',
+          restaurantId: redeemed.restaurantId,
+          inviteCode: redeemed.inviteCode,
+        });
+        finalRole = accepted.role;
+      }
 
-    await tx.objectStore('restaurant').put({
-      ...parsed.restaurant,
-      id: targetRestId,
-      ownerId: restaurant.ownerId,
-      updatedAtMs: Date.now(),
-    });
+      await setMeta(cloudKnownUnlinkedMetaKey(firebaseUser.uid), false);
+      await setMeta(cloudSyncPausedMetaKey(firebaseUser.uid), false);
+      await setMeta(`cachedCloudRole::${firebaseUser.uid}`, finalRole);
 
-    let tblCount = 0;
-    for (const t of parsed.tables || []) {
-      await tx.objectStore('tables').put({ ...t, restaurantId: targetRestId });
-      tblCount++;
-    }
-    let prodCount = 0;
-    for (const p of parsed.products || []) {
-      await tx.objectStore('products').put({ ...p, restaurantId: targetRestId });
-      prodCount++;
-    }
+      await registerOrHeartbeatDevice({
+        restaurantId: redeemed.restaurantId,
+        deviceId: currentDeviceId,
+        uid: firebaseUser.uid,
+        userName: firebaseUser.displayName || localUserName,
+        role: finalRole,
+      });
 
-    // Deduplicate orders and cash sessions by ID
-    const existingOrders = new Set(orders.map((o) => o.id));
-    let ordCount = 0;
-    for (const o of parsed.orders || []) {
-      if (!existingOrders.has(o.id)) {
-        await tx.objectStore('orders').put({ ...o, restaurantId: targetRestId });
-        ordCount++;
+      setDeviceLimitError(null);
+      setCloudSyncPaused(false);
+      setCloudRestaurantId(redeemed.restaurantId);
+      setCloudRole(finalRole);
+      await switchActiveTenantContext(redeemed.restaurantId);
+      await reloadFromIndexedDb(redeemed.restaurantId, firebaseUser.uid);
+
+      try {
+        const freshToken = await firebaseUser.getIdToken();
+        const statusRes = await refreshEntitlementStatusFromServer({
+          restaurantId: redeemed.restaurantId,
+          restaurantName: redeemed.restaurantName,
+          deviceId: currentDeviceId,
+          idToken: freshToken,
+        });
+        setCommercialConfig(statusRes.commercialConfig);
+        setEntitlement(statusRes.entitlement);
+        setAdFreeVerified(statusRes.entitlement.adFreeActive);
+      } catch {
+        // Keep reloaded state
+      }
+    },
+    [firebaseUser, deviceId, localUserName, reloadFromIndexedDb]
+  );
+
+  const redeemLicenseCode = useCallback(
+    async (code: string, nequiReference = ''): Promise<EffectiveEntitlementState> => {
+      if (!firebaseUser || !firebaseUser.emailVerified || !isCloudLinked) {
+        throw new Error(
+          'Inicia sesión con correo verificado y vincula tu restaurante a la nube para activar o renovar licencias.'
+        );
+      }
+      if (role !== 'admin') {
+        throw new Error('Solo un administrador activo del restaurante puede activar licencias.');
+      }
+
+      const idToken = await firebaseUser.getIdToken();
+      const out = await redeemLicenseCodeOnServer({
+        restaurantId: restaurant.id,
+        restaurantName: restaurant.name,
+        code: code.trim(),
+        nequiReference: nequiReference.trim(),
+        idToken,
+      });
+
+      setCommercialConfig(out.commercialConfig);
+      setEntitlement(out.entitlement);
+      setAdFreeVerified(out.entitlement.adFreeActive);
+
+      const currentDeviceId = deviceId || (await getOrCreateDeviceId());
+      try {
+        const authDev = await authorizeDeviceOnServer({
+          restaurantId: restaurant.id,
+          restaurantName: restaurant.name,
+          deviceId: currentDeviceId,
+          deviceLabel: getDefaultDeviceLabel(),
+          userName: firebaseUser.displayName || localUserName,
+          idToken,
+        });
+        setEntitlement(authDev.entitlement);
+        setAdFreeVerified(authDev.entitlement.adFreeActive);
+        setDevices(authDev.devices);
+        setDeviceLimitError(null);
+      } catch {
+        // Keep newly redeemed entitlement even if device list refresh is deferred
+      }
+
+      return out.entitlement;
+    },
+    [firebaseUser, isCloudLinked, role, restaurant.id, restaurant.name, deviceId, localUserName]
+  );
+
+  const verifyRemoveAdsCode = useCallback(
+    async (code: string, nequiReference: string) => {
+      if (!firebaseUser || !firebaseUser.emailVerified || !isCloudLinked) {
+        throw new Error(
+          'Inicia sesión con correo verificado y vincula tu restaurante a la nube para activar esta licencia.'
+        );
+      }
+      if (role !== 'admin') {
+        throw new Error('Solo un administrador activo del restaurante puede activar esta licencia.');
+      }
+
+      try {
+        await redeemLicenseCode(code, nequiReference);
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (
+          !msg.includes('no existe o es inválido') &&
+          !msg.includes('no es válido') &&
+          !msg.includes('no encontrado')
+        ) {
+          throw err;
+        }
+      }
+
+      const idToken = await firebaseUser.getIdToken();
+      const res = await fetch('/api/payments/remove-ads/verify-code', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          restaurantId: restaurant.id,
+          code: code.trim(),
+          nequiReference: nequiReference.trim(),
+        }),
+      });
+
+      const data = (await res.json()) as {
+        verified?: boolean;
+        entitlementToken?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.verified || !data.entitlementToken) {
+        throw new Error(data.error || 'No se pudo validar el código de activación.');
+      }
+
+      try {
+        window.localStorage.setItem(
+          `comandero_ads_entitlement_${restaurant.id}`,
+          data.entitlementToken
+        );
+      } catch {
+        // Ignore storage quota issues
+      }
+      setAdFreeVerified(true);
+      await refreshLicenseStatus();
+    },
+    [firebaseUser, isCloudLinked, role, restaurant.id, redeemLicenseCode, refreshLicenseStatus]
+  );
+
+  const pullHistoricalOrders = useCallback(
+    async (
+      startMs: number,
+      endMs: number,
+      cursorOpenedAtMs?: number | null
+    ): Promise<HistoricalOrdersPageResult> => {
+      if (!isCloudLinked || !isOnline) {
+        return { orders: [], hasMore: false, nextCursorMs: null };
+      }
+      const page = await fetchHistoricalOrdersFromCloud(
+        restaurant.id,
+        startMs,
+        endMs,
+        APP_CONFIG.sync.historyPageSize,
+        cursorOpenedAtMs
+      );
+      if (page.orders.length > 0) {
+        await applyLocalDelta({ orders: page.orders });
+      }
+      return page;
+    },
+    [isCloudLinked, isOnline, restaurant.id, applyLocalDelta]
+  );
+
+  const resolveConflict = useCallback(
+    async (conflictId: string, resolution: 'keep_remote' | 'keep_local') => {
+      const conf = conflicts.find((c) => c.id === conflictId);
+      if (!conf) return;
+
+      if (conf.entityType === 'order') {
+        const remoteOrd = conf.remoteSnapshot as OrderRecord;
+        const localOrd = conf.localSnapshot as OrderRecord;
+        const remoteTerminal = isTerminalOrderStatus(remoteOrd.status);
+
+        if (resolution === 'keep_local' && !remoteTerminal && !isTerminalOrderStatus(localOrd.status)) {
+          const bumped: OrderRecord = {
+            ...localOrd,
+            version: Math.max(localOrd.version, remoteOrd.version) + 1,
+            updatedAtMs: Date.now(),
+          };
+          const res = await commitLocalMutation({
+            orders: [bumped],
+            removeConflictIds: [conflictId],
+            outboxOps: [
+              {
+                restaurantId: conf.restaurantId || restaurant.id,
+                uid: conf.uid || activeUid,
+                tenantKey: conf.tenantKey || activeTenantKey,
+                entityType: 'order',
+                entityId: bumped.id,
+                action: 'upsert',
+                baseVersion: remoteOrd.version,
+                payload: bumped,
+                priority: 'high',
+              },
+            ],
+          });
+          await applyLocalDelta({
+            orders: [bumped],
+            removeConflictIds: [conflictId],
+            outbox: res.tenantOutbox,
+          });
+        } else {
+          await commitLocalMutation({
+            orders: [remoteOrd],
+            removeConflictIds: [conflictId],
+          });
+          await applyLocalDelta({
+            orders: [remoteOrd],
+            removeConflictIds: [conflictId],
+          });
+        }
+      } else if (conf.entityType === 'cashSession') {
+        const remoteSess = conf.remoteSnapshot as CashSession;
+        const localSess = conf.localSnapshot as CashSession;
+        if (resolution === 'keep_local' && remoteSess.status !== 'closed') {
+          const bumped: CashSession = {
+            ...localSess,
+            version: Math.max(localSess.version, remoteSess.version) + 1,
+            updatedAtMs: Date.now(),
+          };
+          const res = await commitLocalMutation({
+            cashSessions: [bumped],
+            removeConflictIds: [conflictId],
+            outboxOps: [
+              {
+                restaurantId: conf.restaurantId || restaurant.id,
+                uid: conf.uid || activeUid,
+                tenantKey: conf.tenantKey || activeTenantKey,
+                entityType: 'cashSession',
+                entityId: bumped.id,
+                action: 'upsert',
+                baseVersion: remoteSess.version,
+                payload: bumped,
+                priority: 'high',
+              },
+            ],
+          });
+          await applyLocalDelta({
+            cashSessions: [bumped],
+            removeConflictIds: [conflictId],
+            outbox: res.tenantOutbox,
+          });
+        } else {
+          await commitLocalMutation({
+            cashSessions: [remoteSess],
+            removeConflictIds: [conflictId],
+          });
+          await applyLocalDelta({
+            cashSessions: [remoteSess],
+            removeConflictIds: [conflictId],
+          });
+        }
+      } else {
+        await commitLocalMutation({ removeConflictIds: [conflictId] });
+        await applyLocalDelta({ removeConflictIds: [conflictId] });
+      }
+    },
+    [conflicts, restaurant.id, activeUid, activeTenantKey, applyLocalDelta]
+  );
+
+  const completeOnboardingFresh = useCallback(
+    async (options: { name: string; taxRate: number; incRate: number; tableCount: number }) => {
+      if (hasCloudRestaurantRecord) {
+        setNeedsOnboarding(false);
+        return;
+      }
+      if (ordersRef.current.length > 0 || cashSessions.length > 0) {
+        if (firebaseUser) await setMeta(onboardingCompletedMetaKey(firebaseUser.uid), true);
+        setNeedsOnboarding(false);
+        return;
+      }
+      const nextRest = createStarterRestaurantConfig({
+        restaurantId: restaurant.id,
+        ownerId: firebaseUser?.uid || restaurant.ownerId,
+        name: options.name,
+        taxRate: options.taxRate,
+        incRate: options.incRate,
+      });
+      const nextTables = createStarterTables(options.tableCount, restaurant.id);
+      const db = await getDb();
+      const tx = db.transaction(['restaurant', 'tables', 'products', 'meta'], 'readwrite');
+      await tx.objectStore('restaurant').put(nextRest);
+      const oldTableKeys = await tx.objectStore('tables').index('by-restaurant').getAllKeys(restaurant.id);
+      for (const k of oldTableKeys) await tx.objectStore('tables').delete(k);
+      for (const t of nextTables) await tx.objectStore('tables').put(t);
+      const oldProdKeys = await tx.objectStore('products').index('by-restaurant').getAllKeys(restaurant.id);
+      for (const k of oldProdKeys) await tx.objectStore('products').delete(k);
+      if (firebaseUser) {
+        await tx.objectStore('meta').put({ key: onboardingCompletedMetaKey(firebaseUser.uid), value: true });
+      }
+      await tx.done;
+
+      setRestaurant(nextRest);
+      setTables(nextTables);
+      setProducts([]);
+      setNeedsOnboarding(false);
+    },
+    [hasCloudRestaurantRecord, cashSessions.length, firebaseUser, restaurant.id, restaurant.ownerId]
+  );
+
+  const completeOnboardingDemo = useCallback(async () => {
+    if (!hasCloudRestaurantRecord && ordersRef.current.length === 0 && cashSessions.length === 0) {
+      const hasDemoProducts = products.length > 0;
+      if (!hasDemoProducts) {
+        const nextRest = createDefaultRestaurant(restaurant.id, firebaseUser?.uid || 'local_owner', restaurant.name || 'Mi Restaurante');
+        const nextTables = createDefaultTables(restaurant.id);
+        const nextProducts = createDefaultProducts(restaurant.id);
+        const db = await getDb();
+        const tx = db.transaction(['restaurant', 'tables', 'products'], 'readwrite');
+        await tx.objectStore('restaurant').put(nextRest);
+        const oldTableKeys = await tx.objectStore('tables').index('by-restaurant').getAllKeys(restaurant.id);
+        for (const k of oldTableKeys) await tx.objectStore('tables').delete(k);
+        for (const t of nextTables) await tx.objectStore('tables').put(t);
+        for (const p of nextProducts) await tx.objectStore('products').put(p);
+        await tx.done;
+        setRestaurant(nextRest);
+        setTables(nextTables);
+        setProducts(nextProducts);
       }
     }
-
-    const existingSessions = new Set(cashSessions.map((s) => s.id));
-    let csCount = 0;
-    for (const s of parsed.cashSessions || []) {
-      if (!existingSessions.has(s.id)) {
-        await tx.objectStore('cashSessions').put({ ...s, restaurantId: targetRestId });
-        csCount++;
-      }
+    if (firebaseUser) {
+      await setMeta(onboardingCompletedMetaKey(firebaseUser.uid), true);
     }
+    setNeedsOnboarding(false);
+  }, [hasCloudRestaurantRecord, cashSessions.length, products.length, restaurant.id, restaurant.name, firebaseUser]);
 
-    await tx.done;
-    await reloadFromIndexedDb();
-    return { tables: tblCount, products: prodCount, orders: ordCount, cashSessions: csCount };
-  };
+  const reopenOnboarding = useCallback(() => {
+    if (hasCloudRestaurantRecord || ordersRef.current.length > 0 || cashSessions.length > 0) return;
+    setNeedsOnboarding(true);
+  }, [hasCloudRestaurantRecord, cashSessions.length]);
 
-  const value: ComanderoContextValue = {
-    ready,
-    authReady,
-    emailVerified,
-    isOnline,
-    syncStatus,
-    firebaseUser,
-    cloudRestaurantId,
-    role,
-    userName,
-    theme,
-    kitchenSoundEnabled,
-    restaurant,
-    tables,
-    products,
-    orders,
-    cashSessions,
-    activeCashSession,
-    members,
-    outbox,
-    conflicts,
-    isCloudLinked,
+  const exportBackup = useCallback(async () => exportFullBackupJson(restaurant.id), [restaurant.id]);
 
-    setTheme,
-    setLocalRole,
-    setLocalUserName,
-    setKitchenSoundEnabled,
-    updateRestaurantConfig,
-    saveFloorPlan,
-    updateTableStatus,
-    transferTableOrder,
-    mergeTableOrders,
-    saveProduct,
-    deleteProduct,
-    saveCategories,
-    openOrGetTableOrder,
-    createDirectOrder,
-    updateOrderDraft,
-    sendOrderToKitchen,
-    cancelOrderItem,
-    requestTableBill,
-    splitOrderByItems,
-    recordOrderPayment,
-    advanceKitchenOrder,
-    playKitchenBell,
-    openCashSession,
-    addCashMovement,
-    closeCashSession,
-    signInWithGoogle,
-    registerWithEmail,
-    loginWithEmail,
-    resetPassword,
-    resendVerificationEmail,
-    refreshEmailVerification,
-    signOutCloud,
-    createAndMigrateCloudRestaurant,
-    joinRestaurantWithInvite,
-    createInvite,
-    loadMembers,
-    updateMemberRole,
-    syncNow,
-    pullHistoricalOrders,
-    resolveConflict,
-    exportBackup,
-    importBackup,
-  };
+  const importBackup = useCallback(
+    async (jsonString: string) => {
+      if (!canRoleImportBackup(role)) {
+        throw new Error('Solo un administrador puede importar respaldos.');
+      }
+      const cleanBackup = parseAndSanitizeBackup(jsonString, restaurant);
+
+      const existingOrders = new Set(ordersRef.current.map((o) => o.id));
+      const ordersToImport = cleanBackup.orders.filter((o) => !existingOrders.has(o.id));
+      const existingSessions = new Set(cashSessions.map((s) => s.id));
+      const sessionsToImport = cleanBackup.cashSessions.filter((s) => !existingSessions.has(s.id));
+
+      await commitLocalMutation({
+        restaurant: cleanBackup.restaurant,
+        tables: cleanBackup.tables,
+        products: cleanBackup.products,
+        orders: ordersToImport,
+        cashSessions: sessionsToImport,
+      });
+
+      await applyLocalDelta({
+        restaurant: cleanBackup.restaurant,
+        tables: cleanBackup.tables,
+        products: cleanBackup.products,
+        orders: ordersToImport,
+        cashSessions: sessionsToImport,
+      });
+      return {
+        tables: cleanBackup.tables.length,
+        products: cleanBackup.products.length,
+        orders: ordersToImport.length,
+        cashSessions: sessionsToImport.length,
+      };
+    },
+    [role, restaurant, cashSessions, applyLocalDelta]
+  );
+
+  const value = useMemo<ComanderoContextValue>(
+    () => ({
+      ready,
+      authReady,
+      emailVerified,
+      isOnline,
+      syncStatus,
+      firebaseUser,
+      cloudRestaurantId,
+      cloudSyncPaused,
+      hasCloudRestaurantRecord,
+      role,
+      userName,
+      theme,
+      kitchenSoundEnabled,
+      restaurant,
+      tables,
+      products,
+      orders,
+      cashSessions,
+      activeCashSession,
+      members,
+      invitations,
+      devices,
+      outbox,
+      failedOutboxOps,
+      pendingEntityIds,
+      conflicts,
+      isCloudLinked,
+      effectiveCloudSyncEnabled,
+      adFreeVerified,
+      commercialConfig,
+      entitlement,
+      isPlatformAdmin,
+      deviceLimitError,
+      syncBlockedByPlanReason,
+      revocationNotice,
+      needsOnboarding,
+
+      dismissRevocationNotice,
+      completeOnboardingFresh,
+      completeOnboardingDemo,
+      reopenOnboarding,
+      setTheme,
+      setLocalRole,
+      setLocalUserName,
+      setKitchenSoundEnabled,
+      updateRestaurantConfig,
+      saveFloorPlan,
+      updateTableStatus,
+      transferTableOrder,
+      mergeTableOrders,
+      saveProduct,
+      deleteProduct,
+      saveCategories,
+      openOrGetTableOrder,
+      createDirectOrder,
+      updateOrderDraft,
+      sendOrderToKitchen,
+      cancelOrderItem,
+      requestTableBill,
+      splitOrderByItems,
+      recordOrderPayment,
+      advanceKitchenOrder,
+      playKitchenBell,
+      openCashSession,
+      addCashMovement,
+      closeCashSession,
+      createOrderAdjustmentAction,
+      fetchOrderAdjustmentsAction,
+      createCashSessionAdjustmentAction,
+      fetchCashSessionAdjustmentsAction,
+      signInWithGoogle,
+      registerWithEmail,
+      loginWithEmail,
+      resetPassword,
+      resendVerificationEmail,
+      refreshEmailVerification,
+      signOutCloud,
+      toggleCloudSyncPause,
+      checkCloudLinkNow,
+      retryPermanentOutbox,
+      createAndMigrateCloudRestaurant,
+      joinRestaurantWithInvite,
+      createInvite,
+      loadInvitations,
+      revokeInvite,
+      loadMembers,
+      updateMemberRole,
+      loadDevices,
+      revokeDevice,
+      verifyRemoveAdsCode,
+      redeemLicenseCode,
+      refreshLicenseStatus,
+      createDeviceLinkQr,
+      joinWithDeviceLinkCode,
+      syncNow,
+      pullHistoricalOrders,
+      resolveConflict,
+      exportBackup,
+      importBackup,
+    }),
+    [
+      ready,
+      authReady,
+      emailVerified,
+      isOnline,
+      syncStatus,
+      firebaseUser,
+      cloudRestaurantId,
+      cloudSyncPaused,
+      hasCloudRestaurantRecord,
+      role,
+      userName,
+      theme,
+      kitchenSoundEnabled,
+      restaurant,
+      tables,
+      products,
+      orders,
+      cashSessions,
+      activeCashSession,
+      members,
+      invitations,
+      devices,
+      outbox,
+      failedOutboxOps,
+      pendingEntityIds,
+      conflicts,
+      isCloudLinked,
+      effectiveCloudSyncEnabled,
+      adFreeVerified,
+      commercialConfig,
+      entitlement,
+      isPlatformAdmin,
+      deviceLimitError,
+      syncBlockedByPlanReason,
+      revocationNotice,
+      needsOnboarding,
+      dismissRevocationNotice,
+      completeOnboardingFresh,
+      completeOnboardingDemo,
+      reopenOnboarding,
+      setTheme,
+      setLocalRole,
+      setLocalUserName,
+      setKitchenSoundEnabled,
+      updateRestaurantConfig,
+      saveFloorPlan,
+      updateTableStatus,
+      transferTableOrder,
+      mergeTableOrders,
+      saveProduct,
+      deleteProduct,
+      saveCategories,
+      openOrGetTableOrder,
+      createDirectOrder,
+      updateOrderDraft,
+      sendOrderToKitchen,
+      cancelOrderItem,
+      requestTableBill,
+      splitOrderByItems,
+      recordOrderPayment,
+      advanceKitchenOrder,
+      playKitchenBell,
+      openCashSession,
+      addCashMovement,
+      closeCashSession,
+      createOrderAdjustmentAction,
+      fetchOrderAdjustmentsAction,
+      createCashSessionAdjustmentAction,
+      fetchCashSessionAdjustmentsAction,
+      signInWithGoogle,
+      registerWithEmail,
+      loginWithEmail,
+      resetPassword,
+      resendVerificationEmail,
+      refreshEmailVerification,
+      signOutCloud,
+      toggleCloudSyncPause,
+      checkCloudLinkNow,
+      retryPermanentOutbox,
+      createAndMigrateCloudRestaurant,
+      joinRestaurantWithInvite,
+      createInvite,
+      loadInvitations,
+      revokeInvite,
+      loadMembers,
+      updateMemberRole,
+      loadDevices,
+      revokeDevice,
+      verifyRemoveAdsCode,
+      redeemLicenseCode,
+      refreshLicenseStatus,
+      createDeviceLinkQr,
+      joinWithDeviceLinkCode,
+      syncNow,
+      pullHistoricalOrders,
+      resolveConflict,
+      exportBackup,
+      importBackup,
+    ]
+  );
 
   return <ComanderoContext.Provider value={value}>{children}</ComanderoContext.Provider>;
 };

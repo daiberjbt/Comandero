@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Image as ImageIcon, Plus, Search, Star, Tag, Trash2, X } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
 import type { CategoryDefinition, MenuProduct, ProductOption } from '../types/models';
@@ -6,7 +6,16 @@ import { formatCOP, generateLocalId, isSafeHttpUrl, roundCOP } from '../utils/cu
 import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
 
+const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
 async function compressImageToDataUrl(file: File): Promise<string> {
+  if (!ALLOWED_IMAGE_MIME.has(file.type)) {
+    throw new Error('Formato no permitido. Usa PNG, JPG o WEBP.');
+  }
+  if (file.size > MAX_IMAGE_BYTES) {
+    throw new Error('La imagen supera el límite máximo de 5 MB.');
+  }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -140,8 +149,18 @@ export const MenuManagerView: React.FC<{
   const [selectedCat, setSelectedCat] = useState('all');
   const [search, setSearch] = useState('');
   const [editingProduct, setEditingProduct] = useState<MenuProduct | null>(null);
+  const [formError, setFormError] = useState('');
   const [newCatName, setNewCatName] = useState('');
   const [showCatManager, setShowCatManager] = useState(false);
+
+  useEffect(() => {
+    if (!editingProduct) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEditingProduct(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingProduct]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -153,6 +172,7 @@ export const MenuManagerView: React.FC<{
   }, [products, selectedCat, search]);
 
   const openNewProduct = () => {
+    setFormError('');
     setEditingProduct({
       id: generateLocalId('prod'),
       restaurantId: restaurant.id,
@@ -173,13 +193,24 @@ export const MenuManagerView: React.FC<{
   const handleSaveModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProduct || !editingProduct.name.trim()) return;
-    await saveProduct({
-      ...editingProduct,
-      name: editingProduct.name.trim(),
-      description: editingProduct.description?.trim(),
-      price: Math.max(0, roundCOP(editingProduct.price)),
-    });
-    setEditingProduct(null);
+    setFormError('');
+    const rawUrl = (editingProduct.imageUrl || '').trim();
+    if (rawUrl && !isSafeHttpUrl(rawUrl)) {
+      setFormError('La URL externa de la imagen debe iniciar con https:// y ser válida.');
+      return;
+    }
+    try {
+      await saveProduct({
+        ...editingProduct,
+        name: editingProduct.name.trim(),
+        description: editingProduct.description?.trim(),
+        imageUrl: rawUrl || undefined,
+        price: Math.max(0, roundCOP(editingProduct.price)),
+      });
+      setEditingProduct(null);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'No se pudo guardar el producto.');
+    }
   };
 
   const handleAddCategory = async () => {
@@ -280,8 +311,19 @@ export const MenuManagerView: React.FC<{
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Buscar platos..."
-            className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-white dark:bg-[#161412] border border-[#EAE5DA] dark:border-[#35302A] text-sm text-[#1C1917] dark:text-[#F4EFE6] placeholder:text-[#8C847B]"
+            aria-label="Buscar platos en la carta"
+            className="w-full pl-10 pr-10 py-2.5 rounded-2xl bg-white dark:bg-[#161412] border border-[#EAE5DA] dark:border-[#35302A] text-sm text-[#1C1917] dark:text-[#F4EFE6] placeholder:text-[#8C847B]"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="Limpiar búsqueda"
+              className="w-8 h-8 rounded-full flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2 text-[#6E675F] hover:bg-[#F3EFE7] dark:hover:bg-[#292521]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Category Pills */}
@@ -311,7 +353,25 @@ export const MenuManagerView: React.FC<{
           ))}
         </div>
 
-        {/* Product Grid matching Screenshot 2 (#F6F3EC rounded cards, icon top-left, category, name, price) */}
+        {filtered.length === 0 ? (
+          <div className="rounded-2xl bg-[#FAF7F2] dark:bg-[#26221E] border border-dashed border-[#DFD7C8] dark:border-[#35302A] p-8 text-center space-y-2.5">
+            <p className="text-sm font-medium text-[#6E675F] dark:text-[#A8A095]">
+              No hay platos que coincidan con tu búsqueda o categoría.
+            </p>
+            {(search || selectedCat !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setSelectedCat('all');
+                }}
+                className="px-4 py-2 rounded-full bg-[#FFD768] text-[#1C1917] text-xs font-semibold"
+              >
+                Ver todos los platos
+              </button>
+            )}
+          </div>
+        ) : (
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
           {filtered.map((prod) => {
             const catName =
@@ -322,7 +382,10 @@ export const MenuManagerView: React.FC<{
               <div
                 key={prod.id}
                 onClick={() => {
-                  if (role === 'admin') setEditingProduct({ ...prod });
+                  if (role === 'admin') {
+                    setFormError('');
+                    setEditingProduct({ ...prod });
+                  }
                 }}
                 className={`rounded-[20px] bg-[#F6F3EC] dark:bg-[#26221E] p-4 flex flex-col justify-between gap-3 text-left transition-all ${
                   role === 'admin' ? 'cursor-pointer hover:bg-[#EFEBE2] dark:hover:bg-[#2D2823]' : ''
@@ -333,6 +396,8 @@ export const MenuManagerView: React.FC<{
                     <img
                       src={thumb}
                       alt={prod.name}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-12 h-12 rounded-2xl object-cover border border-[#E6E0D4] dark:border-[#35302A]"
                     />
@@ -348,7 +413,7 @@ export const MenuManagerView: React.FC<{
                         saveProduct({ ...prod, favorite: !prod.favorite });
                       }}
                       aria-label="Destacar plato"
-                      className="p-1 rounded-full hover:bg-white/60 dark:hover:bg-black/20"
+                      className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-white/60 dark:hover:bg-black/20"
                     >
                       <Star
                         className={`w-4 h-4 ${
@@ -361,7 +426,7 @@ export const MenuManagerView: React.FC<{
 
                 <div>
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs text-[#78716C] dark:text-[#A8A095]">{catName}</span>
+                    <span className="text-xs text-[#6E675F] dark:text-[#A8A095]">{catName}</span>
                     {!prod.available && (
                       <span className="text-[10px] font-semibold text-[#991B1B] bg-[#FDECEC] px-1.5 py-0.5 rounded-md">
                         Agotado
@@ -379,11 +444,17 @@ export const MenuManagerView: React.FC<{
             );
           })}
         </div>
+        )}
       </div>
 
       {/* Product Editor Modal */}
       {editingProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={editingProduct.name ? 'Editar plato' : 'Nuevo plato'}
+        >
           <form
             onSubmit={handleSaveModal}
             className="w-full max-w-lg rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
@@ -395,7 +466,8 @@ export const MenuManagerView: React.FC<{
               <button
                 type="button"
                 onClick={() => setEditingProduct(null)}
-                className="p-1.5 rounded-lg hover:bg-[#F3EDE2]"
+                aria-label="Cerrar editor de plato"
+                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F3EDE2] dark:hover:bg-[#292521]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -491,17 +563,24 @@ export const MenuManagerView: React.FC<{
               <div className="rounded-2xl bg-[#FAF7F2] dark:bg-[#26221E] p-3 space-y-2 border border-[#E6E0D4] dark:border-[#35302A]">
                 <label className="font-semibold flex items-center gap-1.5">
                   <ImageIcon className="w-3.5 h-3.5" />
-                  <span>Foto opcional (comprimida localmente, sin consumo nube)</span>
+                  <span>Foto opcional (optimizada en este dispositivo)</span>
                 </label>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp"
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
-                      const dataUrl = await compressImageToDataUrl(file);
-                      setEditingProduct({ ...editingProduct, localImageDataUrl: dataUrl });
+                      setFormError('');
+                      try {
+                        const dataUrl = await compressImageToDataUrl(file);
+                        setEditingProduct({ ...editingProduct, localImageDataUrl: dataUrl });
+                      } catch (err) {
+                        setFormError(err instanceof Error ? err.message : 'Imagen no válida');
+                      } finally {
+                        e.target.value = '';
+                      }
                     }}
                     className="text-[11px] w-full max-w-full min-w-0 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-[#EFEAE0] file:text-xs file:font-semibold"
                   />
@@ -526,6 +605,9 @@ export const MenuManagerView: React.FC<{
                   placeholder="O URL externa HTTPS..."
                   className="w-full px-3 py-1.5 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] bg-white dark:bg-[#201D1A]"
                 />
+                {formError && (
+                  <p className="text-[11px] text-[#991B1B] font-medium">{formError}</p>
+                )}
               </div>
 
               {/* Variants */}

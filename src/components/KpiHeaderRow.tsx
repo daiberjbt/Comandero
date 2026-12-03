@@ -22,7 +22,7 @@ interface KpiHeaderRowProps {
   showKpis?: boolean;
 }
 
-export const KpiHeaderRow: React.FC<KpiHeaderRowProps> = ({
+export const KpiHeaderRow: React.FC<KpiHeaderRowProps> = React.memo(({
   title,
   subtitle,
   onNavigate,
@@ -75,11 +75,12 @@ export const KpiHeaderRow: React.FC<KpiHeaderRowProps> = ({
     if (syncStatus === 'conflict') {
       return (
         <button
+          type="button"
           onClick={onOpenConflicts}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FDECEC] dark:bg-red-950/50 text-[#991B1B] dark:text-red-300 text-xs font-medium whitespace-nowrap"
         >
           <AlertTriangle className="w-3.5 h-3.5" />
-          <span>Conflicto ({conflicts.length})</span>
+          <span>Revisar diferencia ({conflicts.length})</span>
         </button>
       );
     }
@@ -87,7 +88,7 @@ export const KpiHeaderRow: React.FC<KpiHeaderRowProps> = ({
       return (
         <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#EAE5DA] dark:bg-[#292521] text-[#575049] dark:text-[#BFB7AC] text-xs font-medium whitespace-nowrap">
           <WifiOff className="w-3.5 h-3.5" />
-          <span>Sin conexión</span>
+          <span>Sin internet</span>
         </span>
       );
     }
@@ -95,18 +96,19 @@ export const KpiHeaderRow: React.FC<KpiHeaderRowProps> = ({
       return (
         <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#E8F4FD] dark:bg-sky-950/40 text-[#1E40AF] dark:text-sky-300 text-xs font-medium whitespace-nowrap">
           <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-          <span>Sincronizando</span>
+          <span>Guardando en nube...</span>
         </span>
       );
     }
     if (syncStatus === 'pending') {
       return (
         <button
+          type="button"
           onClick={syncNow}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FEF3C7] dark:bg-amber-950/40 text-[#92400E] dark:text-amber-300 text-xs font-medium whitespace-nowrap"
         >
           <RefreshCw className="w-3.5 h-3.5" />
-          <span>{outbox.length} pendientes</span>
+          <span>{outbox.length} por subir</span>
         </button>
       );
     }
@@ -114,14 +116,14 @@ export const KpiHeaderRow: React.FC<KpiHeaderRowProps> = ({
       return (
         <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#DCEAD8] dark:bg-emerald-950/40 text-[#2E5938] dark:text-emerald-300 text-xs font-medium whitespace-nowrap">
           <Cloud className="w-3.5 h-3.5" />
-          <span>Sincronizado</span>
+          <span>Respaldado en nube</span>
         </span>
       );
     }
     return (
       <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#EAE5DA] dark:bg-[#292521] text-[#575049] dark:text-[#BFB7AC] text-xs font-medium whitespace-nowrap">
         <CloudOff className="w-3.5 h-3.5" />
-        <span>Modo local</span>
+        <span>En este dispositivo</span>
       </span>
     );
   };
@@ -131,49 +133,58 @@ export const KpiHeaderRow: React.FC<KpiHeaderRowProps> = ({
       {/* Top Date + Title + Mode Pill */}
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-[11px] font-semibold tracking-wider text-[#888177] dark:text-[#9D958B] uppercase">
+          <div className="text-[11px] font-semibold tracking-wider text-[#625B53] dark:text-[#9D958B] uppercase">
             {dateLabel}
           </div>
           <h1 className="text-2xl sm:text-[28px] leading-tight font-bold tracking-tight text-[#1C1917] dark:text-[#F4EFE6] mt-0.5 break-words">
             {title}
           </h1>
-          <p className="text-sm text-[#78716C] dark:text-[#A8A095] mt-0.5">{subtitle}</p>
+          <p className="text-sm text-[#625B53] dark:text-[#A8A095] mt-0.5">{subtitle}</p>
         </div>
 
         <div className="flex flex-col items-end gap-2 shrink-0 pt-1">
           {renderStatusPill()}
-          {/* Quick operational pills on mobile for Cocina / Caja / Reportes / Ajustes */}
           {onNavigate && (
-            <div className="flex md:hidden items-center gap-1">
-              <button
-                onClick={() => onNavigate('kitchen')}
-                title="Cocina"
-                className="p-1.5 rounded-xl bg-white/80 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC]"
-              >
-                <ChefHat className="w-4 h-4" />
-              </button>
+            <div className="flex md:hidden items-center gap-1.5">
+              {(role === 'admin' || role === 'mesero') && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('kitchen')}
+                  aria-label="Ir a cocina"
+                  title="Cocina"
+                  className="min-w-[36px] min-h-[36px] p-1.5 rounded-xl bg-white/85 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC] flex items-center justify-center"
+                >
+                  <ChefHat className="w-4 h-4" />
+                </button>
+              )}
               {(role === 'admin' || role === 'cajero') && (
                 <>
                   <button
+                    type="button"
                     onClick={() => onNavigate('cash')}
+                    aria-label="Ir a caja"
                     title="Caja"
-                    className="p-1.5 rounded-xl bg-white/80 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC]"
+                    className="min-w-[36px] min-h-[36px] p-1.5 rounded-xl bg-white/85 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC] flex items-center justify-center"
                   >
                     <Coins className="w-4 h-4" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => onNavigate('reports')}
+                    aria-label="Ir a reportes"
                     title="Reportes"
-                    className="p-1.5 rounded-xl bg-white/80 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC]"
+                    className="min-w-[36px] min-h-[36px] p-1.5 rounded-xl bg-white/85 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC] flex items-center justify-center"
                   >
                     <BarChart3 className="w-4 h-4" />
                   </button>
                 </>
               )}
               <button
+                type="button"
                 onClick={() => onNavigate('settings')}
+                aria-label="Ir a ajustes"
                 title="Ajustes"
-                className="p-1.5 rounded-xl bg-white/80 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC]"
+                className="min-w-[36px] min-h-[36px] p-1.5 rounded-xl bg-white/85 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC] flex items-center justify-center"
               >
                 <Settings className="w-4 h-4" />
               </button>
@@ -227,4 +238,4 @@ export const KpiHeaderRow: React.FC<KpiHeaderRowProps> = ({
       )}
     </div>
   );
-};
+});

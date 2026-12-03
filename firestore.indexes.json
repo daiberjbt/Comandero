@@ -1,0 +1,80 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "restaurantId", "order": "ASCENDING" },
+        { "fieldPath": "openedAtMs", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "restaurantId", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cashSessions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "restaurantId", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "orders",
+      "fieldPath": "items",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "orders",
+      "fieldPath": "payments",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "cashSessions",
+      "fieldPath": "movements",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "cashSessions",
+      "fieldPath": "appliedPaymentIds",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "cashSessions",
+      "fieldPath": "salesByMethod",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "products",
+      "fieldPath": "variants",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "products",
+      "fieldPath": "addons",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "restaurants",
+      "fieldPath": "zones",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "restaurants",
+      "fieldPath": "categories",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "restaurants",
+      "fieldPath": "paymentMethods",
+      "indexes": []
+    }
+  ]
+}

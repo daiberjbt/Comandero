@@ -1,9 +1,8 @@
-import React, { useMemo, useState } from 'react';
-import { CheckCircle2, FileDown, Plus, Printer, Trash2, Users, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Clock, FileDown, Plus, Printer, Trash2, Users, X } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
 import type { OrderPayment, PrintFormat } from '../types/models';
 import { calculateOrderTotals, formatCOP, generateLocalId, roundCOP } from '../utils/currency';
-import { generateReceiptPDF, printReceiptBrowser } from '../utils/receiptPdf';
 
 interface PaymentDraftRow {
   id: string;
@@ -18,7 +17,15 @@ export const CheckoutModal: React.FC<{
   orderId: string | null;
   onClose: () => void;
 }> = ({ orderId, onClose }) => {
-  const { restaurant, orders, activeCashSession, recordOrderPayment } = useComandero();
+  const {
+    restaurant,
+    orders,
+    activeCashSession,
+    isOnline,
+    isCloudLinked,
+    pendingEntityIds,
+    recordOrderPayment,
+  } = useComandero();
   const order = orders.find((o) => o.id === orderId);
 
   const enabledMethods = useMemo(
@@ -32,9 +39,13 @@ export const CheckoutModal: React.FC<{
   const [splitPeople, setSplitPeople] = useState<number>(1);
   const [printFmt, setPrintFmt] = useState<PrintFormat>(restaurant.printFormat);
   const [paidSuccessOrder, setPaidSuccessOrder] = useState<typeof order | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const syncedSnapshotKeyRef = useRef<string>('');
 
   const baseTotals = useMemo(() => {
-    if (!order) return { subtotal: 0, discount: 0, tax: 0, tip: 0, total: 0 };
+    if (!order) return { subtotal: 0, discount: 0, ivaTax: 0, incTax: 0, tax: 0, tip: 0, total: 0 };
     const pre = calculateOrderTotals({
       items: order.items,
       discount,
@@ -69,9 +80,84 @@ export const CheckoutModal: React.FC<{
     ];
   });
 
+  // Reset modal controls when switching to a different order
+  useEffect(() => {
+    setPaidSuccessOrder(null);
+    setErrorMsg('');
+    setSubmitting(false);
+    setSplitPeople(1);
+    setIncludeTip(true);
+    setCustomTip(null);
+    setPrintFmt(restaurant.printFormat);
+    syncedSnapshotKeyRef.current = '';
+  }, [orderId, restaurant.printFormat]);
+
+  // Keep draft rows & discount aligned whenever the order changes externally (or opens fresh)
+  useEffect(() => {
+    if (!order || !orderId || paidSuccessOrder) return;
+    const snapKey = `${orderId}:${order.version}:${order.paidAmount}`;
+    if (syncedSnapshotKeyRef.current === snapKey) return;
+    syncedSnapshotKeyRef.current = snapKey;
+
+    const nextDiscount = Math.max(0, roundCOP(order.discount || 0));
+    setDiscount(nextDiscount);
+    const pre = calculateOrderTotals({
+      items: order.items,
+      discount: nextDiscount,
+      taxRate: restaurant.taxRate,
+      incRate: restaurant.incRate,
+      tipAmount: 0,
+    });
+    const suggestedTip = roundCOP(((pre.subtotal - pre.discount) * (restaurant.suggestedTipRate || 0)) / 100);
+    const tipAmount = includeTip ? (customTip !== null ? customTip : suggestedTip) : 0;
+    const totals = calculateOrderTotals({
+      items: order.items,
+      discount: nextDiscount,
+      taxRate: restaurant.taxRate,
+      incRate: restaurant.incRate,
+      tipAmount,
+    });
+    const rem = Math.max(0, totals.total - (order.paidAmount || 0));
+    const first = enabledMethods[0] || { id: 'efectivo', name: 'Efectivo', isCash: true };
+    setRows([
+      {
+        id: generateLocalId('row'),
+        methodId: first.id,
+        methodName: first.name,
+        isCash: first.isCash,
+        amount: rem,
+        receivedAmount: rem,
+      },
+    ]);
+  }, [
+    order,
+    orderId,
+    paidSuccessOrder,
+    enabledMethods,
+    restaurant.taxRate,
+    restaurant.incRate,
+    restaurant.suggestedTipRate,
+    includeTip,
+    customTip,
+  ]);
+
+  // Escape key closes checkout modal unless a payment transaction is in flight
+  useEffect(() => {
+    if (!orderId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [orderId, submitting, onClose]);
+
   if (!orderId || !order) return null;
 
   const currentOrder = paidSuccessOrder || order;
+  const isPendingSync =
+    isCloudLinked && (!isOnline || pendingEntityIds.has(currentOrder.id));
 
   const totalDraftPayment = rows.reduce((s, r) => s + Math.max(0, roundCOP(r.amount)), 0);
   const perPersonAmount = splitPeople > 1 ? Math.ceil(remainingToPay / splitPeople) : remainingToPay;
@@ -93,7 +179,7 @@ export const CheckoutModal: React.FC<{
   };
 
   const handleConfirmPayment = async () => {
-    if (rows.length === 0 || totalDraftPayment <= 0) return;
+    if (submitting || rows.length === 0 || totalDraftPayment <= 0) return;
 
     const payments: Omit<OrderPayment, 'paidAtMs' | 'cashierId' | 'cashierName'>[] = rows
       .filter((r) => roundCOP(r.amount) > 0)
@@ -111,16 +197,30 @@ export const CheckoutModal: React.FC<{
         };
       });
 
-    const updated = await recordOrderPayment(order.id, payments, baseTotals.tip, baseTotals.discount);
-    setPaidSuccessOrder(updated);
+    if (payments.length === 0) return;
+    setSubmitting(true);
+    setErrorMsg('');
+    try {
+      const updated = await recordOrderPayment(order.id, payments, baseTotals.tip, baseTotals.discount);
+      setPaidSuccessOrder(updated);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el pago.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-xl rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="checkout-modal-title"
+        className="w-full max-w-xl rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
+      >
         <div className="px-5 py-4 border-b border-[#EFE9DF] dark:border-[#35302A] flex items-center justify-between">
           <div>
-            <h3 className="text-base font-bold">
+            <h3 id="checkout-modal-title" className="text-base font-bold">
               {paidSuccessOrder ? 'Pago registrado' : `Cobrar Pedido #${order.orderNumber}`}
             </h3>
             <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
@@ -129,14 +229,23 @@ export const CheckoutModal: React.FC<{
             </p>
           </div>
           <button
+            type="button"
+            aria-label="Cerrar cobro"
             onClick={onClose}
-            className="p-2 rounded-xl hover:bg-[#F3EDE2] dark:hover:bg-[#2D2924]"
+            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-[#F3EDE2] dark:hover:bg-[#2D2924]"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4">
+          {errorMsg && (
+            <div className="rounded-xl bg-[#FDECEC] border border-[#FCA5A5] text-[#991B1B] px-3.5 py-2.5 text-xs font-medium flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
           {paidSuccessOrder ? (
             <div className="space-y-4 text-center py-2">
               <div className="w-12 h-12 rounded-2xl bg-[#EBF7EE] text-[#166534] mx-auto flex items-center justify-center">
@@ -152,6 +261,13 @@ export const CheckoutModal: React.FC<{
                       )}`}
                 </p>
               </div>
+
+              {isPendingSync && (
+                <div className="rounded-xl bg-[#FEF3C7] dark:bg-amber-950/40 border border-[#F2D388] dark:border-amber-800 px-3.5 py-2.5 text-xs text-[#92400E] dark:text-amber-200 flex items-center justify-center gap-2 font-medium">
+                  <Clock className="w-4 h-4 shrink-0" />
+                  <span>Guardado en este dispositivo · Pendiente por subir a la nube</span>
+                </div>
+              )}
 
               <div className="flex items-center justify-center gap-2">
                 {(['58mm', '80mm', 'letter'] as PrintFormat[]).map((fmt) => (
@@ -171,14 +287,24 @@ export const CheckoutModal: React.FC<{
 
               <div className="grid grid-cols-2 gap-3 pt-2">
                 <button
-                  onClick={() => generateReceiptPDF(currentOrder, restaurant, printFmt, false)}
+                  onClick={async () => {
+                    const { generateReceiptPDF } = await import('../utils/receiptPdf');
+                    generateReceiptPDF(currentOrder, restaurant, printFmt, false, {
+                      pendingSync: isPendingSync,
+                    });
+                  }}
                   className="inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#FAF7F2] dark:bg-[#292521] border border-[#E7DFD1] dark:border-[#35302A] text-sm font-medium"
                 >
                   <FileDown className="w-4 h-4" />
                   <span>Descargar PDF</span>
                 </button>
                 <button
-                  onClick={() => printReceiptBrowser(currentOrder, restaurant, printFmt, false)}
+                  onClick={async () => {
+                    const { printReceiptBrowser } = await import('../utils/receiptPdf');
+                    printReceiptBrowser(currentOrder, restaurant, printFmt, false, {
+                      pendingSync: isPendingSync,
+                    });
+                  }}
                   className="inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#F5B82E] hover:bg-[#E5A820] text-[#1E1B18] text-sm font-semibold"
                 >
                   <Printer className="w-4 h-4" />
@@ -186,7 +312,7 @@ export const CheckoutModal: React.FC<{
                 </button>
               </div>
               <p className="text-[11px] text-[#8C847B]">
-                Documento interno de control. No constituye factura electrónica ante la DIAN.
+                Documento interno de control. No es factura electrónica de venta ni documento equivalente DIAN.
               </p>
             </div>
           ) : (
@@ -202,17 +328,30 @@ export const CheckoutModal: React.FC<{
                   <input
                     type="number"
                     min={0}
+                    max={baseTotals.subtotal}
                     value={discount}
-                    onChange={(e) => setDiscount(Math.max(0, roundCOP(Number(e.target.value))))}
+                    onChange={(e) =>
+                      setDiscount(
+                        Math.min(baseTotals.subtotal, Math.max(0, roundCOP(Number(e.target.value))))
+                      )
+                    }
                     className="w-28 text-right px-2 py-1 rounded-lg bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] text-xs tabular-nums"
                   />
                 </div>
-                {baseTotals.tax > 0 && (
+                {baseTotals.ivaTax > 0 && (
                   <div className="flex justify-between">
                     <span className="text-[#6E675F] dark:text-[#A8A095]">
-                      Impuestos ({restaurant.taxRate + restaurant.incRate}%)
+                      IVA ({restaurant.taxRate}%)
                     </span>
-                    <span className="tabular-nums">{formatCOP(baseTotals.tax)}</span>
+                    <span className="tabular-nums">{formatCOP(baseTotals.ivaTax)}</span>
+                  </div>
+                )}
+                {baseTotals.incTax > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-[#6E675F] dark:text-[#A8A095]">
+                      Impoconsumo INC ({restaurant.incRate}%)
+                    </span>
+                    <span className="tabular-nums">{formatCOP(baseTotals.incTax)}</span>
                   </div>
                 )}
 
@@ -346,8 +485,10 @@ export const CheckoutModal: React.FC<{
                         />
                         {rows.length > 1 && (
                           <button
+                            type="button"
+                            aria-label="Quitar medio de pago"
                             onClick={() => setRows((prev) => prev.filter((r) => r.id !== row.id))}
-                            className="p-2 rounded-lg text-[#991B1B] hover:bg-[#FDECEC] shrink-0"
+                            className="w-9 h-9 rounded-xl flex items-center justify-center text-[#991B1B] hover:bg-[#FDECEC] shrink-0"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -355,24 +496,58 @@ export const CheckoutModal: React.FC<{
                       </div>
 
                       {row.isCash && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
-                          <span className="text-[#6E675F] dark:text-[#A8A095]">Dinero recibido:</span>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <input
-                              type="number"
-                              min={0}
-                              value={row.receivedAmount}
-                              onChange={(e) => {
-                                const val = Math.max(0, roundCOP(Number(e.target.value)));
+                        <div className="space-y-2 pt-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="text-[#6E675F] dark:text-[#A8A095]">Dinero recibido:</span>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="number"
+                                min={0}
+                                aria-label="Dinero recibido en efectivo"
+                                value={row.receivedAmount}
+                                onChange={(e) => {
+                                  const val = Math.max(0, roundCOP(Number(e.target.value)));
+                                  setRows((prev) =>
+                                    prev.map((r) => (r.id === row.id ? { ...r, receivedAmount: val } : r))
+                                  );
+                                }}
+                                className="w-28 text-right px-2.5 py-1.5 rounded-lg border border-[#E7DFD1] dark:border-[#35302A] bg-white dark:bg-[#161412] tabular-nums font-medium"
+                              />
+                              <span className="font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
+                                Cambio: {formatCOP(change)}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
                                 setRows((prev) =>
-                                  prev.map((r) => (r.id === row.id ? { ...r, receivedAmount: val } : r))
-                                );
-                              }}
-                              className="w-24 sm:w-28 text-right px-2 py-1 rounded-lg border border-[#E7DFD1] dark:border-[#35302A] bg-white dark:bg-[#161412] tabular-nums"
-                            />
-                            <span className="font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
-                              Cambio: {formatCOP(change)}
-                            </span>
+                                  prev.map((r) =>
+                                    r.id === row.id ? { ...r, receivedAmount: r.amount } : r
+                                  )
+                                )
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-[#FEF3C7] text-[#92400E] text-[11px] font-semibold"
+                            >
+                              Exacto
+                            </button>
+                            {[10000, 20000, 50000, 100000].map((bill) => (
+                              <button
+                                key={bill}
+                                type="button"
+                                onClick={() =>
+                                  setRows((prev) =>
+                                    prev.map((r) =>
+                                      r.id === row.id ? { ...r, receivedAmount: bill } : r
+                                    )
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E7DFD1] dark:border-[#35302A] text-[11px] font-medium tabular-nums hover:border-[#F5B82E]"
+                              >
+                                {formatCOP(bill)}
+                              </button>
+                            ))}
                           </div>
                         </div>
                       )}
@@ -381,28 +556,53 @@ export const CheckoutModal: React.FC<{
                 })}
               </div>
 
+              {/* Coverage Indicator */}
+              {remainingToPay > 0 && (
+                <div
+                  className={`rounded-xl px-3.5 py-2 text-xs font-semibold flex items-center justify-between ${
+                    totalDraftPayment >= remainingToPay
+                      ? 'bg-[#EBF7EE] text-[#166534] dark:bg-emerald-950/35 dark:text-emerald-300'
+                      : 'bg-[#FEF3C7] text-[#92400E] dark:bg-amber-950/40 dark:text-amber-300'
+                  }`}
+                >
+                  <span>
+                    {totalDraftPayment >= remainingToPay
+                      ? 'Saldo cubierto por completo'
+                      : `Falta por cubrir (se registrará como abono): ${formatCOP(
+                          remainingToPay - totalDraftPayment
+                        )}`}
+                  </span>
+                </div>
+              )}
+
               {/* Actions */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
                 <button
-                  onClick={() =>
+                  onClick={async () => {
+                    const { generateReceiptPDF } = await import('../utils/receiptPdf');
                     generateReceiptPDF(
                       { ...order, ...baseTotals },
                       restaurant,
                       restaurant.printFormat,
-                      true
-                    )
-                  }
+                      true,
+                      { pendingSync: !isOnline && isCloudLinked }
+                    );
+                  }}
                   className="inline-flex items-center justify-center gap-2 py-3 px-3 sm:px-4 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#26221E] text-xs font-medium"
                 >
                   <FileDown className="w-4 h-4 shrink-0" />
                   <span>Pre-cuenta PDF</span>
                 </button>
                 <button
-                  disabled={totalDraftPayment <= 0}
+                  disabled={submitting || totalDraftPayment <= 0}
                   onClick={handleConfirmPayment}
                   className="inline-flex items-center justify-center gap-2 py-3 px-3 sm:px-4 rounded-xl bg-[#F5B82E] hover:bg-[#E5A820] text-[#1E1B18] text-xs sm:text-sm font-semibold disabled:opacity-40"
                 >
-                  <span className="truncate">Registrar pago ({formatCOP(totalDraftPayment)})</span>
+                  <span className="truncate">
+                    {submitting
+                      ? 'Registrando...'
+                      : `Registrar pago (${formatCOP(totalDraftPayment)})`}
+                  </span>
                 </button>
               </div>
             </>

@@ -1,121 +1,781 @@
-/**
- * Security Rule Verification Scenarios (Dirty Dozen Payloads)
- * Documents expected PERMISSION_DENIED assertions for Firestore Security Rules.
- */
-export interface SecurityTestCase {
-  id: string;
-  title: string;
-  operation: 'get' | 'list' | 'create' | 'update' | 'delete';
-  path: string;
-  auth: { uid: string; email?: string; email_verified?: boolean } | null;
-  payload?: Record<string, unknown>;
-  expected: 'PERMISSION_DENIED';
+import test, { after, before, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  assertFails,
+  assertSucceeds,
+  initializeTestEnvironment,
+  type RulesTestEnvironment,
+} from '@firebase/rules-unit-testing';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+
+const PROJECT_ID = 'comandero-security-test';
+const HAS_EMULATOR = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
+const SKIP_MSG = HAS_EMULATOR
+  ? false
+  : 'Requiere Firebase Firestore Emulator Suite (FIRESTORE_EMULATOR_HOST)';
+
+let testEnv: RulesTestEnvironment | null = null;
+
+function verifiedCtx(uid: string) {
+  if (!testEnv) throw new Error('Test environment not initialized');
+  return testEnv.authenticatedContext(uid, { email_verified: true });
 }
 
-export const DIRTY_DOZEN_TESTS: SecurityTestCase[] = [
-  {
-    id: 'DD-01',
-    title: 'Unauthenticated order read',
-    operation: 'get',
-    path: '/restaurants/rest_1/orders/ord_1',
-    auth: null,
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-02',
-    title: 'Unverified email spoofing admin write',
-    operation: 'create',
-    path: '/restaurants/rest_1',
-    auth: { uid: 'u_spoof', email: 'djbtorreglosa@gmail.com', email_verified: false },
-    payload: { id: 'rest_1', ownerId: 'u_spoof', name: 'Spoof' },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-03',
-    title: 'Shadow field injection on product create',
-    operation: 'create',
-    path: '/restaurants/rest_1/products/prod_1',
-    auth: { uid: 'u_admin', email_verified: true },
-    payload: { id: 'prod_1', restaurantId: 'rest_1', name: 'Arepa', isVerified: true },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-04',
-    title: 'Cross-tenant order list query',
-    operation: 'list',
-    path: '/restaurants/rest_2/orders',
-    auth: { uid: 'u_rest1_waiter', email_verified: true },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-05',
-    title: 'Waiter modifying product price',
-    operation: 'update',
-    path: '/restaurants/rest_1/products/prod_1',
-    auth: { uid: 'u_waiter', email_verified: true },
-    payload: { price: 100 },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-06',
-    title: 'Waiter escalating own role to admin',
-    operation: 'update',
-    path: '/restaurants/rest_1/members/u_waiter',
-    auth: { uid: 'u_waiter', email_verified: true },
-    payload: { role: 'admin' },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-07',
-    title: 'Modifying closed cash closure record',
-    operation: 'update',
-    path: '/restaurants/rest_1/cashSessions/cs_closed',
-    auth: { uid: 'u_admin', email_verified: true },
-    payload: { countedCash: 999999 },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-08',
-    title: 'Waiter modifying already paid order',
-    operation: 'update',
-    path: '/restaurants/rest_1/orders/ord_paid',
-    auth: { uid: 'u_waiter', email_verified: true },
-    payload: { total: 0 },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-09',
-    title: 'Path ID poisoning with invalid characters',
-    operation: 'create',
-    path: '/restaurants/rest_1/tables/bad$id',
-    auth: { uid: 'u_admin', email_verified: true },
-    payload: { id: 'bad$id' },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-10',
-    title: 'Reading another user private PII document',
-    operation: 'get',
-    path: '/users/u_victim/private/info',
-    auth: { uid: 'u_attacker', email_verified: true },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-11',
-    title: 'Client timestamp forgery on order create',
-    operation: 'create',
-    path: '/restaurants/rest_1/orders/ord_fake_time',
-    auth: { uid: 'u_waiter', email_verified: true },
-    payload: { createdAt: '2020-01-01T00:00:00Z' },
-    expected: 'PERMISSION_DENIED',
-  },
-  {
-    id: 'DD-12',
-    title: 'Consuming revoked invitation code',
-    operation: 'create',
-    path: '/restaurants/rest_1/members/u_attacker',
-    auth: { uid: 'u_attacker', email_verified: true },
-    payload: { uid: 'u_attacker', role: 'admin', inviteCode: 'revoked_code' },
-    expected: 'PERMISSION_DENIED',
-  },
-];
+function unverifiedCtx(uid: string) {
+  if (!testEnv) throw new Error('Test environment not initialized');
+  return testEnv.authenticatedContext(uid, { email_verified: false });
+}
+
+function buildRestaurantDoc(id: string, ownerId: string, plan: 'free' | 'premium' = 'free') {
+  return {
+    id,
+    ownerId,
+    name: `Restaurante ${id}`,
+    currency: 'COP',
+    taxRate: 0,
+    incRate: 8,
+    suggestedTipRate: 10,
+    printFormat: '80mm',
+    plan,
+    zones: [{ id: 'z1', name: 'Salón' }],
+    paymentMethods: [{ id: 'pm_cash', name: 'Efectivo', enabled: true, isCash: true }],
+    categories: [{ id: 'cat_1', name: 'Platos' }],
+    version: 1,
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  };
+}
+
+function buildOrderDoc(
+  restaurantId: string,
+  orderId: string,
+  overrides: Record<string, unknown> = {}
+) {
+  return {
+    id: orderId,
+    restaurantId,
+    orderNumber: 101,
+    orderType: 'dine_in',
+    status: 'pending',
+    items: [
+      {
+        itemId: 'itm_1',
+        productId: 'prod_1',
+        productName: 'Bandeja',
+        unitPrice: 30000,
+        quantity: 1,
+        addons: [],
+        batchNumber: 1,
+        kitchenStatus: 'pending',
+      },
+    ],
+    subtotal: 30000,
+    discount: 0,
+    tax: 2400,
+    tip: 0,
+    total: 32400,
+    paidAmount: 0,
+    payments: [],
+    waiterId: 'u_waiter',
+    waiterName: 'Mesero Uno',
+    openedAtMs: Date.now() - 60000,
+    version: 1,
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+    ...overrides,
+  };
+}
+
+async function seedFixtures() {
+  if (!testEnv) return;
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const now = Timestamp.now();
+    const future = Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
+    const past = Timestamp.fromMillis(Date.now() - 60 * 60 * 1000);
+
+    // Platform Admin registry
+    await setDoc(doc(db, 'admins', 'u_platform'), {
+      role: 'platform_admin',
+      status: 'active',
+    });
+
+    // Two isolated tenants
+    await setDoc(doc(db, 'restaurants', 'rest_1'), buildRestaurantDoc('rest_1', 'u_admin', 'free'));
+    await setDoc(doc(db, 'restaurants', 'rest_2'), buildRestaurantDoc('rest_2', 'u_r2_admin', 'free'));
+
+    // Members of rest_1
+    await setDoc(doc(db, 'restaurants', 'rest_1', 'members', 'u_admin'), {
+      uid: 'u_admin',
+      restaurantId: 'rest_1',
+      displayName: 'Admin R1',
+      role: 'admin',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await setDoc(doc(db, 'restaurants', 'rest_1', 'members', 'u_waiter'), {
+      uid: 'u_waiter',
+      restaurantId: 'rest_1',
+      displayName: 'Mesero R1',
+      role: 'mesero',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await setDoc(doc(db, 'restaurants', 'rest_1', 'members', 'u_kitchen'), {
+      uid: 'u_kitchen',
+      restaurantId: 'rest_1',
+      displayName: 'Cocina R1',
+      role: 'cocina',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await setDoc(doc(db, 'restaurants', 'rest_1', 'members', 'u_cashier'), {
+      uid: 'u_cashier',
+      restaurantId: 'rest_1',
+      displayName: 'Caja R1',
+      role: 'cajero',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await setDoc(doc(db, 'restaurants', 'rest_1', 'members', 'u_revoked'), {
+      uid: 'u_revoked',
+      restaurantId: 'rest_1',
+      displayName: 'Ex Empleado',
+      role: 'mesero',
+      status: 'revoked',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Member of rest_2
+    await setDoc(doc(db, 'restaurants', 'rest_2', 'members', 'u_r2_admin'), {
+      uid: 'u_r2_admin',
+      restaurantId: 'rest_2',
+      displayName: 'Admin R2',
+      role: 'admin',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Private PII doc for victim
+    await setDoc(doc(db, 'users', 'u_victim', 'private', 'info'), {
+      uid: 'u_victim',
+      email: 'victim@example.com',
+      updatedAt: now,
+    });
+
+    // Catalog & Floor Plan in rest_1 & rest_2
+    await setDoc(doc(db, 'restaurants', 'rest_1', 'products', 'prod_1'), {
+      id: 'prod_1',
+      restaurantId: 'rest_1',
+      name: 'Arepa con Queso',
+      categoryId: 'cat_1',
+      price: 12000,
+      available: true,
+      favorite: true,
+      variants: [],
+      addons: [],
+      deleted: false,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await setDoc(doc(db, 'restaurants', 'rest_1', 'tables', 'tbl_1'), {
+      id: 'tbl_1',
+      restaurantId: 'rest_1',
+      zoneId: 'z1',
+      name: 'Mesa 1',
+      kind: 'table',
+      shape: 'square',
+      x: 40,
+      y: 40,
+      width: 96,
+      height: 96,
+      rotation: 0,
+      capacity: 4,
+      status: 'occupied',
+      currentOrderId: 'ord_pending',
+      deleted: false,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Orders in rest_1 & rest_2
+    await setDoc(
+      doc(db, 'restaurants', 'rest_1', 'orders', 'ord_pending'),
+      buildOrderDoc('rest_1', 'ord_pending', { status: 'pending' })
+    );
+    await setDoc(
+      doc(db, 'restaurants', 'rest_1', 'orders', 'ord_preparing'),
+      buildOrderDoc('rest_1', 'ord_preparing', { status: 'preparing' })
+    );
+    await setDoc(
+      doc(db, 'restaurants', 'rest_1', 'orders', 'ord_paid'),
+      buildOrderDoc('rest_1', 'ord_paid', {
+        status: 'paid',
+        paidAmount: 32400,
+        payments: [{ paymentId: 'pay_1', methodId: 'pm_cash', amount: 32400 }],
+        closedAtMs: Date.now() - 10000,
+      })
+    );
+    await setDoc(
+      doc(db, 'restaurants', 'rest_2', 'orders', 'ord_r2'),
+      buildOrderDoc('rest_2', 'ord_r2', { waiterId: 'u_r2_admin', status: 'pending' })
+    );
+
+    // Cash sessions
+    await setDoc(doc(db, 'restaurants', 'rest_1', 'cashSessions', 'cs_open'), {
+      id: 'cs_open',
+      restaurantId: 'rest_1',
+      status: 'open',
+      openedBy: 'u_cashier',
+      openedByName: 'Caja R1',
+      openedAtMs: Date.now() - 3600000,
+      initialBase: 100000,
+      movements: [],
+      expectedCash: 100000,
+      totalSales: 0,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await setDoc(doc(db, 'restaurants', 'rest_1', 'cashSessions', 'cs_closed'), {
+      id: 'cs_closed',
+      restaurantId: 'rest_1',
+      status: 'closed',
+      openedBy: 'u_cashier',
+      openedByName: 'Caja R1',
+      openedAtMs: Date.now() - 7200000,
+      initialBase: 100000,
+      movements: [],
+      expectedCash: 150000,
+      countedCash: 150000,
+      difference: 0,
+      totalSales: 50000,
+      closedBy: 'u_cashier',
+      closedByName: 'Caja R1',
+      closedAtMs: Date.now() - 60000,
+      version: 2,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Invitations (valid pending, revoked, expired, accepted)
+    await setDoc(doc(db, 'restaurants', 'rest_1', 'invitations', 'INV_VALID123456'), {
+      code: 'INV_VALID123456',
+      restaurantId: 'rest_1',
+      restaurantName: 'Restaurante rest_1',
+      role: 'mesero',
+      createdBy: 'u_admin',
+      status: 'pending',
+      expiresAt: future,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await setDoc(doc(db, 'restaurants', 'rest_1', 'invitations', 'INV_REVOKED1234'), {
+      code: 'INV_REVOKED1234',
+      restaurantId: 'rest_1',
+      restaurantName: 'Restaurante rest_1',
+      role: 'admin',
+      createdBy: 'u_admin',
+      status: 'revoked',
+      expiresAt: future,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await setDoc(doc(db, 'restaurants', 'rest_1', 'invitations', 'INV_EXPIRED1234'), {
+      code: 'INV_EXPIRED1234',
+      restaurantId: 'rest_1',
+      restaurantName: 'Restaurante rest_1',
+      role: 'mesero',
+      createdBy: 'u_admin',
+      status: 'pending',
+      expiresAt: past,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+}
+
+before(async () => {
+  if (!HAS_EMULATOR) return;
+  const rulesPath = path.resolve(import.meta.dirname, 'firestore.rules');
+  const rules = fs.readFileSync(rulesPath, 'utf8');
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: { rules },
+  });
+});
+
+beforeEach(async () => {
+  if (!testEnv) return;
+  await testEnv.clearFirestore();
+  await seedFixtures();
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+test('DD-01: Deniega lectura anónima de pedidos', { skip: SKIP_MSG }, async () => {
+  const db = testEnv!.unauthenticatedContext().firestore();
+  await assertFails(getDoc(doc(db, 'restaurants', 'rest_1', 'orders', 'ord_pending')));
+});
+
+test('DD-02: Deniega escritura con correo sin verificar', { skip: SKIP_MSG }, async () => {
+  const db = unverifiedCtx('u_spoof').firestore();
+  await assertFails(
+    setDoc(doc(db, 'restaurants', 'rest_spoof'), {
+      ...buildRestaurantDoc('rest_spoof', 'u_spoof', 'free'),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test('DD-03: Deniega inyección de campos sombra en productos', { skip: SKIP_MSG }, async () => {
+  const db = verifiedCtx('u_admin').firestore();
+  await assertFails(
+    setDoc(doc(db, 'restaurants', 'rest_1', 'products', 'prod_shadow'), {
+      id: 'prod_shadow',
+      restaurantId: 'rest_1',
+      name: 'Arepa',
+      categoryId: 'cat_1',
+      price: 10000,
+      available: true,
+      favorite: false,
+      variants: [],
+      addons: [],
+      deleted: false,
+      isVerified: true,
+      version: 1,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test('DD-04: Refuerza aislamiento estricto entre restaurantes (rest_1 vs rest_2)', { skip: SKIP_MSG }, async () => {
+  const waiterDb = verifiedCtx('u_waiter').firestore();
+  const r2AdminDb = verifiedCtx('u_r2_admin').firestore();
+
+  await assertFails(
+    getDocs(query(collection(waiterDb, 'restaurants', 'rest_2', 'orders'), where('restaurantId', '==', 'rest_2')))
+  );
+  await assertFails(getDoc(doc(waiterDb, 'restaurants', 'rest_2', 'orders', 'ord_r2')));
+  await assertFails(getDoc(doc(r2AdminDb, 'restaurants', 'rest_1', 'orders', 'ord_pending')));
+  await assertFails(
+    updateDoc(doc(r2AdminDb, 'restaurants', 'rest_1', 'products', 'prod_1'), {
+      price: 1,
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test('REQ-01/02: Admin de restaurante NO puede autoasignarse plan premium; solo Platform Admin puede', { skip: SKIP_MSG }, async () => {
+  const adminDb = verifiedCtx('u_admin').firestore();
+  const platformDb = verifiedCtx('u_platform').firestore();
+
+  // Admin creating a restaurant with plan: 'premium' directly must fail
+  const batch = writeBatch(adminDb);
+  batch.set(doc(adminDb, 'restaurants', 'rest_new'), {
+    ...buildRestaurantDoc('rest_new', 'u_admin', 'premium'),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(adminDb, 'restaurants', 'rest_new', 'members', 'u_admin'), {
+    uid: 'u_admin',
+    restaurantId: 'rest_new',
+    displayName: 'Admin R1',
+    role: 'admin',
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  await assertFails(batch.commit());
+
+  // Restaurant admin updating existing restaurant plan to 'premium' must fail
+  await assertFails(
+    updateDoc(doc(adminDb, 'restaurants', 'rest_1'), {
+      plan: 'premium',
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Regular admin cannot create or promote /admins/{uid}
+  await assertFails(
+    setDoc(doc(adminDb, 'admins', 'u_admin'), { role: 'platform_admin', status: 'active' })
+  );
+
+  // Verified platform admin CAN update plan on restaurant
+  await assertSucceeds(
+    updateDoc(doc(platformDb, 'restaurants', 'rest_1'), {
+      plan: 'premium',
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test('DD-05/06: Mesero NO puede alterar precios ni escalar su rol a admin', { skip: SKIP_MSG }, async () => {
+  const waiterDb = verifiedCtx('u_waiter').firestore();
+
+  await assertFails(
+    updateDoc(doc(waiterDb, 'restaurants', 'rest_1', 'products', 'prod_1'), {
+      price: 100,
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  await assertFails(
+    updateDoc(doc(waiterDb, 'restaurants', 'rest_1', 'members', 'u_waiter'), {
+      role: 'admin',
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  await assertFails(
+    updateDoc(doc(waiterDb, 'restaurants', 'rest_1', 'orders', 'ord_pending'), {
+      discount: 10000,
+      total: 22400,
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test('REQ-04: Cocina solo avanza estado autorizado y no altera precios, items ni pagos', { skip: SKIP_MSG }, async () => {
+  const kitchenDb = verifiedCtx('u_kitchen').firestore();
+
+  // Authorized preparation transition + table status update
+  await assertSucceeds(
+    updateDoc(doc(kitchenDb, 'restaurants', 'rest_1', 'orders', 'ord_pending'), {
+      status: 'preparing',
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    updateDoc(doc(kitchenDb, 'restaurants', 'rest_1', 'tables', 'tbl_1'), {
+      status: 'preparing',
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Forbidden: kitchen altering item quantities/prices or discount or marking paid
+  await assertFails(
+    updateDoc(doc(kitchenDb, 'restaurants', 'rest_1', 'orders', 'ord_preparing'), {
+      status: 'ready',
+      subtotal: 0,
+      total: 0,
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(kitchenDb, 'restaurants', 'rest_1', 'orders', 'ord_preparing'), {
+      status: 'paid',
+      paidAmount: 32400,
+      closedAtMs: Date.now(),
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test('DD-07/08 & REQ-05: Pedidos pagados y cajas cerradas son inmutables; ajustes solo append-only por admin', { skip: SKIP_MSG }, async () => {
+  const adminDb = verifiedCtx('u_admin').firestore();
+  const waiterDb = verifiedCtx('u_waiter').firestore();
+  const cashierDb = verifiedCtx('u_cashier').firestore();
+
+  // Direct edits on closed cash session or paid order must fail even for admin
+  await assertFails(
+    updateDoc(doc(adminDb, 'restaurants', 'rest_1', 'cashSessions', 'cs_closed'), {
+      countedCash: 999999,
+      version: 3,
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(waiterDb, 'restaurants', 'rest_1', 'orders', 'ord_paid'), {
+      total: 0,
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(adminDb, 'restaurants', 'rest_1', 'orders', 'ord_paid'), {
+      discount: 5000,
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Admin CAN append an auditable adjustment on paid order & closed cash session
+  await assertSucceeds(
+    setDoc(doc(adminDb, 'restaurants', 'rest_1', 'orders', 'ord_paid', 'adjustments', 'adj_1'), {
+      id: 'adj_1',
+      restaurantId: 'rest_1',
+      orderId: 'ord_paid',
+      type: 'refund',
+      amountDelta: -5000,
+      reason: 'Devolución parcial por demora',
+      createdBy: 'u_admin',
+      createdByName: 'Admin R1',
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    setDoc(doc(adminDb, 'restaurants', 'rest_1', 'cashSessions', 'cs_closed', 'adjustments', 'cadj_1'), {
+      id: 'cadj_1',
+      restaurantId: 'rest_1',
+      cashSessionId: 'cs_closed',
+      type: 'cash_correction',
+      amountDelta: -2000,
+      reason: 'Billete falso detectado en arqueo',
+      createdBy: 'u_admin',
+      createdByName: 'Admin R1',
+      createdAt: serverTimestamp(),
+    })
+  );
+
+  // Cashier cannot create adjustment; nobody can update or delete an adjustment
+  await assertFails(
+    setDoc(doc(cashierDb, 'restaurants', 'rest_1', 'orders', 'ord_paid', 'adjustments', 'adj_2'), {
+      id: 'adj_2',
+      restaurantId: 'rest_1',
+      orderId: 'ord_paid',
+      type: 'refund',
+      amountDelta: -5000,
+      reason: 'Intento sin permiso',
+      createdBy: 'u_cashier',
+      createdByName: 'Caja R1',
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    deleteDoc(doc(adminDb, 'restaurants', 'rest_1', 'orders', 'ord_paid', 'adjustments', 'adj_1'))
+  );
+});
+
+test('DD-09/10/11: Bloquea ID inválido, lectura de PII ajena y falsificación de timestamp', { skip: SKIP_MSG }, async () => {
+  const adminDb = verifiedCtx('u_admin').firestore();
+  const attackerDb = verifiedCtx('u_attacker').firestore();
+  const waiterDb = verifiedCtx('u_waiter').firestore();
+
+  await assertFails(
+    setDoc(doc(adminDb, 'restaurants', 'rest_1', 'tables', 'bad$id'), {
+      id: 'bad$id',
+      restaurantId: 'rest_1',
+      zoneId: 'z1',
+      name: 'Mesa Mala',
+      kind: 'table',
+      shape: 'square',
+      x: 10,
+      y: 10,
+      width: 96,
+      height: 96,
+      rotation: 0,
+      capacity: 4,
+      status: 'available',
+      deleted: false,
+      version: 1,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  await assertFails(getDoc(doc(attackerDb, 'users', 'u_victim', 'private', 'info')));
+
+  await assertFails(
+    setDoc(doc(waiterDb, 'restaurants', 'rest_1', 'orders', 'ord_fake_time'), {
+      ...buildOrderDoc('rest_1', 'ord_fake_time', { status: 'open' }),
+      createdAt: Timestamp.fromMillis(1577836800000),
+      updatedAt: Timestamp.fromMillis(1577836800000),
+    })
+  );
+});
+
+test('DD-12 & REQ-07/08: Invitaciones de un solo uso con vencimiento y revocación inmediata', { skip: SKIP_MSG }, async () => {
+  const attackerDb = verifiedCtx('u_attacker').firestore();
+  const revokedDb = verifiedCtx('u_revoked').firestore();
+  const joinerDb = verifiedCtx('u_new_waiter').firestore();
+
+  // Revoked member cannot read restaurant data
+  await assertFails(getDoc(doc(revokedDb, 'restaurants', 'rest_1', 'orders', 'ord_pending')));
+
+  // Consuming revoked or expired invitation must fail
+  for (const [badCode, role] of [
+    ['INV_REVOKED1234', 'admin'],
+    ['INV_EXPIRED1234', 'mesero'],
+  ] as const) {
+    const badBatch = writeBatch(attackerDb);
+    badBatch.set(doc(attackerDb, 'restaurants', 'rest_1', 'members', 'u_attacker'), {
+      uid: 'u_attacker',
+      restaurantId: 'rest_1',
+      displayName: 'Atacante',
+      role,
+      status: 'active',
+      inviteCode: badCode,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    badBatch.update(doc(attackerDb, 'restaurants', 'rest_1', 'invitations', badCode), {
+      status: 'accepted',
+      acceptedBy: 'u_attacker',
+      updatedAt: serverTimestamp(),
+    });
+    await assertFails(badBatch.commit());
+  }
+
+  // Valid pending invitation atomic accept with matching role succeeds ONCE
+  const okBatch = writeBatch(joinerDb);
+  okBatch.set(doc(joinerDb, 'restaurants', 'rest_1', 'members', 'u_new_waiter'), {
+    uid: 'u_new_waiter',
+    restaurantId: 'rest_1',
+    displayName: 'Mesero Nuevo',
+    role: 'mesero',
+    status: 'active',
+    inviteCode: 'INV_VALID123456',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  okBatch.update(doc(joinerDb, 'restaurants', 'rest_1', 'invitations', 'INV_VALID123456'), {
+    status: 'accepted',
+    acceptedBy: 'u_new_waiter',
+    updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(okBatch.commit());
+
+  // Reusing the same invitation must fail
+  const reuseBatch = writeBatch(attackerDb);
+  reuseBatch.set(doc(attackerDb, 'restaurants', 'rest_1', 'members', 'u_attacker'), {
+    uid: 'u_attacker',
+    restaurantId: 'rest_1',
+    displayName: 'Reutilizador',
+    role: 'mesero',
+    status: 'active',
+    inviteCode: 'INV_VALID123456',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  reuseBatch.update(doc(attackerDb, 'restaurants', 'rest_1', 'invitations', 'INV_VALID123456'), {
+    status: 'accepted',
+    acceptedBy: 'u_attacker',
+    updatedAt: serverTimestamp(),
+  });
+  await assertFails(reuseBatch.commit());
+});
+
+test('FASE-2: Permite salesByMethod/appliedPaymentIds en caja y ivaTax/incTax en pedidos válidos; rechaza montos negativos', { skip: SKIP_MSG }, async () => {
+  const cashierDb = verifiedCtx('u_cashier').firestore();
+
+  await assertSucceeds(
+    updateDoc(doc(cashierDb, 'restaurants', 'rest_1', 'orders', 'ord_pending'), {
+      discount: 0,
+      ivaTax: 2400,
+      incTax: 0,
+      tax: 2400,
+      tip: 0,
+      total: 32400,
+      paidAmount: 32400,
+      payments: [
+        {
+          paymentId: 'pay_1',
+          methodId: 'efectivo',
+          methodName: 'Efectivo',
+          amount: 32400,
+          receivedAmount: 35000,
+          changeAmount: 2600,
+          tipAmount: 0,
+          paidAtMs: Date.now(),
+          cashierId: 'u_cashier',
+          cashierName: 'Caja R1',
+        },
+      ],
+      status: 'paid',
+      closedAtMs: Date.now(),
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    updateDoc(doc(cashierDb, 'restaurants', 'rest_1', 'cashSessions', 'cs_open'), {
+      expectedCash: 82400,
+      totalSales: 32400,
+      salesByMethod: { Efectivo: 32400 },
+      appliedPaymentIds: ['pay_1'],
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  await assertFails(
+    updateDoc(doc(cashierDb, 'restaurants', 'rest_1', 'cashSessions', 'cs_open'), {
+      totalSales: 1000,
+      version: 3,
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test('FASE-5: Protege campos comerciales en restaurante y aísla a platform_admin de pedidos/caja del restaurante', { skip: SKIP_MSG }, async () => {
+  const adminDb = verifiedCtx('u_admin').firestore();
+  const platformDb = verifiedCtx('u_platform').firestore();
+
+  await assertFails(
+    updateDoc(doc(adminDb, 'restaurants', 'rest_1'), {
+      adFreePermanent: true,
+      maxDevices: 5,
+      version: 2,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Platform admin cannot read restaurant operational orders or cashSessions
+  await assertFails(getDoc(doc(platformDb, 'restaurants', 'rest_1', 'orders', 'ord_pending')));
+  await assertFails(getDoc(doc(platformDb, 'restaurants', 'rest_1', 'cashSessions', 'cs_open')));
+
+  // Platform admin CAN update commercial metadata
+  await assertSucceeds(
+    updateDoc(doc(platformDb, 'restaurants', 'rest_1'), {
+      adFreePermanent: true,
+      maxDevices: 5,
+      proExpiresAtMs: Date.now() + 30 * 86400000,
+      version: 3,
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+

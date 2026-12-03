@@ -2,12 +2,16 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
+import { setPwaOfflineReady, setPwaUpdateAvailable } from './services/pwaUpdater';
 
-// Safe PWA Service Worker registration with automatic update handling
-registerSW({
+// Prompt-based PWA Service Worker registration: never force-reloads mid-order or mid-checkout
+const updateSW = registerSW({
   immediate: true,
-  onRegisteredSW() {
-    // SW registered for offline capability without wiping pending IndexedDB outbox
+  onNeedRefresh() {
+    setPwaUpdateAvailable(updateSW);
+  },
+  onOfflineReady() {
+    setPwaOfflineReady();
   },
 });
 

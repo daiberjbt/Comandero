@@ -12,10 +12,10 @@ interface AdBannerProps {
  * Shown ONLY on non-critical screens until permanently unlocked via the 30.000 COP payment.
  */
 export const AdBanner: React.FC<AdBannerProps> = ({ slotIndex = 0 }) => {
-  const { restaurant } = useComandero();
+  const { adFreeVerified, entitlement } = useComandero();
   const [dismissed, setDismissed] = useState(false);
 
-  if (restaurant.plan === 'premium' || dismissed) return null;
+  if (entitlement.adFreeActive || adFreeVerified || dismissed) return null;
 
   const copy =
     slotIndex % 2 === 0

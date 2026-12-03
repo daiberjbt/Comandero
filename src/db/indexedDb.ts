@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { APP_CONFIG } from '../config/appConfig';
+import { recordOutboxCoalesced } from '../services/firebaseMetrics';
 import type {
   CashSession,
   MenuProduct,
@@ -13,6 +14,7 @@ import type {
   ThemeMode,
   UserRole,
 } from '../types/models';
+import { generateLocalId } from '../utils/currency';
 import {
   createDefaultProducts,
   createDefaultRestaurant,
@@ -65,11 +67,75 @@ interface ComanderoDBSchema extends DBSchema {
   outbox: {
     key: string;
     value: OutboxOp;
-    indexes: { 'by-created': number };
+    indexes: { 'by-created': number; 'by-tenant': string };
   };
   conflicts: {
     key: string;
     value: SyncConflict;
+    indexes: { 'by-tenant': string };
+  };
+}
+
+export function makeTenantKey(restaurantId: string, uid?: string | null): string {
+  const cleanRest = restaurantId || LOCAL_RESTAURANT_ID;
+  const cleanUid = uid && uid.trim() ? uid.trim() : 'local';
+  return `${cleanRest}::${cleanUid}`;
+}
+
+export function orderSeqMetaKey(tenantKey: string): string {
+  return `nextOrderSeq::${tenantKey}`;
+}
+
+export function cloudSyncPausedMetaKey(uid: string): string {
+  return `cloudSyncPaused::${uid}`;
+}
+
+export function cloudKnownUnlinkedMetaKey(uid: string): string {
+  return `cloudKnownUnlinked::${uid}`;
+}
+
+export function onboardingCompletedMetaKey(uid: string): string {
+  return `onboardingCompleted::${uid}`;
+}
+
+export function canCoalesceOutboxOp(existing: OutboxOp, incoming: OutboxOp): boolean {
+  if (existing.failedPermanent || incoming.failedPermanent) return false;
+  if (existing.entityType !== incoming.entityType || existing.entityId !== incoming.entityId) {
+    return false;
+  }
+  if (existing.action !== incoming.action) return false;
+
+  // Standard upsert/delete coalescing for same entity without special atomic lock kind
+  if (!existing.meta?.kind && !incoming.meta?.kind) {
+    return true;
+  }
+
+  // Coalesce subsequent draft/order updates onto an unsent open_table_order op while preserving lock meta
+  if (
+    existing.entityType === 'order' &&
+    existing.meta?.kind === 'open_table_order' &&
+    incoming.action === 'upsert' &&
+    !incoming.meta?.kind
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function mergeCoalescedOutboxOp(existing: OutboxOp, incoming: OutboxOp): OutboxOp {
+  return {
+    ...incoming,
+    id: existing.id,
+    operationId: existing.operationId || incoming.operationId,
+    meta: existing.meta?.kind === 'open_table_order' ? existing.meta : incoming.meta,
+    baseVersion: existing.baseVersion,
+    createdAtMs: existing.createdAtMs,
+    retryCount: 0,
+    nextRetryAt: incoming.nextRetryAt,
+    lastError: undefined,
+    failedPermanent: undefined,
+    permanentReason: undefined,
   };
 }
 
@@ -78,7 +144,7 @@ let dbPromise: Promise<IDBPDatabase<ComanderoDBSchema>> | null = null;
 export function getDb(): Promise<IDBPDatabase<ComanderoDBSchema>> {
   if (!dbPromise) {
     dbPromise = openDB<ComanderoDBSchema>(APP_CONFIG.dbName, APP_CONFIG.dbVersion, {
-      upgrade(db) {
+      async upgrade(db, oldVersion, _newVersion, tx) {
         if (!db.objectStoreNames.contains('meta')) {
           db.createObjectStore('meta', { keyPath: 'key' });
         }
@@ -108,12 +174,59 @@ export function getDb(): Promise<IDBPDatabase<ComanderoDBSchema>> {
         if (!db.objectStoreNames.contains('invitations')) {
           db.createObjectStore('invitations', { keyPath: 'code' });
         }
+
         if (!db.objectStoreNames.contains('outbox')) {
           const store = db.createObjectStore('outbox', { keyPath: 'id' });
           store.createIndex('by-created', 'createdAtMs');
+          store.createIndex('by-tenant', 'tenantKey');
+        } else if (oldVersion < 2) {
+          const store = tx.objectStore('outbox');
+          if (!store.indexNames.contains('by-tenant')) {
+            store.createIndex('by-tenant', 'tenantKey');
+          }
+          let cursor = await store.openCursor();
+          while (cursor) {
+            const val = cursor.value as Partial<OutboxOp> & { payload?: { restaurantId?: string } };
+            if (!val.tenantKey) {
+              const rId = val.restaurantId || val.payload?.restaurantId || LOCAL_RESTAURANT_ID;
+              const uId = val.uid || 'local';
+              await cursor.update({
+                ...(val as OutboxOp),
+                restaurantId: rId,
+                uid: uId,
+                tenantKey: makeTenantKey(rId, uId),
+              });
+            }
+            cursor = await cursor.continue();
+          }
         }
+
         if (!db.objectStoreNames.contains('conflicts')) {
-          db.createObjectStore('conflicts', { keyPath: 'id' });
+          const store = db.createObjectStore('conflicts', { keyPath: 'id' });
+          store.createIndex('by-tenant', 'tenantKey');
+        } else if (oldVersion < 2) {
+          const store = tx.objectStore('conflicts');
+          if (!store.indexNames.contains('by-tenant')) {
+            store.createIndex('by-tenant', 'tenantKey');
+          }
+          let cursor = await store.openCursor();
+          while (cursor) {
+            const val = cursor.value as Partial<SyncConflict> & {
+              localSnapshot?: { restaurantId?: string };
+            };
+            if (!val.tenantKey) {
+              const rId =
+                val.restaurantId || val.localSnapshot?.restaurantId || LOCAL_RESTAURANT_ID;
+              const uId = val.uid || 'local';
+              await cursor.update({
+                ...(val as SyncConflict),
+                restaurantId: rId,
+                uid: uId,
+                tenantKey: makeTenantKey(rId, uId),
+              });
+            }
+            cursor = await cursor.continue();
+          }
         }
       },
     });
@@ -154,6 +267,7 @@ export interface LocalSnapshot {
   outbox: OutboxOp[];
   conflicts: SyncConflict[];
   activeRestaurantId: string;
+  tenantKey: string;
   localRole: UserRole;
   localUserName: string;
   theme: ThemeMode;
@@ -161,21 +275,77 @@ export interface LocalSnapshot {
   nextOrderNumber: number;
 }
 
-export async function ensureSeededAndLoad(): Promise<LocalSnapshot> {
+export interface LocalDeltaPayload {
+  restaurant?: RestaurantConfig;
+  tables?: TableNode[];
+  products?: MenuProduct[];
+  orders?: OrderRecord[];
+  cashSessions?: CashSession[];
+  conflicts?: SyncConflict[];
+  removeConflictIds?: string[];
+  outbox?: OutboxOp[];
+  outboxUpdatedForTenant?: boolean;
+  nextOrderNumber?: number;
+}
+
+export async function getOutboxForTenant(
+  restaurantId: string,
+  uid?: string | null
+): Promise<OutboxOp[]> {
   const db = await getDb();
-  let activeRestaurantId = await getMeta<string>('activeRestaurantId', LOCAL_RESTAURANT_ID);
+  const tenantKey = makeTenantKey(restaurantId, uid);
+  const rows = await db.getAllFromIndex('outbox', 'by-tenant', tenantKey);
+  return rows.sort((a, b) => a.createdAtMs - b.createdAtMs);
+}
+
+export async function retryPermanentOutboxOpsForTenant(
+  restaurantId: string,
+  uid?: string | null
+): Promise<OutboxOp[]> {
+  const db = await getDb();
+  const tenantKey = makeTenantKey(restaurantId, uid);
+  const tx = db.transaction('outbox', 'readwrite');
+  const rows = await tx.store.index('by-tenant').getAll(tenantKey);
+  const now = Date.now();
+  const updated: OutboxOp[] = [];
+  for (const op of rows) {
+    if (op.failedPermanent) {
+      const next: OutboxOp = {
+        ...op,
+        retryCount: 0,
+        nextRetryAt: now,
+        failedPermanent: false,
+        permanentReason: undefined,
+        lastError: undefined,
+      };
+      await tx.store.put(next);
+      updated.push(next);
+    } else {
+      updated.push(op);
+    }
+  }
+  await tx.done;
+  return updated.sort((a, b) => a.createdAtMs - b.createdAtMs);
+}
+
+export async function ensureSeededAndLoad(
+  explicitRestaurantId?: string,
+  uid?: string | null
+): Promise<LocalSnapshot> {
+  const db = await getDb();
+  let activeRestaurantId =
+    explicitRestaurantId || (await getMeta<string>('activeRestaurantId', LOCAL_RESTAURANT_ID));
+
   let restaurant = await db.get('restaurant', activeRestaurantId);
 
   if (!restaurant) {
-    const allRests = await db.getAll('restaurant');
-    if (allRests.length > 0) {
-      restaurant = allRests[0];
-      activeRestaurantId = restaurant.id;
-      await setMeta('activeRestaurantId', activeRestaurantId);
+    if (activeRestaurantId && !activeRestaurantId.startsWith('local_')) {
+      restaurant = createDefaultRestaurant(activeRestaurantId);
     } else {
-      restaurant = createDefaultRestaurant(LOCAL_RESTAURANT_ID);
-      const defaultTables = createDefaultTables(LOCAL_RESTAURANT_ID);
-      const defaultProducts = createDefaultProducts(LOCAL_RESTAURANT_ID);
+      const targetLocalId = activeRestaurantId || LOCAL_RESTAURANT_ID;
+      restaurant = createDefaultRestaurant(targetLocalId);
+      const defaultTables = createDefaultTables(targetLocalId);
+      const defaultProducts = createDefaultProducts(targetLocalId);
       const tx = db.transaction(['restaurant', 'tables', 'products', 'meta'], 'readwrite');
       await tx.objectStore('restaurant').put(restaurant);
       for (const t of defaultTables) {
@@ -184,12 +354,21 @@ export async function ensureSeededAndLoad(): Promise<LocalSnapshot> {
       for (const p of defaultProducts) {
         await tx.objectStore('products').put(p);
       }
-      await tx.objectStore('meta').put({ key: 'activeRestaurantId', value: LOCAL_RESTAURANT_ID });
-      await tx.objectStore('meta').put({ key: 'nextOrderNumber', value: 1 });
+      await tx.objectStore('meta').put({ key: 'activeRestaurantId', value: targetLocalId });
       await tx.done;
-      activeRestaurantId = LOCAL_RESTAURANT_ID;
+      activeRestaurantId = targetLocalId;
     }
   }
+
+  const tenantKey = makeTenantKey(activeRestaurantId, uid);
+  const seqMeta = await db.get('meta', orderSeqMetaKey(tenantKey));
+  const legacySeqMeta = await db.get('meta', 'nextOrderNumber');
+  const nextOrderNumber =
+    typeof seqMeta?.value === 'number' && seqMeta.value >= 1
+      ? seqMeta.value
+      : typeof legacySeqMeta?.value === 'number' && legacySeqMeta.value >= 1
+      ? legacySeqMeta.value
+      : 1;
 
   const [
     tables,
@@ -198,13 +377,12 @@ export async function ensureSeededAndLoad(): Promise<LocalSnapshot> {
     cashSessions,
     members,
     invitations,
-    outbox,
-    conflicts,
+    outboxRaw,
+    conflictsRaw,
     localRole,
     localUserName,
     theme,
     kitchenSoundEnabled,
-    nextOrderNumber,
   ] = await Promise.all([
     db.getAllFromIndex('tables', 'by-restaurant', activeRestaurantId),
     db.getAllFromIndex('products', 'by-restaurant', activeRestaurantId),
@@ -212,13 +390,12 @@ export async function ensureSeededAndLoad(): Promise<LocalSnapshot> {
     db.getAllFromIndex('cashSessions', 'by-restaurant', activeRestaurantId),
     db.getAll('members'),
     db.getAll('invitations'),
-    db.getAllFromIndex('outbox', 'by-created'),
-    db.getAll('conflicts'),
+    db.getAllFromIndex('outbox', 'by-tenant', tenantKey),
+    db.getAllFromIndex('conflicts', 'by-tenant', tenantKey),
     getMeta<UserRole>('localRole', 'admin'),
     getMeta<string>('localUserName', 'Administrador'),
     getMeta<ThemeMode>('theme', 'light'),
     getMeta<boolean>('kitchenSoundEnabled', true),
-    getMeta<number>('nextOrderNumber', 1),
   ]);
 
   return {
@@ -229,15 +406,138 @@ export async function ensureSeededAndLoad(): Promise<LocalSnapshot> {
     cashSessions: cashSessions.sort((a, b) => b.openedAtMs - a.openedAtMs),
     members: members.filter((m) => m.restaurantId === activeRestaurantId),
     invitations: invitations.filter((i) => i.restaurantId === activeRestaurantId),
-    outbox,
-    conflicts,
+    outbox: outboxRaw.sort((a, b) => a.createdAtMs - b.createdAtMs),
+    conflicts: conflictsRaw.sort((a, b) => b.createdAtMs - a.createdAtMs),
     activeRestaurantId,
+    tenantKey,
     localRole,
     localUserName,
     theme,
     kitchenSoundEnabled,
     nextOrderNumber,
   };
+}
+
+export interface AtomicMutationParams {
+  restaurant?: RestaurantConfig;
+  tables?: TableNode[];
+  products?: MenuProduct[];
+  orders?: OrderRecord[];
+  cashSessions?: CashSession[];
+  outboxOps?: Array<Omit<OutboxOp, 'id' | 'retryCount' | 'nextRetryAt' | 'createdAtMs'> & { id?: string }>;
+  removeOutboxIds?: string[];
+  conflicts?: SyncConflict[];
+  removeConflictIds?: string[];
+  meta?: Array<{ key: string; value: unknown }>;
+}
+
+/**
+ * Performs entity saves, outbox queueing (with coalescing), conflict updates, and metadata updates
+ * inside ONE single atomic IndexedDB readwrite transaction, returning the resulting delta & tenant outbox.
+ */
+export async function commitLocalMutation(params: AtomicMutationParams): Promise<{
+  tenantOutbox?: OutboxOp[];
+}> {
+  const db = await getDb();
+  const tx = db.transaction(
+    ['restaurant', 'tables', 'products', 'orders', 'cashSessions', 'outbox', 'conflicts', 'meta'],
+    'readwrite'
+  );
+
+  if (params.restaurant) {
+    await tx.objectStore('restaurant').put(params.restaurant);
+  }
+  if (params.tables) {
+    for (const t of params.tables) {
+      await tx.objectStore('tables').put(t);
+    }
+  }
+  if (params.products) {
+    for (const p of params.products) {
+      await tx.objectStore('products').put(p);
+    }
+  }
+  if (params.orders) {
+    for (const o of params.orders) {
+      await tx.objectStore('orders').put(o);
+    }
+  }
+  if (params.cashSessions) {
+    for (const s of params.cashSessions) {
+      await tx.objectStore('cashSessions').put(s);
+    }
+  }
+  if (params.removeOutboxIds) {
+    for (const id of params.removeOutboxIds) {
+      await tx.objectStore('outbox').delete(id);
+    }
+  }
+
+  let touchedTenantKey: string | undefined;
+  let coalescedCount = 0;
+
+  if (params.outboxOps && params.outboxOps.length > 0) {
+    const outboxStore = tx.objectStore('outbox');
+    const now = Date.now();
+    const cachedTenantOps = new Map<string, OutboxOp[]>();
+
+    for (const rawOp of params.outboxOps) {
+      touchedTenantKey = rawOp.tenantKey;
+      const op: OutboxOp = {
+        ...rawOp,
+        id: rawOp.id || generateLocalId('op'),
+        retryCount: 0,
+        nextRetryAt: now,
+        createdAtMs: now,
+      };
+      let existingForTenant = cachedTenantOps.get(op.tenantKey);
+      if (!existingForTenant) {
+        existingForTenant = await outboxStore.index('by-tenant').getAll(op.tenantKey);
+        cachedTenantOps.set(op.tenantKey, existingForTenant);
+      }
+
+      const matchIdx = existingForTenant.findIndex((item) => canCoalesceOutboxOp(item, op));
+      if (matchIdx >= 0) {
+        const merged = mergeCoalescedOutboxOp(existingForTenant[matchIdx], op);
+        await outboxStore.put(merged);
+        existingForTenant[matchIdx] = merged;
+        coalescedCount += 1;
+      } else {
+        await outboxStore.put(op);
+        existingForTenant.push(op);
+      }
+    }
+  }
+
+  if (params.removeConflictIds) {
+    for (const id of params.removeConflictIds) {
+      await tx.objectStore('conflicts').delete(id);
+    }
+  }
+  if (params.conflicts) {
+    for (const c of params.conflicts) {
+      await tx.objectStore('conflicts').put(c);
+    }
+  }
+  if (params.meta) {
+    for (const m of params.meta) {
+      await tx.objectStore('meta').put(m);
+    }
+  }
+
+  let tenantOutbox: OutboxOp[] | undefined;
+  if (touchedTenantKey) {
+    const rows = await tx.objectStore('outbox').index('by-tenant').getAll(touchedTenantKey);
+    tenantOutbox = rows.sort((a, b) => a.createdAtMs - b.createdAtMs);
+  }
+
+  await tx.done;
+
+  if (coalescedCount > 0) {
+    recordOutboxCoalesced(coalescedCount);
+  }
+
+  return { tenantOutbox };
 }
 
 export async function putRestaurantLocal(r: RestaurantConfig): Promise<void> {
@@ -285,23 +585,7 @@ export async function putInvitationLocal(i: RestaurantInvitation): Promise<void>
 }
 
 export async function enqueueOutboxOp(op: OutboxOp): Promise<void> {
-  const db = await getDb();
-  // Coalesce pending ops for the same entity if they are normal priority (not closed/paid orders)
-  const existing = await db.getAll('outbox');
-  const duplicate = existing.find(
-    (item) => item.entityType === op.entityType && item.entityId === op.entityId && item.action === op.action
-  );
-  if (duplicate) {
-    await db.put('outbox', {
-      ...op,
-      id: duplicate.id,
-      baseVersion: duplicate.baseVersion,
-      retryCount: 0,
-      nextRetryAt: Date.now(),
-    });
-  } else {
-    await db.put('outbox', op);
-  }
+  await commitLocalMutation({ outboxOps: [op] });
 }
 
 export async function removeOutboxOp(id: string): Promise<void> {
@@ -324,12 +608,61 @@ export async function removeConflictLocal(id: string): Promise<void> {
   await db.delete('conflicts', id);
 }
 
-export async function clearOutboxAndSwitchRestaurant(newRestaurantId: string): Promise<void> {
+export async function getPendingOutboxCountForTenant(
+  restaurantId: string,
+  uid?: string | null
+): Promise<number> {
   const db = await getDb();
-  const tx = db.transaction(['outbox', 'conflicts', 'meta'], 'readwrite');
-  await tx.objectStore('outbox').clear();
-  await tx.objectStore('conflicts').clear();
-  await tx.objectStore('meta').put({ key: 'activeRestaurantId', value: newRestaurantId });
+  const tenantKey = makeTenantKey(restaurantId, uid);
+  return db.countFromIndex('outbox', 'by-tenant', tenantKey);
+}
+
+export async function getAllPendingOutboxCount(): Promise<number> {
+  const db = await getDb();
+  return db.count('outbox');
+}
+
+export async function getOrCreateDeviceId(): Promise<string> {
+  const existing = await getMeta<string>('deviceId', '');
+  if (existing && /^[a-zA-Z0-9_-]{8,128}$/.test(existing)) {
+    return existing;
+  }
+  const created = generateLocalId('dev');
+  await setMeta('deviceId', created);
+  return created;
+}
+
+export async function switchActiveTenantContext(newRestaurantId: string): Promise<void> {
+  await setMeta('activeRestaurantId', newRestaurantId);
+}
+
+export async function deactivateRevokedTenant(revokedRestaurantId: string): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction(
+    ['restaurant', 'tables', 'products', 'orders', 'cashSessions', 'members', 'invitations', 'meta'],
+    'readwrite'
+  );
+
+  if (revokedRestaurantId && !revokedRestaurantId.startsWith('local_')) {
+    await tx.objectStore('restaurant').delete(revokedRestaurantId);
+
+    const tableKeys = await tx.objectStore('tables').index('by-restaurant').getAllKeys(revokedRestaurantId);
+    for (const k of tableKeys) await tx.objectStore('tables').delete(k);
+
+    const prodKeys = await tx.objectStore('products').index('by-restaurant').getAllKeys(revokedRestaurantId);
+    for (const k of prodKeys) await tx.objectStore('products').delete(k);
+
+    const ordKeys = await tx.objectStore('orders').index('by-restaurant').getAllKeys(revokedRestaurantId);
+    for (const k of ordKeys) await tx.objectStore('orders').delete(k);
+
+    const csKeys = await tx.objectStore('cashSessions').index('by-restaurant').getAllKeys(revokedRestaurantId);
+    for (const k of csKeys) await tx.objectStore('cashSessions').delete(k);
+  }
+
+  await tx.objectStore('members').clear();
+  await tx.objectStore('invitations').clear();
+  await tx.objectStore('meta').put({ key: 'activeRestaurantId', value: LOCAL_RESTAURANT_ID });
+  await tx.objectStore('meta').put({ key: 'localRole', value: 'mesero' });
   await tx.done;
 }
 

@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { ChevronRight, ClipboardList, Plus, ShoppingBag } from 'lucide-react';
+import { ChevronRight, ClipboardList, Clock, Plus, ShoppingBag } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
 import type { OrderRecord, TableStatus } from '../types/models';
 import { formatCOP } from '../utils/currency';
@@ -21,7 +21,7 @@ export const OrdersView: React.FC<{
   onNavigate: (tab: NavTab) => void;
   onOpenConflicts: () => void;
 }> = ({ onOpenOrder, onQuickDirectOrder, onNavigate, onOpenConflicts }) => {
-  const { orders, tables } = useComandero();
+  const { orders, tables, isCloudLinked, pendingEntityIds } = useComandero();
 
   const activeOrders = useMemo(() => {
     return orders
@@ -73,6 +73,7 @@ export const OrdersView: React.FC<{
             {activeOrders.map((ord) => {
               const linkedTable = ord.tableId ? tableMap.get(ord.tableId) : undefined;
               const statusText = getOrderDisplayStatus(ord, linkedTable?.status);
+              const isPendingSync = isCloudLinked && pendingEntityIds.has(ord.id);
               const label =
                 ord.tableName ||
                 (ord.orderType === 'takeaway'
@@ -87,9 +88,17 @@ export const OrdersView: React.FC<{
                 >
                   <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
                     <ClipboardList className="w-5 h-5 text-[#1C1917] dark:text-[#F4EFE6] shrink-0" />
-                    <span className="font-semibold text-sm sm:text-[15px] text-[#1C1917] dark:text-[#F4EFE6] truncate">
-                      {label}
-                    </span>
+                    <div className="min-w-0">
+                      <span className="font-semibold text-sm sm:text-[15px] text-[#1C1917] dark:text-[#F4EFE6] truncate block">
+                        {label}
+                      </span>
+                      {isPendingSync && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#92400E] dark:text-amber-300">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>Por subir a la nube</span>
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <span
