@@ -101,6 +101,35 @@ function ComanderoAppShell() {
     setCheckoutOrderId(id);
   }, []);
 
+  const allowedTabs = getAllowedTabsForRole(role);
+  const effectiveTab: NavTab =
+    activeTab === 'platform_admin' && isPlatformAdmin
+      ? 'platform_admin'
+      : allowedTabs.includes(activeTab)
+      ? activeTab
+      : getDefaultTabForRole(role);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !ready || !authReady || !firebaseUser || !emailVerified) return;
+    if (effectiveTab === 'platform_admin' && isPlatformAdmin) {
+      if (window.location.pathname !== '/platform-admin') {
+        window.history.replaceState(null, '', '/platform-admin');
+      }
+    } else if (window.location.pathname === '/platform-admin' && !isPlatformAdmin) {
+      window.history.replaceState(null, '', '/');
+    }
+  }, [ready, authReady, firebaseUser, emailVerified, effectiveTab, isPlatformAdmin]);
+
+  const handleTabChange = useCallback((nextTab: NavTab) => {
+    setActiveTab(nextTab);
+    if (typeof window === 'undefined') return;
+    if (nextTab === 'platform_admin' && isPlatformAdmin) {
+      window.history.replaceState(null, '', '/platform-admin');
+    } else if (window.location.pathname === '/platform-admin') {
+      window.history.replaceState(null, '', '/');
+    }
+  }, [isPlatformAdmin]);
+
   if (!ready || !authReady) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F6F2EA] dark:bg-[#161412]">
@@ -123,35 +152,6 @@ function ComanderoAppShell() {
       </Suspense>
     );
   }
-
-  const allowedTabs = getAllowedTabsForRole(role);
-  const effectiveTab: NavTab =
-    activeTab === 'platform_admin' && isPlatformAdmin
-      ? 'platform_admin'
-      : allowedTabs.includes(activeTab)
-      ? activeTab
-      : getDefaultTabForRole(role);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !authReady) return;
-    if (effectiveTab === 'platform_admin' && isPlatformAdmin) {
-      if (window.location.pathname !== '/platform-admin') {
-        window.history.replaceState(null, '', '/platform-admin');
-      }
-    } else if (window.location.pathname === '/platform-admin' && !isPlatformAdmin) {
-      window.history.replaceState(null, '', '/');
-    }
-  }, [authReady, effectiveTab, isPlatformAdmin]);
-
-  const handleTabChange = useCallback((nextTab: NavTab) => {
-    setActiveTab(nextTab);
-    if (typeof window === 'undefined') return;
-    if (nextTab === 'platform_admin') {
-      window.history.replaceState(null, '', '/platform-admin');
-    } else if (window.location.pathname === '/platform-admin') {
-      window.history.replaceState(null, '', '/');
-    }
-  }, []);
 
   const hasActiveOperation = Boolean(activeOrderId || checkoutOrderId);
 
