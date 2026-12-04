@@ -1,0 +1,82 @@
+name: Publicar reglas Firestore
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Escribe PUBLICAR para desplegar; cualquier otro valor solo verifica'
+        required: true
+        default: VERIFICAR
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: comandero-firestore-production
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: bun install --frozen-lockfile
+      - run: bun run lint:rules
+      - run: npx --yes firebase-tools emulators:exec --only firestore --project demo-comandero-qa --config firebase.qa.json "bun run test:rules"
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PROJECT_ID: gen-lang-client-0199498723
+      DATABASE_ID: ai-studio-0c9bf12b-1f60-4f9e-aeb7-368942529fcb
+      CONFIRM: ${{ inputs.confirm }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/659713266150/locations/global/workloadIdentityPools/comandero-github/providers/github
+          service_account: comandero-rules-deploy@gen-lang-client-0199498723.iam.gserviceaccount.com
+          token_format: access_token
+        id: auth
+      - name: Backup and validate existing release
+        env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          mkdir -p rules-backup
+          API="https://firebaserules.googleapis.com/v1"
+          RELEASE="projects/$PROJECT_ID/releases/cloud.firestore/$DATABASE_ID"
+          curl --fail-with-body --silent --show-error -H "Authorization: Bearer $ACCESS_TOKEN" "$API/$RELEASE" > rules-backup/release.json
+          RULESET=$(jq -er '.rulesetName' rules-backup/release.json)
+          curl --fail-with-body --silent --show-error -H "Authorization: Bearer $ACCESS_TOKEN" "$API/$RULESET" > rules-backup/ruleset.json
+          jq -e '.source.files | length > 0' rules-backup/ruleset.json > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firestore-rules-backup
+          path: rules-backup
+          retention-days: 30
+      - name: Publish only Comandero rules
+        if: inputs.confirm == 'PUBLICAR'
+        env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          API="https://firebaserules.googleapis.com/v1"
+          RELEASE="projects/$PROJECT_ID/releases/cloud.firestore/$DATABASE_ID"
+          jq -n --rawfile content firestore.rules '{source:{files:[{name:"firestore.rules",content:$content}]}}' > "$RUNNER_TEMP/rules.json"
+          NEW=$(curl --fail-with-body --silent --show-error -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' --data-binary @"$RUNNER_TEMP/rules.json" "$API/projects/$PROJECT_ID/rulesets" | jq -er '.name')
+          jq -n --arg name "$RELEASE" --arg ruleset "$NEW" '{release:{name:$name,rulesetName:$ruleset},updateMask:"rulesetName"}' > "$RUNNER_TEMP/release.json"
+          curl --fail-with-body --silent --show-error -X PATCH -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' --data-binary @"$RUNNER_TEMP/release.json" "$API/$RELEASE" > "$RUNNER_TEMP/result.json"
+          curl --fail-with-body --silent --show-error -H "Authorization: Bearer $ACCESS_TOKEN" "$API/$RELEASE" | jq -e --arg expected "$NEW" '.rulesetName == $expected'
