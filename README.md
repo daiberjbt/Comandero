@@ -1,0 +1,36 @@
+# Comandero
+
+PWA de gestión de restaurantes. React, TypeScript, Vite, IndexedDB, Firebase Auth y Firestore. El inicio de sesión y el plano interactivo de mesas se conservan.
+
+## Desarrollo y producción
+
+Requisitos: Node 22.13+ (preferiblemente última revisión de Node 22), Bun y Java 21 para el emulador.
+```sh
+bun install --frozen-lockfile
+bun run dev
+bun run lint
+bun run lint:rules
+bun run test
+bun run build
+bun run start
+```
+El servidor de producción requiere dist, PORT (por defecto 3000), LICENSE_SIGNING_PRIVATE_KEY persistente y PAYMENT_ENTITLEMENT_SECRET para el flujo heredado. Consulte .env.example. Nunca publicar claves privadas o .data. El alojamiento estático por sí solo no ejecuta Express. Configurar dominios autorizados de Firebase Auth, base nombrada, reglas e índices en el proyecto correcto. No desplegar reglas sin pruebas.
+
+## Pruebas aisladas
+```sh
+npx --yes firebase-tools emulators:exec --only firestore --project demo-comandero-qa --config firebase.qa.json "bun run test:rules"
+```
+No utiliza la base de clientes. Ejecutar CI antes de desplegar. La ausencia de emulador omite pruebas; no equivale a aprobación.
+
+## Bloqueo de lanzamiento
+La revisión del código en main encontró que server/licensingStore.ts sigue persistiendo en .data/licensing-store.json, con bloqueo en memoria; no es seguro para producción multi-instancia ni disco efímero. No vender licencias hasta migrar a un almacenamiento transaccional compartido y verificar migración, revocación y canje concurrente. No confundir los informes de AI Studio con el código publicado en GitHub. Usar una cuenta de servicio dedicada, sin credenciales en frontend. No conceder permisos al entorno de pruebas sobre datos reales.
+
+## Validación manual antes del lanzamiento
+- Registro, verificación, Google, recuperación, cierre de sesión y reapertura offline con sesión previamente validada.
+- Plano de mesas en celular/tablet/escritorio: arrastre, rotación, zoom, zonas, guardar y recargar.
+- Carta, variantes, pedidos directos y por mesa, cocina, transferencias, división, pagos, caja, comprobantes 58/80/carta, reportes, respaldo.
+- Cinco dispositivos con roles distintos, edición y cobro concurrentes, pérdida de conexión, reconexión, revocación y vencimiento; sin duplicados ni pérdida de operaciones.
+- Instalar PWA, recargar offline, actualizar sin interrumpir operaciones; probar Android/iOS y escritorio.
+- Medir lecturas/escrituras y latencia con cuentas de prueba, no datos de clientes.
+- Confirmar acceso administrativo y rechazo de cuentas no autorizadas.
+- Comprobantes internos: no equivalen a factura electrónica DIAN.

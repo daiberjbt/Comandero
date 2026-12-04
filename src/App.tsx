@@ -115,7 +115,7 @@ function ComanderoAppShell() {
       if (window.location.pathname !== '/platform-admin') {
         window.history.replaceState(null, '', '/platform-admin');
       }
-    } else if (window.location.pathname === '/platform-admin' && !isPlatformAdmin) {
+    } else if (window.location.pathname === '/platform-admin') {
       window.history.replaceState(null, '', '/');
     }
   }, [ready, authReady, firebaseUser, emailVerified, effectiveTab, isPlatformAdmin]);
@@ -168,38 +168,38 @@ function ComanderoAppShell() {
           <FloorPlanView
             onOpenOrder={setActiveOrderId}
             onOpenCheckout={setCheckoutOrderId}
-            onNavigate={setActiveTab}
+            onNavigate={handleTabChange}
             onOpenConflicts={openConflicts}
           />
         )}
         {effectiveTab === 'products' && (
-          <MenuManagerView onNavigate={setActiveTab} onOpenConflicts={openConflicts} />
+          <MenuManagerView onNavigate={handleTabChange} onOpenConflicts={openConflicts} />
         )}
         {effectiveTab === 'orders' && (
           <OrdersView
             onOpenOrder={setActiveOrderId}
             onQuickDirectOrder={handleQuickDirectOrder}
-            onNavigate={setActiveTab}
+            onNavigate={handleTabChange}
             onOpenConflicts={openConflicts}
           />
         )}
         {effectiveTab === 'invoices' && (
-          <InvoicesView onNavigate={setActiveTab} onOpenConflicts={openConflicts} />
+          <InvoicesView onNavigate={handleTabChange} onOpenConflicts={openConflicts} />
         )}
         {effectiveTab === 'kitchen' && (
-          <KitchenView onNavigate={setActiveTab} onOpenConflicts={openConflicts} />
+          <KitchenView onNavigate={handleTabChange} onOpenConflicts={openConflicts} />
         )}
         {effectiveTab === 'cash' && (
-          <CashRegisterView onNavigate={setActiveTab} onOpenConflicts={openConflicts} />
+          <CashRegisterView onNavigate={handleTabChange} onOpenConflicts={openConflicts} />
         )}
         {effectiveTab === 'reports' && (
-          <ReportsView onNavigate={setActiveTab} onOpenConflicts={openConflicts} />
+          <ReportsView onNavigate={handleTabChange} onOpenConflicts={openConflicts} />
         )}
         {effectiveTab === 'settings' && (
-          <SettingsView onNavigate={setActiveTab} onOpenConflicts={openConflicts} />
+          <SettingsView onNavigate={handleTabChange} onOpenConflicts={openConflicts} />
         )}
         {effectiveTab === 'platform_admin' && isPlatformAdmin && (
-          <PlatformAdminView onNavigate={setActiveTab} onOpenConflicts={openConflicts} />
+          <PlatformAdminView onNavigate={handleTabChange} onOpenConflicts={openConflicts} />
         )}
       </Suspense>
 

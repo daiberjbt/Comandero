@@ -29,7 +29,7 @@ import type { CommercialConfig, LicenseCycle, UserRole } from './src/types/model
 
 dotenv.config();
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT || 3000);
 export const REMOVE_ADS_AMOUNT_COP = 30000;
 export const MIN_SUPPORT_AMOUNT_COP = 5000;
 export const CURRENCY = 'COP';
@@ -1834,8 +1834,14 @@ export function createServerApp(options?: ServerAppOptions): Express {
 }
 
 async function startServer() {
-  const app = createServerApp();
   const isProd = process.env.NODE_ENV === 'production';
+  if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) throw new Error('PORT inválido');
+  if (isProd && !process.env.LICENSE_SIGNING_PRIVATE_KEY?.trim()) {
+    throw new Error('LICENSE_SIGNING_PRIVATE_KEY es obligatoria en producción');
+  }
+  const app = createServerApp();
+  // Unknown API routes must never return the SPA HTML.
+  app.use('/api', (_req, res) => res.status(404).json({ ok: false, error: 'Ruta no encontrada.' }));
 
   if (isProd && !getPersistentEntitlementSecret()) {
     console.warn(
@@ -1875,8 +1881,8 @@ const isEntrypoint =
   path.resolve(process.argv[1]) === path.resolve(import.meta.dirname, 'server.ts');
 
 if (isEntrypoint) {
-  startServer().catch(() => {
-    console.error('Error iniciando el servidor de Comandero.');
+  startServer().catch((error: unknown) => {
+    console.error('Error iniciando el servidor de Comandero:', error instanceof Error ? error.message : 'Error desconocido');
     process.exit(1);
   });
 }
