@@ -34,3 +34,6 @@ La revisión del código en main encontró que server/licensingStore.ts sigue pe
 - Medir lecturas/escrituras y latencia con cuentas de prueba, no datos de clientes.
 - Confirmar acceso administrativo y rechazo de cuentas no autorizadas.
 - Comprobantes internos: no equivalen a factura electrónica DIAN.
+
+## Persistencia temporal reforzada
+LICENSING_DATA_DIR permite montar un volumen persistente dedicado en una única instancia. No habilita escalado horizontal. Los registros corruptos ahora fallan de forma cerrada en vez de sustituirse por un almacén vacío. Conservar copias cifradas de .data y las claves fuera del repositorio. No utilizar este modo para venta en entornos efímeros.

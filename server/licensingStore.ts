@@ -182,9 +182,10 @@ export function loadOrGenerateSigningKeys(
       if (parsed && parsed.privatePem && parsed.publicJwk && parsed.keyId) {
         return parsed;
       }
+      throw new Error('Formato de claves inválido');
     }
   } catch {
-    // Regenerate on corrupt key file
+    throw new Error('Archivo de claves de firma ilegible; restaure la copia de seguridad.');
   }
 
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', {
@@ -291,7 +292,7 @@ export function readLicensingStore(storePath: string): LicensingStoreData {
       auditLog: Array.isArray(parsed.auditLog) ? parsed.auditLog : [],
     };
   } catch {
-    return emptyStore();
+    throw new Error('Almacén comercial ilegible; restaure la copia de seguridad antes de continuar.');
   }
 }
 

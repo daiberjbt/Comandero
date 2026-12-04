@@ -445,7 +445,7 @@ function readEntitlementStore(storePath: string): Record<string, PersistedEntitl
     }
     return clean;
   } catch {
-    return Object.create(null);
+    throw new Error('Registro de licencias heredadas ilegible; restaure la copia de seguridad.');
   }
 }
 
@@ -559,6 +559,11 @@ function issueSignedToken(
 export function createServerApp(options?: ServerAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
+  const routePost = app.post.bind(app);
+  const routeGet = app.get.bind(app);
+  const safe = (handler: (req: Request, res: Response) => unknown) => (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve().then(() => handler(req, res)).catch(next);
+  };
   app.use(express.json({ limit: '32kb' }));
 
   const firebaseCfg = loadFirebaseAppletConfig();
@@ -566,13 +571,13 @@ export function createServerApp(options?: ServerAppOptions): Express {
   const databaseId = options?.firebaseDatabaseId ?? firebaseCfg.firestoreDatabaseId;
   const storePath =
     options?.entitlementStorePath ??
-    path.resolve(import.meta.dirname, '.data', 'entitlements.json');
+    path.resolve(process.env.LICENSING_DATA_DIR || path.resolve(import.meta.dirname, '.data'), 'entitlements.json');
   const licensingStorePath =
     options?.licensingStorePath ??
-    path.resolve(import.meta.dirname, '.data', 'licensing-store.json');
+    path.resolve(process.env.LICENSING_DATA_DIR || path.resolve(import.meta.dirname, '.data'), 'licensing-store.json');
   const signingKeyStorePath =
     options?.signingKeyStorePath ??
-    path.resolve(import.meta.dirname, '.data', 'signing-keys.json');
+    path.resolve(process.env.LICENSING_DATA_DIR || path.resolve(import.meta.dirname, '.data'), 'signing-keys.json');
   const envAdminUids = (
     options?.platformAdminUids ??
     (process.env.PLATFORM_ADMIN_UIDS || '')
@@ -636,7 +641,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
   // ==========================================================
   // PUBLIC CONFIG (Never exposes signing private key or secrets)
   // ==========================================================
-  app.get('/api/licensing/public-config', (_req: Request, res: Response) => {
+  routeGet('/api/licensing/public-config', safe((_req: Request, res: Response) => {
     const nequiCfg = getNequiConfig(options);
     const store = readLicensingStore(licensingStorePath);
     res.json({
@@ -656,10 +661,10 @@ export function createServerApp(options?: ServerAppOptions): Express {
         currency: 'COP',
       },
     });
-  });
+  }));
 
   // Backwards-compatible Nequi config endpoint
-  app.get('/api/payments/nequi-config', (_req: Request, res: Response) => {
+  routeGet('/api/payments/nequi-config', safe((_req: Request, res: Response) => {
     const cfg = getNequiConfig(options);
     const store = readLicensingStore(licensingStorePath);
     const hasEntitlementSecret = Boolean(getPersistentEntitlementSecret(options));
@@ -673,12 +678,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
       currency: cfg.currency,
       activationConfigured: cfg.activationConfigured && hasEntitlementSecret,
     });
-  });
+  }));
 
   // ==========================================================
   // LEGACY ENDPOINTS (Maintained for existing tests + migrated seamlessly)
   // ==========================================================
-  app.post('/api/payments/remove-ads/verify-code', async (req: Request, res: Response) => {
+  routePost('/api/payments/remove-ads/verify-code', safe(async (req: Request, res: Response) => {
     const ip = getClientIp(req);
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
@@ -759,8 +764,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
         payload: redeemed.payload,
       });
       return;
-    } catch {
-      // Fallback to legacy env-secret validation if configured
+    } catch (error) {
+      if (/^CMD-(PRO|LOC)-/i.test(code) || (error instanceof Error && !error.message.includes('no existe o es inválido'))) {
+        res.status(409).json({ verified: false, error: 'No se pudo canjear este código. Verifica su estado antes de reintentar.' });
+        return;
+      }
+      // Legacy codes only; never bypass a modern code's rejection.
     }
 
     const entitlementSecret = getPersistentEntitlementSecret(options);
@@ -819,9 +828,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
       currency: CURRENCY,
       entitlementToken,
     });
-  });
+  }));
 
-  app.post('/api/payments/remove-ads/check-entitlement', async (req: Request, res: Response) => {
+  routePost('/api/payments/remove-ads/check-entitlement', safe(async (req: Request, res: Response) => {
     const ip = getClientIp(req);
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
@@ -875,12 +884,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
           licBilling?.adFreePermanent
       ),
     });
-  });
+  }));
 
   // ==========================================================
   // PHASE 5 LICENSING, ASYMMETRIC TOKENS & DEVICE QUOTA
   // ==========================================================
-  app.post('/api/licensing/check-status', async (req: Request, res: Response) => {
+  routePost('/api/licensing/check-status', safe(async (req: Request, res: Response) => {
     const ip = getClientIp(req);
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
@@ -917,10 +926,11 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const result = await withStoreLock(licensingStorePath, () => {
       const store = readLicensingStore(licensingStorePath);
       const migrated = syncLegacyRecordIntoLicensing(store, storePath, restaurantId, restaurantName);
+      const existed = Object.hasOwn(store.restaurants, restaurantId);
       const issued = issueSignedToken(store, restaurantId, signingKeys, nowMs, {
         name: restaurantName || undefined,
       });
-      if (migrated || !Object.hasOwn(store.restaurants, restaurantId)) {
+      if (migrated || !existed) {
         writeLicensingStore(licensingStorePath, store);
       }
       const activeDevices = listActiveDevices(issued.billing);
@@ -953,9 +963,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
       deviceStatus: result.deviceStatus,
       isPlatformAdmin: await fetchPlatformAdminFn(authCtx.user.uid, authCtx.idToken),
     });
-  });
+  }));
 
-  app.post('/api/licensing/redeem-code', async (req: Request, res: Response) => {
+  routePost('/api/licensing/redeem-code', safe(async (req: Request, res: Response) => {
     const ip = getClientIp(req);
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
@@ -1042,9 +1052,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
         message.includes('ya fue canjeado') || message.includes('revocado') ? 409 : 403;
       res.status(status).json({ ok: false, error: message });
     }
-  });
+  }));
 
-  app.post('/api/licensing/migrate-legacy', async (req: Request, res: Response) => {
+  routePost('/api/licensing/migrate-legacy', safe(async (req: Request, res: Response) => {
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
 
@@ -1135,9 +1145,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
         publicJwk: signingKeys.publicJwk,
       },
     });
-  });
+  }));
 
-  app.post('/api/licensing/devices/authorize', async (req: Request, res: Response) => {
+  routePost('/api/licensing/devices/authorize', safe(async (req: Request, res: Response) => {
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
 
@@ -1184,7 +1194,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
         ? billing.devices[deviceId]
         : undefined;
 
-      if (existingDev && existingDev.status === 'revoked') {
+      if (existingDev && (existingDev.status === 'revoked' || existingDev.uid !== authCtx.user.uid)) {
         return { ok: false as const, reason: 'device_revoked' as const, maxDevices };
       }
 
@@ -1255,9 +1265,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
         publicJwk: signingKeys.publicJwk,
       },
     });
-  });
+  }));
 
-  app.post('/api/licensing/devices/revoke', async (req: Request, res: Response) => {
+  routePost('/api/licensing/devices/revoke', safe(async (req: Request, res: Response) => {
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
 
@@ -1344,9 +1354,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
       activeCount: outcome.activeCount,
       maxDevices: outcome.maxDevices,
     });
-  });
+  }));
 
-  app.post('/api/licensing/device-links/create', async (req: Request, res: Response) => {
+  routePost('/api/licensing/device-links/create', safe(async (req: Request, res: Response) => {
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
 
@@ -1398,9 +1408,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
     });
 
     res.json({ ok: true, deviceLink: record });
-  });
+  }));
 
-  app.post('/api/licensing/device-links/redeem', async (req: Request, res: Response) => {
+  routePost('/api/licensing/device-links/redeem', safe(async (req: Request, res: Response) => {
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
 
@@ -1520,7 +1530,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       role: result.role,
       inviteCode: result.inviteCode,
     });
-  });
+  }));
 
   // ==========================================================
   // PRIVATE PLATFORM ADMIN CONSOLE ROUTES
@@ -1541,7 +1551,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     return authCtx.user;
   }
 
-  app.get('/api/platform-admin/overview', async (req: Request, res: Response) => {
+  routeGet('/api/platform-admin/overview', safe(async (req: Request, res: Response) => {
     const adminUser = await requirePlatformAdmin(req, res);
     if (!adminUser) return;
 
@@ -1611,9 +1621,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
       payments: allPayments.slice(start, start + pageSize),
       auditLog: store.auditLog.slice(start, start + pageSize),
     });
-  });
+  }));
 
-  app.post('/api/platform-admin/codes/generate', async (req: Request, res: Response) => {
+  routePost('/api/platform-admin/codes/generate', safe(async (req: Request, res: Response) => {
     const adminUser = await requirePlatformAdmin(req, res);
     if (!adminUser) return;
 
@@ -1668,9 +1678,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
         error: err instanceof Error ? err.message : 'No se pudieron generar códigos.',
       });
     }
-  });
+  }));
 
-  app.post('/api/platform-admin/codes/revoke', async (req: Request, res: Response) => {
+  routePost('/api/platform-admin/codes/revoke', safe(async (req: Request, res: Response) => {
     const adminUser = await requirePlatformAdmin(req, res);
     if (!adminUser) return;
 
@@ -1702,9 +1712,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
       return;
     }
     res.json({ ok: true, codeSummary: out.codeSummary });
-  });
+  }));
 
-  app.post('/api/platform-admin/restaurants/license', async (req: Request, res: Response) => {
+  routePost('/api/platform-admin/restaurants/license', safe(async (req: Request, res: Response) => {
     const adminUser = await requirePlatformAdmin(req, res);
     if (!adminUser) return;
 
@@ -1735,7 +1745,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
 
       if (action === 'extend_pro' || action === 'assign_trial') {
         const defaultDays = action === 'assign_trial' ? store.commercialConfig.defaultTrialDays : 30;
-        const days = Math.max(1, Math.min(3650, Math.round(Number(body?.days ?? defaultDays))));
+        const requestedDays = Number(body?.days ?? defaultDays);
+        if (!Number.isFinite(requestedDays)) return { ok: false as const, error: 'Duración inválida.' };
+        const days = Math.max(1, Math.min(3650, Math.round(requestedDays)));
         const base =
           !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs
             ? billing.proExpiresAtMs
@@ -1770,7 +1782,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
           `Revocó Plan Pro (${typeof body?.reason === 'string' ? body.reason : 'sin motivo'})`
         );
       } else if (action === 'set_max_devices') {
-        const maxDev = Math.max(1, Math.min(25, Math.round(Number(body?.maxDevices ?? 5))));
+        const requestedMax = Number(body?.maxDevices ?? 5);
+        if (!Number.isFinite(requestedMax)) return { ok: false as const, error: 'Límite inválido.' };
+        const maxDev = Math.max(1, Math.min(25, Math.round(requestedMax)));
         billing.maxDevicesOverride = maxDev;
         appendAudit(store, adminUser.uid, 'set_max_devices', restaurantId, `Fijó límite en ${maxDev} dispositivos`);
       } else {
@@ -1790,9 +1804,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
       return;
     }
     res.json({ ok: true, restaurant: out.restaurant });
-  });
+  }));
 
-  app.post('/api/platform-admin/config', async (req: Request, res: Response) => {
+  routePost('/api/platform-admin/config', safe(async (req: Request, res: Response) => {
     const adminUser = await requirePlatformAdmin(req, res);
     if (!adminUser) return;
 
@@ -1828,6 +1842,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
     });
 
     res.json({ ok: true, commercialConfig: updated });
+  }));
+
+  app.use((error: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) return next(error);
+    console.error('Error interno en API de Comandero.');
+    res.status(503).json({ ok: false, error: 'Servicio temporalmente no disponible. Los datos locales se conservan.' });
   });
 
   return app;

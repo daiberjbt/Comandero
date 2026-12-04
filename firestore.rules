@@ -725,63 +725,70 @@ service cloud.firestore {
               incoming().payments.size() == 0
             )
           );
-        allow update: if isEmailVerified() &&
+        function validOrderUpdate() {
+          let old = resource.data;
+          let next = request.resource.data;
+          let changed = next.diff(old).affectedKeys();
+          let role = memberRole(restaurantId);
+          return isEmailVerified() &&
           isValidId(restaurantId) &&
           isValidId(orderId) &&
-          !(existing().status in ['paid', 'cancelled']) &&
-          isValidOrder(incoming(), restaurantId, orderId) &&
-          incoming().id == existing().id &&
-          incoming().restaurantId == existing().restaurantId &&
-          incoming().orderNumber == existing().orderNumber &&
-          incoming().orderType == existing().orderType &&
-          incoming().waiterId == existing().waiterId &&
-          incoming().openedAtMs == existing().openedAtMs &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          isValidOrderStatusTransition(existing().status, incoming().status) &&
+          !(old.status in ['paid', 'cancelled']) &&
+          isValidOrder(next, restaurantId, orderId) &&
+          next.id == old.id &&
+          next.restaurantId == old.restaurantId &&
+          next.orderNumber == old.orderNumber &&
+          next.orderType == old.orderType &&
+          next.waiterId == old.waiterId &&
+          next.openedAtMs == old.openedAtMs &&
+          next.createdAt == old.createdAt &&
+          next.updatedAt == request.time &&
+          isValidOrderStatusTransition(old.status, next.status) &&
           (
             (
-              isRestaurantAdmin(restaurantId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
+              role == 'admin' &&
+              changed.hasOnly([
                 'tableId', 'tableName', 'status', 'items', 'subtotal',
                 'discount', 'ivaTax', 'incTax', 'tax', 'tip', 'total', 'paidAmount', 'payments',
                 'guestCount', 'closedAtMs', 'version', 'updatedAt'
               ])
             ) ||
             (
-              isWaiterOnly(restaurantId) &&
-              incoming().status in ['open', 'pending', 'cancelled'] &&
-              incoming().discount == existing().discount &&
-              incoming().tip == existing().tip &&
-              incoming().paidAmount == existing().paidAmount &&
-              incoming().payments == existing().payments &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
+              role == 'mesero' &&
+              next.status in ['open', 'pending', 'cancelled'] &&
+              next.discount == old.discount &&
+              next.tip == old.tip &&
+              next.paidAmount == old.paidAmount &&
+              next.payments == old.payments &&
+              changed.hasOnly([
                 'tableId', 'tableName', 'status', 'items', 'subtotal',
                 'ivaTax', 'incTax', 'tax', 'total', 'guestCount', 'closedAtMs', 'version', 'updatedAt'
               ])
             ) ||
             (
-              isKitchenOnly(restaurantId) &&
+              role == 'cocina' &&
               (
-                (existing().status == 'pending' && incoming().status == 'preparing') ||
-                (existing().status == 'preparing' && incoming().status == 'ready') ||
-                (existing().status == 'ready' && incoming().status == 'delivered')
+                (old.status == 'pending' && next.status == 'preparing') ||
+                (old.status == 'preparing' && next.status == 'ready') ||
+                (old.status == 'ready' && next.status == 'delivered')
               ) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
+              changed.hasOnly([
                 'status', 'version', 'updatedAt'
               ])
             ) ||
             (
-              isCashierOnly(restaurantId) &&
-              incoming().status in [existing().status, 'paid', 'cancelled'] &&
-              incoming().paidAmount >= existing().paidAmount &&
-              incoming().payments.size() >= existing().payments.size() &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
+              role == 'cajero' &&
+              next.status in [old.status, 'paid', 'cancelled'] &&
+              next.paidAmount >= old.paidAmount &&
+              next.payments.size() >= old.payments.size() &&
+              changed.hasOnly([
                 'status', 'discount', 'ivaTax', 'incTax', 'tax', 'tip', 'total',
                 'paidAmount', 'payments', 'closedAtMs', 'version', 'updatedAt'
               ])
             )
           );
+        }
+        allow update: if isEmailVerified() && isActiveMember(restaurantId) && validOrderUpdate();
         allow delete: if false;
 
         match /adjustments/{adjustmentId} {
