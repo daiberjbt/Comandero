@@ -34,13 +34,16 @@ type AdminSubTab = 'restaurants' | 'codes' | 'pricing' | 'payments';
 interface OverviewResponse {
   ok: boolean;
   commercialConfig: CommercialConfig;
+  cursorMode?: boolean;
+  nextCursor?: string | null;
+  nextAuditCursor?: string | null;
   totals: {
     restaurants: number;
     proActive: number;
     adFreePermanent: number;
     unusedCodes: number;
     paymentsCount: number;
-  };
+  } | null;
   pagination: {
     page: number;
     pageSize: number;
@@ -64,6 +67,8 @@ export const PlatformAdminView: React.FC<{
   const [subTab, setSubTab] = useState<AdminSubTab>('restaurants');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
+  const [appliedSearch, setAppliedSearch] = useState('');
+  const [cursors, setCursors] = useState<Record<number,{cursor:string; auditCursor:string}>>({1:{cursor:'',auditCursor:''}});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
@@ -89,7 +94,7 @@ export const PlatformAdminView: React.FC<{
   const [cfgDraft, setCfgDraft] = useState<CommercialConfig | null>(null);
 
   const loadOverview = useCallback(
-    async (targetPage = page, queryText = search) => {
+    async (targetPage = page, queryText = appliedSearch) => {
       if (!firebaseUser || !isPlatformAdmin) return;
       setLoading(true);
       setError('');
@@ -99,6 +104,9 @@ export const PlatformAdminView: React.FC<{
           q: queryText.trim(),
           page: String(targetPage),
           pageSize: '15',
+          tab: subTab,
+          cursor: cursors[targetPage]?.cursor || '',
+          auditCursor: cursors[targetPage]?.auditCursor || '',
         });
         const res = await fetch(`/api/platform-admin/overview?${params.toString()}`, {
           headers: { Authorization: `Bearer ${idToken}` },
@@ -115,12 +123,12 @@ export const PlatformAdminView: React.FC<{
         setLoading(false);
       }
     },
-    [firebaseUser, isPlatformAdmin, page, search]
+    [firebaseUser, isPlatformAdmin, page, appliedSearch, subTab, cursors]
   );
 
   useEffect(() => {
-    loadOverview(page, search);
-  }, [loadOverview, page]); // eslint-disable-line react-hooks/exhaustive-deps
+    loadOverview(page, appliedSearch);
+  }, [loadOverview, page, appliedSearch]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!isPlatformAdmin) {
     return (
@@ -286,7 +294,7 @@ export const PlatformAdminView: React.FC<{
       ? overview.pagination.totalCodes
       : overview.pagination.totalPayments
     : 0;
-  const totalPages = Math.max(1, Math.ceil(totalForCurrentTab / 15));
+  const totalPages = overview?.cursorMode ? page + (overview.nextCursor ? 1 : 0) : Math.max(1, Math.ceil(totalForCurrentTab / 15));
 
   return (
     <div className="space-y-6">
@@ -298,7 +306,7 @@ export const PlatformAdminView: React.FC<{
         showKpis={false}
       />
 
-      {overview && (
+      {overview?.totals && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="rounded-2xl bg-[#FFFBEB] dark:bg-[#2B2518] border border-[#F2E2BA] dark:border-[#493D22] p-4">
             <div className="text-[11px] font-semibold text-[#78530A] dark:text-amber-200">Restaurantes</div>
@@ -319,6 +327,7 @@ export const PlatformAdminView: React.FC<{
         </div>
       )}
 
+      {overview?.cursorMode && <p className="text-xs text-[#6E675F]">Consulta paginada por registro. La búsqueda filtra la página actual; los totales globales no se calculan para evitar lecturas masivas. En pagos, la auditoría se muestra junto a la página de pagos.</p>}
       {/* Navigation & Search */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
@@ -336,6 +345,7 @@ export const PlatformAdminView: React.FC<{
                 type="button"
                 onClick={() => {
                   setSubTab(t.id);
+                  setCursors({1:{cursor:'',auditCursor:''}});
                   setPage(1);
                 }}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
@@ -361,10 +371,11 @@ export const PlatformAdminView: React.FC<{
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   setPage(1);
-                  loadOverview(1, search);
+                  setAppliedSearch(search);
+                  setCursors({1:{cursor:'',auditCursor:''}});
                 }
               }}
-              placeholder="Buscar restaurante, código o ref..."
+              placeholder={overview?.cursorMode ? 'Filtrar esta página...' : 'Buscar restaurante, código o ref...'}
               className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] bg-white dark:bg-[#201D1A] text-xs"
             />
           </div>
@@ -1028,7 +1039,7 @@ export const PlatformAdminView: React.FC<{
       {subTab !== 'pricing' && overview && totalPages > 1 && (
         <div className="flex items-center justify-between text-xs pt-2">
           <span className="text-[#6E675F]">
-            Página {page} de {totalPages}
+            Página {page}{overview.cursorMode ? '' : ' de '+totalPages}
           </span>
           <div className="flex gap-2">
             <button
@@ -1042,7 +1053,7 @@ export const PlatformAdminView: React.FC<{
             <button
               type="button"
               disabled={page >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              onClick={() => { if (overview.cursorMode && overview.nextCursor) setCursors(old=>({...old,[page+1]:{cursor:overview.nextCursor!,auditCursor:overview.nextAuditCursor||''}})); setPage(p=>Math.min(totalPages,p+1)); }}
               className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] disabled:opacity-40"
             >
               Siguiente

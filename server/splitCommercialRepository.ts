@@ -2,7 +2,7 @@ import { CommercialUnavailable, metadataTokenProvider, type CommercialState } fr
 import { sha256Hex, normalizeCodeInput, type StoredLicenseCode, type StoredDeviceLinkCode } from './licensingStore.ts';
 
 export type CommercialScope = { restaurantId?: string; code?: string; codeId?: string; link?: string; overview?: boolean };
-type Doc = { name: string; fields?: { payload?: { stringValue?: string } }; updateTime?: string };
+type Doc = { name: string; fields?: { payload?: { stringValue?: string }; sortMs?: { integerValue: string }; expiresAtMs?: { integerValue: string } }; updateTime?: string };
 type Write = { update?: Doc; delete?: string; currentDocument?: { exists: boolean } };
 type State = CommercialState;
 type Records = Map<string, string>;
@@ -71,7 +71,11 @@ function unpack(records: Records): State {
   state.store.auditLog.sort((a,b) => b.createdAtMs - a.createdAtMs);
   return state;
 }
+export type AdminKind = 'restaurants' | 'codes' | 'payments' | 'audit';
+export type Page = { records: Records; next: string | null };
 export interface SplitTransport {
+  page?(kind: AdminKind, limit: number, cursor: string | null, tx: string): Promise<Page>;
+  expiredLinks?(before: number, limit: number, tx: string): Promise<Records>;
   begin(): Promise<string>;
   get(path: string, transaction: string): Promise<string | null>;
   list(kind: string, transaction: string): Promise<Records>;
@@ -155,6 +159,34 @@ export class SplitCommercialRepository {
     }
     throw new CommercialUnavailable();
   }
+  async adminPage(kind: AdminKind | 'pricing', limit: number, cursor: string | null): Promise<{state: State; next: string | null}> {
+    const tx = await this.transport.begin();
+    try {
+      const records = await this.load({}, tx);
+      if (kind === 'pricing') return { state: unpack(records), next: null };
+      if (!this.transport.page) throw new CommercialUnavailable();
+      const page = await this.transport.page(kind, limit, cursor, tx);
+      for (const [key, value] of page.records) records.set(key, value);
+      return { state: unpack(records), next: page.next };
+    } finally { await this.transport.rollback(tx); }
+  }
+  async pruneExpiredLinks(now: number, limit = 50): Promise<number> {
+    if (!this.transport.expiredLinks) throw new CommercialUnavailable();
+    const tx = await this.transport.begin();
+    try {
+      const cutoff = now - 24 * 60 * 60 * 1000;
+      const records = await this.transport.expiredLinks(cutoff, Math.min(100, Math.max(1, limit)), tx);
+      const changes: Array<{path:string;payload:null;create:boolean}> = [];
+      for (const [key, raw] of records) {
+        const link = parse(raw) as StoredDeviceLinkCode;
+        if (key !== entry('links', linkId(link.linkCode)) || !Number.isFinite(link.expiresAtMs)) throw new CommercialUnavailable();
+        if (link.expiresAtMs < cutoff) changes.push({path:key,payload:null,create:false});
+      }
+      if (!changes.length) return 0;
+      if (!(await this.transport.commit(tx,changes))) throw new CommercialUnavailable();
+      return changes.length;
+    } finally { await this.transport.rollback(tx); }
+  }
   async initialize(state: State): Promise<void> {
     const records = pack(state);
     if (records.size > LIMIT) throw new Error('Importación inicial supera 450 documentos; requiere importador por lotes con bloqueo de activación.');
@@ -201,9 +233,30 @@ export function splitFirestoreTransport(project: string, database: string, token
       } while (page);
       return records;
     },
+    async page(kind, limit, cursor, tx) {
+      const size = Math.max(1, Math.min(50, Math.trunc(limit)));
+      const query: any = { from: [{ collectionId: kind }], orderBy: [{field:{fieldPath:'__name__'},direction:'ASCENDING'}], limit: size + 1 };
+      if (cursor) query.startAt = { values: [{referenceValue: prefix + '/' + entry(kind, cursor)}], before:false };
+      const rows = await json(await call(root + '/' + ROOT + '/config:runQuery', { structuredQuery:query, transaction:tx }));
+      if (!Array.isArray(rows)) throw new CommercialUnavailable();
+      const docs = rows.flatMap((row:any) => row.document ? [row.document as Doc] : []);
+      const records: Records = new Map();
+      for (const doc of docs.slice(0,size)) { const p = entry(kind,checked(doc.name.split('/').at(-1)!)); records.set(p,payload(doc,p)); }
+      return { records, next: docs.length > size ? checked(docs[size-1].name.split('/').at(-1)!) : null };
+    },
+    async expiredLinks(before, limit, tx) {
+      const rows = await json(await call(root + '/' + ROOT + '/config:runQuery', { transaction:tx, structuredQuery:{
+        from:[{collectionId:'links'}], where:{fieldFilter:{field:{fieldPath:'expiresAtMs'},op:'LESS_THAN',value:{integerValue:String(Math.trunc(before))}}},
+        orderBy:[{field:{fieldPath:'expiresAtMs'},direction:'ASCENDING'}], limit,
+      }}));
+      if (!Array.isArray(rows)) throw new CommercialUnavailable();
+      const records: Records = new Map();
+      for (const row of rows) if(row.document) { const doc = row.document as Doc; const p = entry('links',checked(doc.name.split('/').at(-1)!)); records.set(p,payload(doc,p)); }
+      return records;
+    },
     async commit(tx, changes) {
       const writes: Write[] = changes.map(c => c.payload === null ? { delete: prefix + '/' + c.path } : {
-        update: { name: prefix + '/' + c.path, fields: { payload: { stringValue: c.payload } } },
+        update: { name: prefix + '/' + c.path, fields: { payload: { stringValue: c.payload }, ...(c.path.includes('/links/') ? { expiresAtMs: { integerValue: String(Math.trunc(parse(c.payload).expiresAtMs)) } } : {}) } },
         ...(c.create ? { currentDocument: { exists: false } } : {}),
       });
       if (Buffer.byteLength(JSON.stringify(writes)) > 8_000_000) throw new CommercialUnavailable();

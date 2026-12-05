@@ -71,8 +71,16 @@ export async function getCachedPublicConfig(): Promise<CachedLicensingPublicData
   };
 }
 
-export async function fetchAndCachePublicConfig(): Promise<CachedLicensingPublicData> {
+let publicConfigRequest: Promise<CachedLicensingPublicData> | null = null;
+export async function fetchAndCachePublicConfig(force = false): Promise<CachedLicensingPublicData> {
   const cached = await getCachedPublicConfig();
+  const age = Date.now() - cached.cachedAtMs;
+  if (!force && cached.nequi && cached.signingPublicKey && age >= 0 && age < 5 * 60 * 1000) return cached;
+  if (publicConfigRequest) return publicConfigRequest;
+  publicConfigRequest = requestPublicConfig(cached);
+  try { return await publicConfigRequest; } finally { publicConfigRequest = null; }
+}
+async function requestPublicConfig(cached: CachedLicensingPublicData): Promise<CachedLicensingPublicData> {
   try {
     const res = await fetch('/api/licensing/public-config');
     if (!res.ok) return cached;

@@ -61,3 +61,18 @@ test('split: updates different restaurants without global config writes',async()
   await Promise.all(['one','two'].map(id=>repo.mutate(({store},save)=>{getOrCreateRestaurantBilling(store,id).adFreePermanent=true;save();},{restaurantId:id})));
   assert.equal(Object.keys((await repo.read({overview:true})).store.restaurants).length,2);
 });
+
+test('split: admin pagination does not list entire collections and cleanup checks expiry', async () => {
+  const f=fake(), repo=new SplitCommercialRepository(f.transport), state=initial();
+  getOrCreateRestaurantBilling(state.store,'one'); getOrCreateRestaurantBilling(state.store,'two');
+  const now=Date.now();
+  for(const [code,expiresAtMs] of [['LNK-OLD',now-90000000],['LNK-NEW',now+1000]] as const) state.store.deviceLinkCodes[code]={linkCode:code,restaurantId:'one',restaurantName:'one',role:'mesero',createdByUid:'admin',createdAtMs:1,expiresAtMs};
+  await repo.initialize(state);
+  f.transport.page=async(kind,limit,cursor,tx)=>{const all=[...await f.transport.list(kind,tx)].sort(); const rows=all.filter(([p])=>!cursor||p.split('/').at(-1)!>cursor);return {records:new Map(rows.slice(0,limit)),next:rows.length>limit?rows[limit-1][0].split('/').at(-1)!:null};};
+  f.transport.expiredLinks=async(_before,_limit,tx)=>f.transport.list('links',tx);
+  const page=await repo.adminPage('restaurants',1,null);
+  assert.equal(Object.keys(page.state.store.restaurants).length,1);assert.ok(page.next);
+  assert.equal(await repo.pruneExpiredLinks(now),1);
+  assert.equal(Object.keys((await repo.read({link:'LNK-NEW'})).store.deviceLinkCodes).length,1);
+  assert.equal(Object.keys((await repo.read({link:'LNK-OLD'})).store.deviceLinkCodes).length,0);
+});

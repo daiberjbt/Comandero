@@ -1572,6 +1572,26 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.max(5, Math.min(50, Number(req.query.pageSize || 15)));
 
+    if (commercial instanceof SplitCommercialRepository && typeof req.query.tab === 'string') {
+      const tab = req.query.tab;
+      if (!['restaurants','codes','pricing','payments'].includes(tab)) { res.status(400).json({ok:false,error:'Pestaña inválida.'}); return; }
+      const cursor = typeof req.query.cursor === 'string' && req.query.cursor ? req.query.cursor : null;
+      const auditCursor = typeof req.query.auditCursor === 'string' && req.query.auditCursor ? req.query.auditCursor : null;
+      const size = Number.isFinite(pageSize) ? Math.trunc(pageSize) : 15;
+      const data = await commercial.adminPage(tab as 'restaurants'|'codes'|'pricing'|'payments',size,cursor);
+      const audit = tab === 'payments' && (page === 1 || auditCursor) ? await commercial.adminPage('audit',size,auditCursor) : null;
+      const store = data.state.store;
+      const nowMs = Date.now();
+      const restaurants = Object.values(store.restaurants).map(b=>toRestaurantBillingSummary(b,store.commercialConfig,nowMs));
+      const licenseCodes = Object.values(store.licenseCodes).map(c=>toLicenseCodeSummary(c,nowMs));
+      res.json({ok:true,serverTimeMs:nowMs,commercialConfig:store.commercialConfig, cursorMode:true, nextCursor:data.next, nextAuditCursor:audit?.next ?? null,
+        totals:null,pagination:{page,pageSize:size,totalRestaurants:0,totalCodes:0,totalPayments:0,totalAudits:0},
+        restaurants:restaurants.filter(r=>!q||[r.restaurantId,r.name,r.ownerUid].some(v=>v.toLowerCase().includes(q))),
+        licenseCodes:licenseCodes.filter(c=>!q||[c.codePreview,c.targetRestaurantId,c.redeemedRestaurantId||'',c.notes].some(v=>v.toLowerCase().includes(q))),
+        payments:store.payments.filter(p=>!q||[p.restaurantId,p.nequiReference,p.codePreview||''].some(v=>v.toLowerCase().includes(q))),
+        auditLog:audit?.state.store.auditLog ?? [],
+      }); return;
+    }
     const { store } = await readCommercial({ overview: true });
     const nowMs = Date.now();
 
@@ -1636,6 +1656,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
     });
   }));
 
+  routePost('/api/platform-admin/maintenance/expired-links', safe(async (req: Request,res: Response) => {
+    if (!(await requirePlatformAdmin(req,res))) return;
+    if (!(commercial instanceof SplitCommercialRepository)) {res.status(409).json({ok:false,error:'Disponible únicamente en V2.'});return;}
+    if (req.body?.confirm !== 'ELIMINAR_VENCIDOS') {res.status(400).json({ok:false,error:'Confirmación requerida.'});return;}
+    res.json({ok:true,deleted:await commercial.pruneExpiredLinks(Date.now())});
+  }));
   routePost('/api/platform-admin/codes/generate', safe(async (req: Request, res: Response) => {
     const adminUser = await requirePlatformAdmin(req, res);
     if (!adminUser) return;
