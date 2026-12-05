@@ -51,3 +51,6 @@ La consola V2 consulta páginas acotadas de una colección por pestaña (orden p
 
 ## Identidad del servidor y prueba de integración
 scripts/setup-runtime-identity.sh prepara una identidad dedicada y un rol de datos personalizado condicionado a la base nombrada de Comandero. IAM opera a nivel de base, no de colección: la identidad puede acceder a otros documentos de esa base; el aislamiento comercial depende del backend y la identidad no se comparte con AI Studio ni GitHub. No otorga permisos para desplegar reglas ni habilita facturación. Ejecutar solo como propietario tras revisar el script. La identidad debe adjuntarse a un runtime Google Cloud controlado por el propietario; todavía no se elige ni crea un servicio de hosting. Si se usa otra plataforma, se requiere otro mecanismo de credenciales temporales. No crear claves JSON. QA ejecuta una prueba REST V2 contra un emulador local aislado, que incluye canje concurrente, pago único, importación no destructiva, paginación y limpieza. Esta prueba no demuestra permisos IAM de producción.
+
+## Preparación de alojamiento
+Ver docs/HOSTING.md. El contenedor y su QA no crean recursos de nube; Cloud Run exige V2 para impedir escritura comercial efímera. No activar facturación sin aprobación.

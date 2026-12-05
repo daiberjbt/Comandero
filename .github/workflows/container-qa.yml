@@ -1,0 +1,30 @@
+name: Comandero container QA
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t comandero-qa .
+      - name: Smoke test with disposable secrets and no cloud access
+        run: |
+          set -euo pipefail
+          KEY=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt)
+          SECRET=$(openssl rand -hex 32)
+          docker run -d --name comandero-qa -p 127.0.0.1:18080:8080 -e LICENSE_SIGNING_PRIVATE_KEY="$KEY" -e PAYMENT_ENTITLEMENT_SECRET="$SECRET" -e LICENSING_BACKEND=local -e LICENSING_DATA_DIR=/tmp/comandero-test comandero-qa
+          trap 'docker rm -f comandero-qa >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/healthz >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18080/healthz
+          curl -fsS http://127.0.0.1:18080/ >/dev/null
+          curl -fsS http://127.0.0.1:18080/api/licensing/public-config >/dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/unknown)" = 404
