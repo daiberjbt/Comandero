@@ -25,6 +25,7 @@ import {
   type StoredSigningKeyPair,
 } from './server/licensingStore.ts';
 import { CommercialRepository, firestoreTransport, CommercialUnavailable, type CommercialState } from './server/commercialRepository.ts';
+import { SplitCommercialRepository, splitFirestoreTransport, type CommercialScope } from './server/splitCommercialRepository.ts';
 import { normalizeCommercialConfig } from './src/config/pricingConfig.ts';
 import type { CommercialConfig, LicenseCycle, UserRole } from './src/types/models.ts';
 
@@ -56,7 +57,7 @@ export interface MembershipRecord {
 export interface PersistedEntitlement extends LegacyEntitlementRecord {}
 
 export interface ServerAppOptions {
-  commercialRepository?: CommercialRepository;
+  commercialRepository?: CommercialRepository | SplitCommercialRepository;
   entitlementSecret?: string;
   activationSecret?: string;
   unlockCodes?: string[];
@@ -580,12 +581,13 @@ export function createServerApp(options?: ServerAppOptions): Express {
     options?.signingKeyStorePath ??
     path.resolve(process.env.LICENSING_DATA_DIR || path.resolve(import.meta.dirname, '.data'), 'signing-keys.json');
   const backend = options?.commercialRepository ? 'firestore' : options ? 'local' : (process.env.LICENSING_BACKEND || 'local');
-  if (backend !== 'local' && backend !== 'firestore') throw new Error('LICENSING_BACKEND inválido');
-  const commercial = options?.commercialRepository ?? (backend === 'firestore' ? new CommercialRepository(firestoreTransport(projectId, databaseId)) : null);
-  const readCommercial = async (): Promise<CommercialState> => commercial ? commercial.read() : {
+  if (backend !== 'local' && backend !== 'firestore' && backend !== 'firestore-v2') throw new Error('LICENSING_BACKEND inválido');
+  const commercial = options?.commercialRepository ?? (backend === 'firestore' ? new CommercialRepository(firestoreTransport(projectId, databaseId)) : backend === 'firestore-v2' ? new SplitCommercialRepository(splitFirestoreTransport(projectId, databaseId)) : null);
+  const readCommercial = async (scope: CommercialScope = {}): Promise<CommercialState> => commercial instanceof SplitCommercialRepository ? commercial.read(scope) : commercial ? commercial.read() : {
     store: readLicensingStore(licensingStorePath), legacy: readEntitlementStore(storePath),
   };
-  const mutateCommercial = async <T,>(fn: (state: CommercialState, save: () => void) => T): Promise<T> => {
+  const mutateCommercial = async <T,>(scope: CommercialScope, fn: (state: CommercialState, save: () => void) => T): Promise<T> => {
+    if (commercial instanceof SplitCommercialRepository) return commercial.mutate(fn, scope);
     if (commercial) return commercial.mutate(fn);
     return withStoreLock(licensingStorePath, () => {
       const state = { store: readLicensingStore(licensingStorePath), legacy: readEntitlementStore(storePath) };
@@ -765,7 +767,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const safeRef = rawRef || 'NEQUI-QR';
     // Try single-use CSPRNG code first
     try {
-      const redeemed = await mutateCommercial(({ store, legacy }, save) => {
+      const redeemed = await mutateCommercial({ restaurantId, code }, ({ store, legacy }, save) => {
         const result = redeemLicenseCodeInStore({
           store,
           signingKeys,
@@ -827,7 +829,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const entitlementToken = signEntitlement(restaurantId, safeRef, entitlementSecret);
     const tokenDigest = crypto.createHash('sha256').update(entitlementToken).digest('hex');
 
-    await mutateCommercial(({ store, legacy }, save) => {
+    await mutateCommercial({ restaurantId }, ({ store, legacy }, save) => {
       legacy[restaurantId] = {
         restaurantId, verifiedByUid: authCtx.user.uid, nequiReference: safeRef,
         amountCop: REMOVE_ADS_AMOUNT_COP, currency: CURRENCY, issuedAtMs: Date.now(), tokenDigest,
@@ -882,12 +884,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
 
     if (token) {
       const sigValid = verifyEntitlementToken(token, restaurantId, entitlementSecret);
-      const current = commercial ? (await readCommercial()).store.restaurants[restaurantId] : undefined;
+      const current = commercial ? (await readCommercial({ restaurantId })).store.restaurants[restaurantId] : undefined;
       res.json({ valid: sigValid && (!commercial || current?.adFreePermanent === true) });
       return;
     }
 
-    const { legacy: store, store: licensingStore } = await readCommercial();
+    const { legacy: store, store: licensingStore } = await readCommercial({ restaurantId });
     const record = Object.hasOwn(store, restaurantId) ? store[restaurantId] : undefined;
     const licBilling = Object.hasOwn(licensingStore.restaurants, restaurantId)
       ? licensingStore.restaurants[restaurantId]
@@ -940,7 +942,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const result = await mutateCommercial(({ store, legacy }, save) => {
+    const result = await mutateCommercial({ restaurantId }, ({ store, legacy }, save) => {
       const migrated = syncLegacyRecordIntoLicensing(store, legacy, restaurantId, restaurantName);
       const existed = Object.hasOwn(store.restaurants, restaurantId);
       const issued = issueSignedToken(store, restaurantId, signingKeys, nowMs, {
@@ -1030,7 +1032,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
 
     try {
       const nowMs = Date.now();
-      const out = await mutateCommercial(({ store, legacy }, save) => {
+      const out = await mutateCommercial({ restaurantId, code }, ({ store, legacy }, save) => {
         syncLegacyRecordIntoLicensing(store, legacy, restaurantId, restaurantName);
         const redeemed = redeemLicenseCodeInStore({
           store,
@@ -1100,7 +1102,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       Boolean(entitlementSecret && legacyToken) &&
       verifyEntitlementToken(legacyToken, restaurantId, entitlementSecret!);
 
-    const out = await mutateCommercial(({ store, legacy }, save) => {
+    const out = await mutateCommercial({ restaurantId }, ({ store, legacy }, save) => {
       const fromLegacyFile = syncLegacyRecordIntoLicensing(
         store,
         legacy,
@@ -1198,7 +1200,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const outcome = await mutateCommercial(({ store, legacy }, save) => {
+    const outcome = await mutateCommercial({ restaurantId }, ({ store, legacy }, save) => {
       syncLegacyRecordIntoLicensing(store, legacy, restaurantId, restaurantName);
       const billing = getOrCreateRestaurantBilling(store, restaurantId, {
         name: restaurantName || undefined,
@@ -1307,7 +1309,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const outcome = await mutateCommercial(({ store, legacy }, save) => {
+    const outcome = await mutateCommercial({ restaurantId }, ({ store, legacy }, save) => {
       const billing = getOrCreateRestaurantBilling(store, restaurantId);
       const existing = Object.hasOwn(billing.devices, targetDeviceId)
         ? billing.devices[targetDeviceId]
@@ -1405,7 +1407,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       return;
     }
 
-    const record = await mutateCommercial(({ store, legacy }, save) => {
+    const record = await mutateCommercial({ restaurantId }, ({ store, legacy }, save) => {
       const created = createDeviceLinkInStore({
         store,
         restaurantId,
@@ -1449,7 +1451,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const result = await mutateCommercial(({ store, legacy }, save) => {
+    const result = await mutateCommercial({ link: rawLink }, ({ store, legacy }, save) => {
       const link = Object.hasOwn(store.deviceLinkCodes, rawLink)
         ? store.deviceLinkCodes[rawLink]
         : undefined;
@@ -1570,7 +1572,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.max(5, Math.min(50, Number(req.query.pageSize || 15)));
 
-    const { store } = await readCommercial();
+    const { store } = await readCommercial({ overview: true });
     const nowMs = Date.now();
 
     const allRestaurants = Object.values(store.restaurants)
@@ -1661,7 +1663,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       : 'monthly') as LicenseCycle;
 
     try {
-      const created = await mutateCommercial(({ store, legacy }, save) => {
+      const created = await mutateCommercial({}, ({ store, legacy }, save) => {
         const batch = generateBatchLicenseCodes({
           store,
           actorUid: adminUser.uid,
@@ -1703,7 +1705,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       return;
     }
 
-    const out = await mutateCommercial(({ store, legacy }, save) => {
+    const out = await mutateCommercial({ codeId }, ({ store, legacy }, save) => {
       const rec = Object.hasOwn(store.licenseCodes, codeId) ? store.licenseCodes[codeId] : undefined;
       if (!rec) return { ok: false as const, error: 'Código no encontrado.' };
       if (rec.status === 'redeemed') {
@@ -1747,7 +1749,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const out = await mutateCommercial(({ store, legacy }, save) => {
+    const out = await mutateCommercial({ restaurantId }, ({ store, legacy }, save) => {
       const billing = getOrCreateRestaurantBilling(store, restaurantId, {
         name: restaurantName || undefined,
       });
@@ -1820,7 +1822,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if (!adminUser) return;
 
     const body = req.body as Partial<CommercialConfig>;
-    const updated = await mutateCommercial(({ store, legacy }, save) => {
+    const updated = await mutateCommercial({}, ({ store, legacy }, save) => {
       store.commercialConfig = normalizeCommercialConfig({
         ...store.commercialConfig,
         ...body,

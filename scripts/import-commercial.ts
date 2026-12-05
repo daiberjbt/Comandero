@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readLicensingStore } from '../server/licensingStore.ts';
 import { CommercialRepository, firestoreTransport, encodeState, decodeState } from '../server/commercialRepository.ts';
+import { SplitCommercialRepository, splitFirestoreTransport } from '../server/splitCommercialRepository.ts';
 import type { LegacyEntitlementRecord } from '../server/licensingStore.ts';
 
 async function main() {
@@ -36,9 +37,19 @@ async function main() {
       store.restaurants[id].legacyMigrated = true;
     }
   }
-  const state = decodeState(encodeState({ store, legacy }));
-  console.log(JSON.stringify({ project, database, restaurants: Object.keys(store.restaurants).length, codes: Object.keys(store.licenseCodes).length, links: Object.keys(store.deviceLinkCodes).length, payments: store.payments.length, audit: store.auditLog.length, legacy: Object.keys(legacy).length, bytes: Buffer.byteLength(encodeState(state)) }));
+  const v2 = process.argv.includes('--v2');
+  const state = v2 ? { store, legacy } : decodeState(encodeState({ store, legacy }));
+  console.log(JSON.stringify({ project, database, restaurants: Object.keys(store.restaurants).length, codes: Object.keys(store.licenseCodes).length, links: Object.keys(store.deviceLinkCodes).length, payments: store.payments.length, audit: store.auditLog.length, legacy: Object.keys(legacy).length, bytes: Buffer.byteLength(JSON.stringify(state)) }));
   if (!process.argv.includes('--apply')) return;
+  if (v2) {
+    const repository = new SplitCommercialRepository(splitFirestoreTransport(project, database));
+    await repository.initialize(state);
+    const restored = await repository.read({ overview: true });
+    if (JSON.stringify(restored.store.commercialConfig) !== JSON.stringify(state.store.commercialConfig) || Object.keys(restored.store.restaurants).length !== Object.keys(store.restaurants).length || Object.keys(restored.store.licenseCodes).length !== Object.keys(store.licenseCodes).length || restored.store.payments.length !== store.payments.length || restored.store.auditLog.length !== store.auditLog.length) throw new Error('Verificación incompleta; no activar.');
+    for (const id of Object.keys(legacy)) { const check = await repository.read({ restaurantId: id }); if (JSON.stringify(check.legacy[id]) !== JSON.stringify(legacy[id])) throw new Error('Registro legado no coincide.'); }
+    for (const raw of Object.keys(store.deviceLinkCodes)) { const check = await repository.read({ link: raw }); if (JSON.stringify(check.store.deviceLinkCodes[raw]) !== JSON.stringify(store.deviceLinkCodes[raw])) throw new Error('Vinculación no coincide.'); }
+    console.log('Importación V2 verificada por conteos y registros legados; conservar respaldos.'); return;
+  }
   const repository = new CommercialRepository(firestoreTransport(project, database));
   await repository.initialize(state);
   if (encodeState(await repository.read()) !== encodeState(state)) throw new Error('Verificación posterior no coincide; no activar el backend.');
