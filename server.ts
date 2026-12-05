@@ -24,6 +24,7 @@ import {
   type LicensingStoreData,
   type StoredSigningKeyPair,
 } from './server/licensingStore.ts';
+import { CommercialRepository, firestoreTransport, CommercialUnavailable, type CommercialState } from './server/commercialRepository.ts';
 import { normalizeCommercialConfig } from './src/config/pricingConfig.ts';
 import type { CommercialConfig, LicenseCycle, UserRole } from './src/types/models.ts';
 
@@ -55,6 +56,7 @@ export interface MembershipRecord {
 export interface PersistedEntitlement extends LegacyEntitlementRecord {}
 
 export interface ServerAppOptions {
+  commercialRepository?: CommercialRepository;
   entitlementSecret?: string;
   activationSecret?: string;
   unlockCodes?: string[];
@@ -461,11 +463,10 @@ function writeEntitlementRecord(storePath: string, record: PersistedEntitlement)
 
 function syncLegacyRecordIntoLicensing(
   licensingStore: LicensingStoreData,
-  legacyStorePath: string,
+  legacyStore: Record<string, PersistedEntitlement>,
   restaurantId: string,
   restaurantName?: string
 ): boolean {
-  const legacyStore = readEntitlementStore(legacyStorePath);
   const legacy = Object.hasOwn(legacyStore, restaurantId)
     ? legacyStore[restaurantId]
     : undefined;
@@ -475,7 +476,7 @@ function syncLegacyRecordIntoLicensing(
   const billing = getOrCreateRestaurantBilling(licensingStore, restaurantId, {
     name: restaurantName,
   });
-  if (!billing.adFreePermanent) {
+  if (!billing.adFreePermanent && !billing.legacyMigrated && billing.revocationEpoch === 0) {
     billing.adFreePermanent = true;
     billing.adFreePaymentRef = legacy.nequiReference || 'LEGACY-NEQUI';
     billing.legacyMigrated = true;
@@ -578,6 +579,28 @@ export function createServerApp(options?: ServerAppOptions): Express {
   const signingKeyStorePath =
     options?.signingKeyStorePath ??
     path.resolve(process.env.LICENSING_DATA_DIR || path.resolve(import.meta.dirname, '.data'), 'signing-keys.json');
+  const backend = options?.commercialRepository ? 'firestore' : options ? 'local' : (process.env.LICENSING_BACKEND || 'local');
+  if (backend !== 'local' && backend !== 'firestore') throw new Error('LICENSING_BACKEND inválido');
+  const commercial = options?.commercialRepository ?? (backend === 'firestore' ? new CommercialRepository(firestoreTransport(projectId, databaseId)) : null);
+  const readCommercial = async (): Promise<CommercialState> => commercial ? commercial.read() : {
+    store: readLicensingStore(licensingStorePath), legacy: readEntitlementStore(storePath),
+  };
+  const mutateCommercial = async <T,>(fn: (state: CommercialState, save: () => void) => T): Promise<T> => {
+    if (commercial) return commercial.mutate(fn);
+    return withStoreLock(licensingStorePath, () => {
+      const state = { store: readLicensingStore(licensingStorePath), legacy: readEntitlementStore(storePath) };
+      const before = JSON.stringify(state.legacy);
+      let dirty = false;
+      const result = fn(state, () => { dirty = true; });
+      if (dirty) {
+        if (before !== JSON.stringify(state.legacy)) {
+          for (const record of Object.values(state.legacy)) writeEntitlementRecord(storePath, record);
+        }
+        writeLicensingStore(licensingStorePath, state.store);
+      }
+      return result;
+    });
+  };
   const envAdminUids = (
     options?.platformAdminUids ??
     (process.env.PLATFORM_ADMIN_UIDS || '')
@@ -641,9 +664,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
   // ==========================================================
   // PUBLIC CONFIG (Never exposes signing private key or secrets)
   // ==========================================================
-  routeGet('/api/licensing/public-config', safe((_req: Request, res: Response) => {
+  routeGet('/api/licensing/public-config', safe(async (_req: Request, res: Response) => {
     const nequiCfg = getNequiConfig(options);
-    const store = readLicensingStore(licensingStorePath);
+    const { store } = await readCommercial();
     res.json({
       serverTimeMs: Date.now(),
       commercialConfig: store.commercialConfig,
@@ -664,9 +687,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
   }));
 
   // Backwards-compatible Nequi config endpoint
-  routeGet('/api/payments/nequi-config', safe((_req: Request, res: Response) => {
+  routeGet('/api/payments/nequi-config', safe(async (_req: Request, res: Response) => {
     const cfg = getNequiConfig(options);
-    const store = readLicensingStore(licensingStorePath);
+    const { store } = await readCommercial();
     const hasEntitlementSecret = Boolean(getPersistentEntitlementSecret(options));
     res.json({
       configured: cfg.configured,
@@ -742,8 +765,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const safeRef = rawRef || 'NEQUI-QR';
     // Try single-use CSPRNG code first
     try {
-      const redeemed = await withStoreLock(licensingStorePath, () => {
-        const store = readLicensingStore(licensingStorePath);
+      const redeemed = await mutateCommercial(({ store, legacy }, save) => {
         const result = redeemLicenseCodeInStore({
           store,
           signingKeys,
@@ -752,7 +774,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
           actorUid: authCtx.user.uid,
           nequiReference: safeRef,
         });
-        writeLicensingStore(licensingStorePath, store);
+        save();
         return result;
       });
       res.json({
@@ -765,12 +787,14 @@ export function createServerApp(options?: ServerAppOptions): Express {
       });
       return;
     } catch (error) {
+      if (error instanceof CommercialUnavailable) throw error;
       if (/^CMD-(PRO|LOC)-/i.test(code) || (error instanceof Error && !error.message.includes('no existe o es inválido'))) {
         res.status(409).json({ verified: false, error: 'No se pudo canjear este código. Verifica su estado antes de reintentar.' });
         return;
       }
       // Legacy codes only; never bypass a modern code's rejection.
     }
+    if (commercial) { res.status(403).json({ verified: false, error: 'Utiliza un código comercial individual de un solo uso.' }); return; }
 
     const entitlementSecret = getPersistentEntitlementSecret(options);
     if (!entitlementSecret) {
@@ -803,23 +827,16 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const entitlementToken = signEntitlement(restaurantId, safeRef, entitlementSecret);
     const tokenDigest = crypto.createHash('sha256').update(entitlementToken).digest('hex');
 
-    writeEntitlementRecord(storePath, {
-      restaurantId,
-      verifiedByUid: authCtx.user.uid,
-      nequiReference: safeRef,
-      amountCop: REMOVE_ADS_AMOUNT_COP,
-      currency: CURRENCY,
-      issuedAtMs: Date.now(),
-      tokenDigest,
-    });
-
-    await withStoreLock(licensingStorePath, () => {
-      const store = readLicensingStore(licensingStorePath);
+    await mutateCommercial(({ store, legacy }, save) => {
+      legacy[restaurantId] = {
+        restaurantId, verifiedByUid: authCtx.user.uid, nequiReference: safeRef,
+        amountCop: REMOVE_ADS_AMOUNT_COP, currency: CURRENCY, issuedAtMs: Date.now(), tokenDigest,
+      };
       const billing = getOrCreateRestaurantBilling(store, restaurantId);
       billing.adFreePermanent = true;
       billing.adFreePaymentRef = safeRef;
       billing.updatedAtMs = Date.now();
-      writeLicensingStore(licensingStorePath, store);
+      save();
     });
 
     res.json({
@@ -865,20 +882,20 @@ export function createServerApp(options?: ServerAppOptions): Express {
 
     if (token) {
       const sigValid = verifyEntitlementToken(token, restaurantId, entitlementSecret);
-      res.json({ valid: sigValid });
+      const current = commercial ? (await readCommercial()).store.restaurants[restaurantId] : undefined;
+      res.json({ valid: sigValid && (!commercial || current?.adFreePermanent === true) });
       return;
     }
 
-    const store = readEntitlementStore(storePath);
+    const { legacy: store, store: licensingStore } = await readCommercial();
     const record = Object.hasOwn(store, restaurantId) ? store[restaurantId] : undefined;
-    const licensingStore = readLicensingStore(licensingStorePath);
     const licBilling = Object.hasOwn(licensingStore.restaurants, restaurantId)
       ? licensingStore.restaurants[restaurantId]
       : undefined;
 
     res.json({
       valid: Boolean(
-        (record &&
+        (!commercial && record &&
           record.amountCop === REMOVE_ADS_AMOUNT_COP &&
           record.currency === CURRENCY) ||
           licBilling?.adFreePermanent
@@ -923,15 +940,14 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const result = await withStoreLock(licensingStorePath, () => {
-      const store = readLicensingStore(licensingStorePath);
-      const migrated = syncLegacyRecordIntoLicensing(store, storePath, restaurantId, restaurantName);
+    const result = await mutateCommercial(({ store, legacy }, save) => {
+      const migrated = syncLegacyRecordIntoLicensing(store, legacy, restaurantId, restaurantName);
       const existed = Object.hasOwn(store.restaurants, restaurantId);
       const issued = issueSignedToken(store, restaurantId, signingKeys, nowMs, {
         name: restaurantName || undefined,
       });
       if (migrated || !existed) {
-        writeLicensingStore(licensingStorePath, store);
+        save();
       }
       const activeDevices = listActiveDevices(issued.billing);
       const maxDevices = computeRestaurantMaxDevices(issued.billing, store.commercialConfig, nowMs);
@@ -1014,9 +1030,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
 
     try {
       const nowMs = Date.now();
-      const out = await withStoreLock(licensingStorePath, () => {
-        const store = readLicensingStore(licensingStorePath);
-        syncLegacyRecordIntoLicensing(store, storePath, restaurantId, restaurantName);
+      const out = await mutateCommercial(({ store, legacy }, save) => {
+        syncLegacyRecordIntoLicensing(store, legacy, restaurantId, restaurantName);
         const redeemed = redeemLicenseCodeInStore({
           store,
           signingKeys,
@@ -1027,7 +1042,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
           nequiReference: rawRef || 'NEQUI-QR',
           nowMs,
         });
-        writeLicensingStore(licensingStorePath, store);
+        save();
         return {
           ...redeemed,
           commercialConfig: store.commercialConfig,
@@ -1047,6 +1062,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
         },
       });
     } catch (err) {
+      if (err instanceof CommercialUnavailable) throw err;
       const message = err instanceof Error ? err.message : 'No se pudo canjear el código.';
       const status =
         message.includes('ya fue canjeado') || message.includes('revocado') ? 409 : 403;
@@ -1084,18 +1100,17 @@ export function createServerApp(options?: ServerAppOptions): Express {
       Boolean(entitlementSecret && legacyToken) &&
       verifyEntitlementToken(legacyToken, restaurantId, entitlementSecret!);
 
-    const out = await withStoreLock(licensingStorePath, () => {
-      const store = readLicensingStore(licensingStorePath);
+    const out = await mutateCommercial(({ store, legacy }, save) => {
       const fromLegacyFile = syncLegacyRecordIntoLicensing(
         store,
-        storePath,
+        legacy,
         restaurantId,
         restaurantName
       );
       const billing = getOrCreateRestaurantBilling(store, restaurantId, {
         name: restaurantName || undefined,
       });
-      if (!billing.adFreePermanent && tokenVerified) {
+      if (!billing.adFreePermanent && tokenVerified && !commercial && !billing.legacyMigrated && billing.revocationEpoch === 0) {
         billing.adFreePermanent = true;
         billing.adFreePaymentRef = 'LEGACY-TOKEN';
         billing.legacyMigrated = true;
@@ -1113,7 +1128,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
         return { migrated: false as const };
       }
 
-      writeLicensingStore(licensingStorePath, store);
+      save();
       const nowMs = Date.now();
       const issued = issueSignedToken(store, restaurantId, signingKeys, nowMs);
       return {
@@ -1183,9 +1198,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const outcome = await withStoreLock(licensingStorePath, () => {
-      const store = readLicensingStore(licensingStorePath);
-      syncLegacyRecordIntoLicensing(store, storePath, restaurantId, restaurantName);
+    const outcome = await mutateCommercial(({ store, legacy }, save) => {
+      syncLegacyRecordIntoLicensing(store, legacy, restaurantId, restaurantName);
       const billing = getOrCreateRestaurantBilling(store, restaurantId, {
         name: restaurantName || undefined,
       });
@@ -1220,7 +1234,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
         updatedAtMs: nowMs,
       };
       billing.updatedAtMs = nowMs;
-      writeLicensingStore(licensingStorePath, store);
+      save();
 
       const issued = issueSignedToken(store, restaurantId, signingKeys, nowMs);
       return {
@@ -1293,8 +1307,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const outcome = await withStoreLock(licensingStorePath, () => {
-      const store = readLicensingStore(licensingStorePath);
+    const outcome = await mutateCommercial(({ store, legacy }, save) => {
       const billing = getOrCreateRestaurantBilling(store, restaurantId);
       const existing = Object.hasOwn(billing.devices, targetDeviceId)
         ? billing.devices[targetDeviceId]
@@ -1334,7 +1347,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
         restaurantId,
         `Dispositivo ${targetDeviceId} -> ${nextStatus}`
       );
-      writeLicensingStore(licensingStorePath, store);
+      save();
       return {
         ok: true as const,
         devices: Object.values(billing.devices).sort((a, b) => b.lastSeenAtMs - a.lastSeenAtMs),
@@ -1392,8 +1405,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       return;
     }
 
-    const record = await withStoreLock(licensingStorePath, () => {
-      const store = readLicensingStore(licensingStorePath);
+    const record = await mutateCommercial(({ store, legacy }, save) => {
       const created = createDeviceLinkInStore({
         store,
         restaurantId,
@@ -1403,7 +1415,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
         createdByUid: authCtx.user.uid,
         ttlMinutes,
       });
-      writeLicensingStore(licensingStorePath, store);
+      save();
       return created;
     });
 
@@ -1437,8 +1449,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const result = await withStoreLock(licensingStorePath, () => {
-      const store = readLicensingStore(licensingStorePath);
+    const result = await mutateCommercial(({ store, legacy }, save) => {
       const link = Object.hasOwn(store.deviceLinkCodes, rawLink)
         ? store.deviceLinkCodes[rawLink]
         : undefined;
@@ -1467,7 +1478,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const existingDev = Object.hasOwn(billing.devices, deviceId)
         ? billing.devices[deviceId]
         : undefined;
-      if (existingDev && existingDev.status === 'revoked') {
+      if (existingDev && (existingDev.status === 'revoked' || existingDev.uid !== authCtx.user.uid)) {
         return {
           ok: false as const,
           status: 403,
@@ -1505,9 +1516,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
         authCtx.user.uid,
         'redeem_device_link',
         link.restaurantId,
-        `Vinculó dispositivo ${deviceId} (${link.role}) vía código temporal ${link.linkCode}`
+        `Vinculó dispositivo ${deviceId} (${link.role}) vía código temporal`
       );
-      writeLicensingStore(licensingStorePath, store);
+      save();
 
       return {
         ok: true as const,
@@ -1559,7 +1570,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.max(5, Math.min(50, Number(req.query.pageSize || 15)));
 
-    const store = readLicensingStore(licensingStorePath);
+    const { store } = await readCommercial();
     const nowMs = Date.now();
 
     const allRestaurants = Object.values(store.restaurants)
@@ -1650,8 +1661,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       : 'monthly') as LicenseCycle;
 
     try {
-      const created = await withStoreLock(licensingStorePath, () => {
-        const store = readLicensingStore(licensingStorePath);
+      const created = await mutateCommercial(({ store, legacy }, save) => {
         const batch = generateBatchLicenseCodes({
           store,
           actorUid: adminUser.uid,
@@ -1668,11 +1678,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
           notes: typeof body?.notes === 'string' ? body.notes : '',
           quantity: typeof body?.quantity === 'number' ? body.quantity : 1,
         });
-        writeLicensingStore(licensingStorePath, store);
+        save();
         return batch;
       });
       res.json({ ok: true, created });
     } catch (err) {
+      if (err instanceof CommercialUnavailable) throw err;
       res.status(400).json({
         ok: false,
         error: err instanceof Error ? err.message : 'No se pudieron generar códigos.',
@@ -1692,8 +1703,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       return;
     }
 
-    const out = await withStoreLock(licensingStorePath, () => {
-      const store = readLicensingStore(licensingStorePath);
+    const out = await mutateCommercial(({ store, legacy }, save) => {
       const rec = Object.hasOwn(store.licenseCodes, codeId) ? store.licenseCodes[codeId] : undefined;
       if (!rec) return { ok: false as const, error: 'Código no encontrado.' };
       if (rec.status === 'redeemed') {
@@ -1703,7 +1713,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       rec.revokedAtMs = Date.now();
       rec.revokedReason = reason;
       appendAudit(store, adminUser.uid, 'revoke_license_code', rec.id, `Revocó código ${rec.codePreview}: ${reason}`);
-      writeLicensingStore(licensingStorePath, store);
+      save();
       return { ok: true as const, codeSummary: toLicenseCodeSummary(rec) };
     });
 
@@ -1737,8 +1747,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const out = await withStoreLock(licensingStorePath, () => {
-      const store = readLicensingStore(licensingStorePath);
+    const out = await mutateCommercial(({ store, legacy }, save) => {
       const billing = getOrCreateRestaurantBilling(store, restaurantId, {
         name: restaurantName || undefined,
       });
@@ -1792,7 +1801,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       }
 
       billing.updatedAtMs = nowMs;
-      writeLicensingStore(licensingStorePath, store);
+      save();
       return {
         ok: true as const,
         restaurant: toRestaurantBillingSummary(billing, store.commercialConfig, nowMs),
@@ -1811,8 +1820,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if (!adminUser) return;
 
     const body = req.body as Partial<CommercialConfig>;
-    const updated = await withStoreLock(licensingStorePath, () => {
-      const store = readLicensingStore(licensingStorePath);
+    const updated = await mutateCommercial(({ store, legacy }, save) => {
       store.commercialConfig = normalizeCommercialConfig({
         ...store.commercialConfig,
         ...body,
@@ -1837,7 +1845,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
         'commercialConfig',
         `Actualizó tarifas: Local=${store.commercialConfig.localAdFreePlan.priceCop}, ProMes=${store.commercialConfig.proPlan.monthlyPriceCop}, MaxDisp=${store.commercialConfig.proPlan.maxDevices}`
       );
-      writeLicensingStore(licensingStorePath, store);
+      save();
       return store.commercialConfig;
     });
 
