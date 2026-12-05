@@ -133,10 +133,14 @@ export class SplitCommercialRepository {
     finally { await this.transport.rollback(tx); }
   }
   async mutate<T>(fn: (state: State, save: () => void) => T, scope: CommercialScope = {}): Promise<T> {
+    return this.mutateWithRetry(fn, scope);
+  }
+  private async mutateWithRetry<T>(fn: (state: State, save: () => void) => T, scope: CommercialScope): Promise<T> {
     if (scope.overview) throw new CommercialUnavailable();
     for (let attempt = 0; attempt < 6; attempt++) {
-      const tx = await this.transport.begin();
+      let tx: string | undefined;
       try {
+        tx = await this.transport.begin();
         const before = await this.load(scope, tx);
         const state = unpack(before);
         const original = pack(state);
@@ -156,7 +160,7 @@ export class SplitCommercialRepository {
         if (changes.length > LIMIT) throw new CommercialUnavailable();
         if (await this.transport.commit(tx, changes)) return result;
       } catch (error) { if (!(error instanceof TransactionConflict)) throw error; }
-      finally { await this.transport.rollback(tx); }
+      finally { if (tx) await this.transport.rollback(tx); }
       await new Promise(resolve => setTimeout(resolve, 30 * (attempt + 1) + Math.random() * 50));
     }
     throw new CommercialUnavailable();
@@ -200,7 +204,7 @@ export function splitFirestoreTransport(project: string, database: string, token
   const prefix = 'projects/' + project + '/databases/' + database + '/documents';
   const root = 'https://firestore.googleapis.com/v1/' + prefix;
   const call = async (url: string, body?: unknown): Promise<Response> => {
-    try { return await request(url, { method: body === undefined ? 'GET' : 'POST', ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { Authorization: 'Bearer ' + await token(), 'Content-Type': 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(20000) }); }
+    try { return await request(url, { method: body === undefined ? 'GET' : 'POST', ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { Authorization: 'Bearer ' + await token(), 'Content-Type': 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(35000) }); }
     catch { throw new CommercialUnavailable(); }
   };
   const json = async (res: Response) => { if (!res.ok) { const error = await res.json().catch(() => ({})); if (error?.error?.status === 'ABORTED') throw new TransactionConflict(); throw new CommercialUnavailable(); } return res.json(); };
@@ -215,9 +219,14 @@ export function splitFirestoreTransport(project: string, database: string, token
       return data.transaction;
     },
     async get(path, tx) {
-      const res = await call(root + '/' + path + '?transaction=' + encodeURIComponent(tx));
-      if (res.status === 404) return null;
-      return payload(await json(res), path);
+      const name = prefix + '/' + path;
+      const rows = await json(await call(root + ':batchGet', { documents: [name], transaction: tx }));
+      if (!Array.isArray(rows)) throw new CommercialUnavailable();
+      for (const row of rows) {
+        if (row.found) return payload(row.found, path);
+        if (row.missing === name) return null;
+      }
+      throw new CommercialUnavailable();
     },
     async list(kind, tx) {
       const records: Records = new Map();
