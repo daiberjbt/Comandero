@@ -1,6 +1,7 @@
 import { CommercialUnavailable, metadataTokenProvider, type CommercialState } from './commercialRepository.ts';
 import { sha256Hex, normalizeCodeInput, type StoredLicenseCode, type StoredDeviceLinkCode } from './licensingStore.ts';
 
+class TransactionConflict extends Error {}
 export type CommercialScope = { restaurantId?: string; code?: string; codeId?: string; link?: string; overview?: boolean };
 type Doc = { name: string; fields?: { payload?: { stringValue?: string }; sortMs?: { integerValue: string }; expiresAtMs?: { integerValue: string } }; updateTime?: string };
 type Write = { update?: Doc; delete?: string; currentDocument?: { exists: boolean } };
@@ -154,7 +155,8 @@ export class SplitCommercialRepository {
         if (!changes.length) return result;
         if (changes.length > LIMIT) throw new CommercialUnavailable();
         if (await this.transport.commit(tx, changes)) return result;
-      } finally { await this.transport.rollback(tx); }
+      } catch (error) { if (!(error instanceof TransactionConflict)) throw error; }
+      finally { await this.transport.rollback(tx); }
       await new Promise(resolve => setTimeout(resolve, 30 * (attempt + 1) + Math.random() * 50));
     }
     throw new CommercialUnavailable();
@@ -201,7 +203,7 @@ export function splitFirestoreTransport(project: string, database: string, token
     try { return await request(url, { method: body === undefined ? 'GET' : 'POST', ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { Authorization: 'Bearer ' + await token(), 'Content-Type': 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(20000) }); }
     catch { throw new CommercialUnavailable(); }
   };
-  const json = async (res: Response) => { if (!res.ok) throw new CommercialUnavailable(); return res.json(); };
+  const json = async (res: Response) => { if (!res.ok) { const error = await res.json().catch(() => ({})); if (error?.error?.status === 'ABORTED') throw new TransactionConflict(); throw new CommercialUnavailable(); } return res.json(); };
   const payload = (doc: Doc, expected: string) => {
     if (doc.name !== prefix + '/' + expected || typeof doc.fields?.payload?.stringValue !== 'string') throw new CommercialUnavailable();
     return doc.fields.payload.stringValue;
