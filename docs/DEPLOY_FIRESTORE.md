@@ -13,3 +13,5 @@ El rol personalizado de publicación tiene alcance de proyecto (las reglas puede
 En GitHub Actions → Publicar reglas Firestore → Run workflow, elegir main y VERIFICAR. Si pasa, revisar el respaldo descargable, confirmar que corresponde a Comandero y ejecutar nuevamente con PUBLICAR. El flujo verifica la versión activa tras publicar. Para restaurar, recuperar las reglas del artefacto anterior y revisarlas antes de publicar mediante el mismo flujo.
 
 La persistencia comercial transaccional y la identidad del servidor son tareas separadas. No se han migrado datos ni publicado reglas al crear estos archivos.
+
+Destino vigente: comandero-ce9eb (558376867851), base (default). La release REST de la base predeterminada es cloud.firestore, sin sufijo. Ejecutar nuevamente setup-rules-identity.sh y setup-runtime-identity.sh solo en el nuevo proyecto; no reutilizar claves anteriores. Verificar antes de publicar. Los índices no se publican con este workflow.

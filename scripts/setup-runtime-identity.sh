@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-PROJECT=gen-lang-client-0199498723
-NUMBER=659713266150
-DATABASE=ai-studio-0c9bf12b-1f60-4f9e-aeb7-368942529fcb
+PROJECT=comandero-ce9eb
+NUMBER=558376867851
+DATABASE=(default)
 SA=comandero-runtime
 EMAIL="$SA@$PROJECT.iam.gserviceaccount.com"
 ROLE=comanderoCommercialRuntime

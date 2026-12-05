@@ -2675,6 +2675,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // ==========================================================
   const signInWithGoogle = useCallback(async () => {
     const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
     await signInWithPopup(auth, provider);
   }, []);
 

@@ -2,8 +2,8 @@ import { createPrivateKey, sign } from 'node:crypto';
 
 const ENDPOINT = 'https://oauth2.googleapis.com/token';
 const SCOPE = 'https://www.googleapis.com/auth/datastore';
-const PROJECT = 'gen-lang-client-0199498723';
-const DATABASE = 'ai-studio-0c9bf12b-1f60-4f9e-aeb7-368942529fcb';
+const PROJECT = 'comandero-ce9eb';
+const DATABASE = '(default)';
 const EMAIL = 'comandero-runtime@'+PROJECT+'.iam.gserviceaccount.com';
 
 export function dedicatedServiceAccountProvider(raw: string, project: string, database: string, request: typeof fetch = fetch, clock = Date.now): () => Promise<string> {

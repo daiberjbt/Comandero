@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-PROJECT=gen-lang-client-0199498723
-NUMBER=659713266150
+PROJECT=comandero-ce9eb
+NUMBER=558376867851
 POOL=comandero-github
 SA=comandero-rules-deploy
 EMAIL="$SA@$PROJECT.iam.gserviceaccount.com"

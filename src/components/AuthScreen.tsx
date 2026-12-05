@@ -41,6 +41,12 @@ function translateFirebaseAuthError(err: unknown): string {
   if (raw.includes('invalid-email')) {
     return 'Ingresa un correo electrónico válido.';
   }
+  if (raw.includes('unauthorized-domain')) {
+    return 'El dominio de esta aplicación aún no está autorizado en Firebase Authentication. Contacta al administrador de Comandero.';
+  }
+  if (raw.includes('account-exists-with-different-credential')) {
+    return 'Este correo ya tiene otro método de acceso. Ingresa con el método original; no crees otra cuenta.';
+  }
   if (raw.includes('popup-closed-by-user')) {
     return 'Se cerró la ventana de Google antes de completar el ingreso.';
   }

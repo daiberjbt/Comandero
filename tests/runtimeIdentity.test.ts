@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, verify } from 'node:crypto';
 import { dedicatedServiceAccountProvider } from '../server/runtimeIdentity.ts';
-const project='gen-lang-client-0199498723', database='ai-studio-0c9bf12b-1f60-4f9e-aeb7-368942529fcb';
+const project='comandero-ce9eb', database='(default)';
 const keys=generateKeyPairSync('rsa',{modulusLength:2048});
 const cred={type:'service_account',project_id:project,client_email:'comandero-runtime@'+project+'.iam.gserviceaccount.com',token_uri:'https://oauth2.googleapis.com/token',private_key:keys.privateKey.export({format:'pem',type:'pkcs8'}).toString()};
 test('JWT is signed, scoped, cached and deduplicated',async()=>{
@@ -25,7 +25,7 @@ test('JWT is signed, scoped, cached and deduplicated',async()=>{
 });
 test('rejects wrong identity, destination and token endpoint',()=>{
  for(const c of [{...cred,client_email:'other@example.com'},{...cred,token_uri:'https://example.com'},{...cred,private_key:'invalid'}]) assert.throws(()=>dedicatedServiceAccountProvider(JSON.stringify(c),project,database));
- assert.throws(()=>dedicatedServiceAccountProvider(JSON.stringify(cred),project,'(default)'));
+ assert.throws(()=>dedicatedServiceAccountProvider(JSON.stringify(cred),project,'other-database'));
 });
 test('failure is sanitized and retried on next request',async()=>{
  let calls=0;const get=dedicatedServiceAccountProvider(JSON.stringify(cred),project,database,async()=>++calls===1?new Response('private content',{status:403}):Response.json({access_token:'ok',token_type:'Bearer',expires_in:3600}));

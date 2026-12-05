@@ -1902,6 +1902,10 @@ async function startServer() {
     throw new Error('Compilación de producción ausente.');
   }
   if (isProd && process.env.RENDER === 'true' && process.env.COMMERCIAL_AUTH_MODE !== 'service-account') throw new Error('Render requiere identidad comercial dedicada.');
+  if (isProd && process.env.RENDER === 'true') {
+    const cfg=loadFirebaseAppletConfig();
+    if (cfg.projectId !== 'comandero-ce9eb' || cfg.firestoreDatabaseId !== '(default)') throw new Error('Destino de producción no autorizado.');
+  }
   const app = createServerApp();
   app.get('/healthz', (_req,res) => res.status(200).json({ok:true}));
   // Unknown API routes must never return the SPA HTML.
