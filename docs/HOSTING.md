@@ -15,3 +15,6 @@ Dockerfile y workflow container-qa.yml construyen y prueban el servidor en un co
 7. Automatizar despliegue GitHub mediante otra identidad dedicada, después de elegir el proyecto/registro y autorizar permisos específicos. La identidad actual de publicación de reglas no se amplía.
 
 La prueba de contenedor utiliza datos locales desechables, no certifica operación real de Firestore. Mantener la versión actual como respaldo y no mezclar escritores locales/cloud.
+
+## Render Free (alternativa seleccionada)
+Modo COMMERCIAL_AUTH_MODE=service-account, credencial JSON dedicada en COMMERCIAL_SERVICE_ACCOUNT_JSON (secreto privado del servidor, no compartir en chat ni repositorio). El proveedor valida proyecto, base, correo, endpoint y clave RSA; solicita tokens OAuth de corta duración con alcance datastore y cachea en memoria. No se amplían permisos IAM. No crear clave si la política de organización lo prohíbe; no deshabilitar esa política. Render requiere LICENSING_BACKEND=firestore-v2, inicialización verificada y clave de firma persistente original. No activar hasta verificar cuota gratuita de la base nombrada, horas disponibles del workspace y restauración de datos. Render free suspende por inactividad y disco efímero. No usar keep-alives artificiales. La prueba de autenticación es simulada, no demuestra acceso real.

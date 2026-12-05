@@ -1895,12 +1895,13 @@ async function startServer() {
   if (isProd && !process.env.LICENSE_SIGNING_PRIVATE_KEY?.trim()) {
     throw new Error('LICENSE_SIGNING_PRIVATE_KEY es obligatoria en producción');
   }
-  if (isProd && process.env.K_SERVICE && process.env.LICENSING_BACKEND !== 'firestore-v2') {
-    throw new Error('Cloud Run requiere LICENSING_BACKEND=firestore-v2; no usar almacenamiento efímero.');
+  if (isProd && (process.env.K_SERVICE || process.env.RENDER === 'true') && process.env.LICENSING_BACKEND !== 'firestore-v2') {
+    throw new Error('El alojamiento efímero requiere LICENSING_BACKEND=firestore-v2.');
   }
   if (isProd && !fs.existsSync(path.resolve(import.meta.dirname, 'dist', 'index.html'))) {
     throw new Error('Compilación de producción ausente.');
   }
+  if (isProd && process.env.RENDER === 'true' && process.env.COMMERCIAL_AUTH_MODE !== 'service-account') throw new Error('Render requiere identidad comercial dedicada.');
   const app = createServerApp();
   app.get('/healthz', (_req,res) => res.status(200).json({ok:true}));
   // Unknown API routes must never return the SPA HTML.

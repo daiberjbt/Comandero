@@ -1,4 +1,4 @@
-import { CommercialUnavailable, metadataTokenProvider, type CommercialState } from './commercialRepository.ts';
+import { CommercialUnavailable, runtimeTokenProvider, type CommercialState } from './commercialRepository.ts';
 import { sha256Hex, normalizeCodeInput, type StoredLicenseCode, type StoredDeviceLinkCode } from './licensingStore.ts';
 
 class TransactionConflict extends Error {}
@@ -199,7 +199,7 @@ export class SplitCommercialRepository {
     if (!(await this.transport.commit(null, [...records].map(([path,payload]) => ({path,payload,create:true}))))) throw new Error('El destino existe; no se sobrescribirá.');
   }
 }
-export function splitFirestoreTransport(project: string, database: string, token = metadataTokenProvider(), request: typeof fetch = fetch): SplitTransport {
+export function splitFirestoreTransport(project: string, database: string, token = runtimeTokenProvider(project,database), request: typeof fetch = fetch): SplitTransport {
   if (!/^[a-z][a-z0-9-]+$/.test(project) || !/^(\(default\)|[a-zA-Z0-9_-]+)$/.test(database)) throw new CommercialUnavailable();
   const prefix = 'projects/' + project + '/databases/' + database + '/documents';
   const root = 'https://firestore.googleapis.com/v1/' + prefix;

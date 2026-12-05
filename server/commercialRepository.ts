@@ -1,3 +1,4 @@
+import { dedicatedServiceAccountProvider } from './runtimeIdentity.ts';
 import type { LicensingStoreData, LegacyEntitlementRecord } from './licensingStore.ts';
 
 export type CommercialState = { store: LicensingStoreData; legacy: Record<string, LegacyEntitlementRecord> };
@@ -67,7 +68,13 @@ export function metadataTokenProvider(): () => Promise<string> {
     return cached.token;
   };
 }
-export function firestoreTransport(projectId: string, databaseId: string, token: () => Promise<string> = metadataTokenProvider(), request: typeof fetch = fetch): CommercialTransport {
+export function runtimeTokenProvider(project: string, database: string): () => Promise<string> {
+  const mode = process.env.COMMERCIAL_AUTH_MODE || 'metadata';
+  if (mode === 'metadata') return metadataTokenProvider();
+  if (mode === 'service-account') return dedicatedServiceAccountProvider(process.env.COMMERCIAL_SERVICE_ACCOUNT_JSON || '', project, database);
+  throw new Error('COMMERCIAL_AUTH_MODE inválido');
+}
+export function firestoreTransport(projectId: string, databaseId: string, token: () => Promise<string> = runtimeTokenProvider(projectId,databaseId), request: typeof fetch = fetch): CommercialTransport {
   if (!/^[a-z][a-z0-9-]+$/.test(projectId) || !/^(\(default\)|[a-zA-Z0-9_-]+)$/.test(databaseId)) throw new Error('Proyecto/base Firestore inválidos');
   const database = 'projects/' + projectId + '/databases/' + databaseId;
   const name = database + '/documents/_platformCommercial/state';
