@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { APP_CONFIG } from '../config/appConfig';
+import { accountDatabaseName, boundAccountScope, localRestaurantIdForUser } from './accountScope';
 import { recordOutboxCoalesced } from '../services/firebaseMetrics';
 import type {
   CashSession,
@@ -142,8 +143,9 @@ export function mergeCoalescedOutboxOp(existing: OutboxOp, incoming: OutboxOp): 
 let dbPromise: Promise<IDBPDatabase<ComanderoDBSchema>> | null = null;
 
 export function getDb(): Promise<IDBPDatabase<ComanderoDBSchema>> {
+  const scope = boundAccountScope();
   if (!dbPromise) {
-    dbPromise = openDB<ComanderoDBSchema>(APP_CONFIG.dbName, APP_CONFIG.dbVersion, {
+    dbPromise = openDB<ComanderoDBSchema>(accountDatabaseName(APP_CONFIG.dbName, scope), APP_CONFIG.dbVersion, {
       async upgrade(db, oldVersion, _newVersion, tx) {
         if (!db.objectStoreNames.contains('meta')) {
           db.createObjectStore('meta', { keyPath: 'key' });
@@ -333,8 +335,11 @@ export async function ensureSeededAndLoad(
   uid?: string | null
 ): Promise<LocalSnapshot> {
   const db = await getDb();
-  let activeRestaurantId =
-    explicitRestaurantId || (await getMeta<string>('activeRestaurantId', LOCAL_RESTAURANT_ID));
+  const scope = boundAccountScope();
+  if (scope !== null && uid !== scope) throw new Error('Cuenta local no autorizada.');
+  const ownLocalId = localRestaurantIdForUser(scope);
+  let activeRestaurantId = explicitRestaurantId || ownLocalId;
+  if (activeRestaurantId.startsWith('local_')) activeRestaurantId = ownLocalId;
 
   let restaurant = await db.get('restaurant', activeRestaurantId);
 
@@ -343,7 +348,7 @@ export async function ensureSeededAndLoad(
       restaurant = createDefaultRestaurant(activeRestaurantId);
     } else {
       const targetLocalId = activeRestaurantId || LOCAL_RESTAURANT_ID;
-      restaurant = createDefaultRestaurant(targetLocalId);
+      restaurant = createDefaultRestaurant(targetLocalId, scope || 'local_owner');
       const defaultTables = createDefaultTables(targetLocalId);
       const defaultProducts = createDefaultProducts(targetLocalId);
       const tx = db.transaction(['restaurant', 'tables', 'products', 'meta'], 'readwrite');
@@ -661,7 +666,7 @@ export async function deactivateRevokedTenant(revokedRestaurantId: string): Prom
 
   await tx.objectStore('members').clear();
   await tx.objectStore('invitations').clear();
-  await tx.objectStore('meta').put({ key: 'activeRestaurantId', value: LOCAL_RESTAURANT_ID });
+  await tx.objectStore('meta').put({ key: 'activeRestaurantId', value: localRestaurantIdForUser(boundAccountScope()) });
   await tx.objectStore('meta').put({ key: 'localRole', value: 'mesero' });
   await tx.done;
 }

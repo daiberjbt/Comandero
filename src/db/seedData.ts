@@ -67,7 +67,7 @@ export function createStarterTables(
     const col = i % 3;
     const row = Math.floor(i / 3);
     tables.push({
-      id: `tbl_start_${i + 1}`,
+      id: `${restaurantId}_tbl_start_${i + 1}`,
       restaurantId,
       zoneId: 'zone_salon',
       name: `Mesa ${num}`,
@@ -94,7 +94,7 @@ export function createDefaultTables(restaurantId = LOCAL_RESTAURANT_ID): TableNo
   return [
     // Salón
     {
-      id: 'tbl_m1',
+      id: `${restaurantId}_tbl_m1`,
       restaurantId,
       zoneId: 'zone_salon',
       name: 'Mesa 01',
@@ -113,7 +113,7 @@ export function createDefaultTables(restaurantId = LOCAL_RESTAURANT_ID): TableNo
       updatedAtMs: now,
     },
     {
-      id: 'tbl_m2',
+      id: `${restaurantId}_tbl_m2`,
       restaurantId,
       zoneId: 'zone_salon',
       name: 'Mesa 02',
@@ -132,7 +132,7 @@ export function createDefaultTables(restaurantId = LOCAL_RESTAURANT_ID): TableNo
       updatedAtMs: now,
     },
     {
-      id: 'tbl_m3',
+      id: `${restaurantId}_tbl_m3`,
       restaurantId,
       zoneId: 'zone_salon',
       name: 'Mesa 03',
@@ -151,7 +151,7 @@ export function createDefaultTables(restaurantId = LOCAL_RESTAURANT_ID): TableNo
       updatedAtMs: now,
     },
     {
-      id: 'tbl_m4',
+      id: `${restaurantId}_tbl_m4`,
       restaurantId,
       zoneId: 'zone_salon',
       name: 'Mesa 04',
@@ -170,7 +170,7 @@ export function createDefaultTables(restaurantId = LOCAL_RESTAURANT_ID): TableNo
       updatedAtMs: now,
     },
     {
-      id: 'tbl_m5',
+      id: `${restaurantId}_tbl_m5`,
       restaurantId,
       zoneId: 'zone_salon',
       name: 'Mesa 05',
@@ -189,7 +189,7 @@ export function createDefaultTables(restaurantId = LOCAL_RESTAURANT_ID): TableNo
       updatedAtMs: now,
     },
     {
-      id: 'tbl_m6',
+      id: `${restaurantId}_tbl_m6`,
       restaurantId,
       zoneId: 'zone_salon',
       name: 'Mesa 06',
@@ -208,7 +208,7 @@ export function createDefaultTables(restaurantId = LOCAL_RESTAURANT_ID): TableNo
       updatedAtMs: now,
     },
     {
-      id: 'tbl_decor_bar',
+      id: `${restaurantId}_tbl_decor_bar`,
       restaurantId,
       zoneId: 'zone_salon',
       name: 'Barra de Servicio',
@@ -227,7 +227,7 @@ export function createDefaultTables(restaurantId = LOCAL_RESTAURANT_ID): TableNo
     },
     // Terraza
     {
-      id: 'tbl_m7',
+      id: `${restaurantId}_tbl_m7`,
       restaurantId,
       zoneId: 'zone_terraza',
       name: 'Mesa 07',
@@ -246,7 +246,7 @@ export function createDefaultTables(restaurantId = LOCAL_RESTAURANT_ID): TableNo
       updatedAtMs: now,
     },
     {
-      id: 'tbl_m8',
+      id: `${restaurantId}_tbl_m8`,
       restaurantId,
       zoneId: 'zone_terraza',
       name: 'Mesa 08',
@@ -265,7 +265,7 @@ export function createDefaultTables(restaurantId = LOCAL_RESTAURANT_ID): TableNo
       updatedAtMs: now,
     },
     {
-      id: 'tbl_m9',
+      id: `${restaurantId}_tbl_m9`,
       restaurantId,
       zoneId: 'zone_terraza',
       name: 'Mesa 09',
@@ -290,7 +290,7 @@ export function createDefaultProducts(restaurantId = LOCAL_RESTAURANT_ID): MenuP
   const now = Date.now();
   return [
     {
-      id: 'prod_bandeja',
+      id: `${restaurantId}_prod_bandeja`,
       restaurantId,
       name: 'Bandeja paisa',
       description: 'Frijoles, arroz, carne molida, chicharrón, huevo, tajada, aguacate y arepa.',
@@ -311,7 +311,7 @@ export function createDefaultProducts(restaurantId = LOCAL_RESTAURANT_ID): MenuP
       updatedAtMs: now,
     },
     {
-      id: 'prod_hamburguesa',
+      id: `${restaurantId}_prod_hamburguesa`,
       restaurantId,
       name: 'Hamburguesa de la casa',
       description: 'Carne artesanal 180g, queso cheddar, tocineta, vegetales frescos y papas.',
@@ -329,7 +329,7 @@ export function createDefaultProducts(restaurantId = LOCAL_RESTAURANT_ID): MenuP
       updatedAtMs: now,
     },
     {
-      id: 'prod_limonada_natural',
+      id: `${restaurantId}_prod_limonada_natural`,
       restaurantId,
       name: 'Limonada natural',
       description: 'Limonada fresca recién exprimida con hielo.',
@@ -347,7 +347,7 @@ export function createDefaultProducts(restaurantId = LOCAL_RESTAURANT_ID): MenuP
       updatedAtMs: now,
     },
     {
-      id: 'prod_arepa_rellena',
+      id: `${restaurantId}_prod_arepa_rellena`,
       restaurantId,
       name: 'Arepa rellena',
       description: 'Arepa asada de maíz con queso campesino y relleno a elección.',
@@ -366,7 +366,7 @@ export function createDefaultProducts(restaurantId = LOCAL_RESTAURANT_ID): MenuP
       updatedAtMs: now,
     },
     {
-      id: 'prod_empanadas',
+      id: `${restaurantId}_prod_empanadas`,
       restaurantId,
       name: 'Empanadas artesanales x4',
       description: 'Crujientes de maíz con ají casero y limón.',
@@ -385,7 +385,7 @@ export function createDefaultProducts(restaurantId = LOCAL_RESTAURANT_ID): MenuP
       updatedAtMs: now,
     },
     {
-      id: 'prod_ajiaco',
+      id: `${restaurantId}_prod_ajiaco`,
       restaurantId,
       name: 'Ajiaco santafereño',
       description: 'Tres papas, pollo desmechado, mazorca, crema de leche, alcaparras y arroz.',
@@ -400,7 +400,7 @@ export function createDefaultProducts(restaurantId = LOCAL_RESTAURANT_ID): MenuP
       updatedAtMs: now,
     },
     {
-      id: 'prod_churrasco',
+      id: `${restaurantId}_prod_churrasco`,
       restaurantId,
       name: 'Churrasco a la parrilla',
       description: '300g de corte madurado con papa criolla y ensalada fresca.',
@@ -419,7 +419,7 @@ export function createDefaultProducts(restaurantId = LOCAL_RESTAURANT_ID): MenuP
       updatedAtMs: now,
     },
     {
-      id: 'prod_jugo_natural',
+      id: `${restaurantId}_prod_jugo_natural`,
       restaurantId,
       name: 'Jugo natural',
       description: 'Lulo, maracuyá, mora o mango.',
@@ -437,7 +437,7 @@ export function createDefaultProducts(restaurantId = LOCAL_RESTAURANT_ID): MenuP
       updatedAtMs: now,
     },
     {
-      id: 'prod_cerveza',
+      id: `${restaurantId}_prod_cerveza`,
       restaurantId,
       name: 'Cerveza artesanal',
       description: 'Botella 330ml bien fría.',
@@ -456,7 +456,7 @@ export function createDefaultProducts(restaurantId = LOCAL_RESTAURANT_ID): MenuP
       updatedAtMs: now,
     },
     {
-      id: 'prod_cafe',
+      id: `${restaurantId}_prod_cafe`,
       restaurantId,
       name: 'Café de origen',
       description: 'Tostión media de Huila en prensa o espresso.',
@@ -474,7 +474,7 @@ export function createDefaultProducts(restaurantId = LOCAL_RESTAURANT_ID): MenuP
       updatedAtMs: now,
     },
     {
-      id: 'prod_postre_natas',
+      id: `${restaurantId}_prod_postre_natas`,
       restaurantId,
       name: 'Postre de natas',
       description: 'Receta tradicional con uvas pasas y canela.',
@@ -489,7 +489,7 @@ export function createDefaultProducts(restaurantId = LOCAL_RESTAURANT_ID): MenuP
       updatedAtMs: now,
     },
     {
-      id: 'prod_combo_ejecutivo',
+      id: `${restaurantId}_prod_combo_ejecutivo`,
       restaurantId,
       name: 'Combo almuerzo ejecutivo',
       description: 'Sopa del día, plato fuerte, acompañamiento y bebida.',

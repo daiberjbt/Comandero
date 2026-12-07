@@ -42,6 +42,7 @@ import {
 } from '../db/seedData';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { auth } from '../services/firebaseClient';
+import { boundAccountScope, verifiedAccountScope, localRestaurantIdForUser } from '../db/accountScope';
 import { setActiveListenerSummary } from '../services/firebaseMetrics';
 import { DEFAULT_COMMERCIAL_CONFIG } from '../config/pricingConfig';
 import {
@@ -473,6 +474,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const resolvedUid =
         explicitUid !== undefined ? explicitUid : auth.currentUser?.uid || null;
       const snap = await ensureSeededAndLoad(explicitRestaurantId, resolvedUid);
+      if (verifiedAccountScope(auth.currentUser) !== boundAccountScope()) return snap;
       setRestaurant(snap.restaurant);
       restaurantIdRef.current = snap.restaurant.id;
       setTables(snap.tables);
@@ -521,7 +523,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   // Boot: load IndexedDB + stable device ID + persistent storage + cached commercial config
   useEffect(() => {
-    reloadFromIndexedDb();
+    // Only the authenticated observer may hydrate operational data.
     getOrCreateDeviceId().then(setDeviceId).catch(() => {});
     requestPersistentStorage();
     getCachedPublicConfig()
@@ -547,8 +549,9 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const hydrateCloudSessionForUser = useCallback(
     async (user: User, forceLookup = false): Promise<boolean> => {
-      const currentDeviceId = deviceId || (await getOrCreateDeviceId());
-      if (!deviceId) setDeviceId(currentDeviceId);
+      if (boundAccountScope() !== user.uid) return false;
+      const currentDeviceId = await getOrCreateDeviceId();
+      setDeviceId(currentDeviceId);
 
       const paused = await getMeta<boolean>(cloudSyncPausedMetaKey(user.uid), false);
       setCloudSyncPaused(paused);
@@ -557,7 +560,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       // Check platform admin role independently of any tenant restaurant link
       fetchIsPlatformAdmin(user.uid)
         .then((isAdmin) => {
-          if (isAdmin) setIsPlatformAdmin(true);
+          if (auth.currentUser?.uid === user.uid) setIsPlatformAdmin(isAdmin);
         })
         .catch(() => {});
 
@@ -565,7 +568,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setCommercialConfig(cachedPub.commercialConfig);
 
       // If user explicitly paused sync or is already known local-only without an active cloud link, skip Firestore completely
-      const cachedRestId = await getMeta<string>('activeRestaurantId', LOCAL_RESTAURANT_ID);
+      const cachedRestId = await getMeta<string>('activeRestaurantId', localRestaurantIdForUser(user.uid));
       const knownUnlinked = await getMeta<boolean>(cloudKnownUnlinkedMetaKey(user.uid), false);
 
       if (!forceLookup && knownUnlinked && cachedRestId.startsWith('local_')) {
@@ -598,6 +601,18 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       // Read-only lookup: creates ZERO Firestore documents for local-only users
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        // A new account cannot read another account's cache; only this account's previously verified cloud link is eligible.
+        if (!cachedRestId.startsWith('local_')) {
+          const cachedRole = await getMeta<UserRole | null>(`cachedCloudRole::${user.uid}`, null);
+          if (cachedRole) {
+            const offlineEnt = await evaluateOfflineEntitlementForRestaurant(cachedRestId, cachedPub.commercialConfig);
+            setCloudRestaurantId(cachedRestId); setCloudRole(cachedRole); setEntitlement(offlineEnt); setAdFreeVerified(offlineEnt.adFreeActive);
+            await reloadFromIndexedDb(cachedRestId, user.uid); return true;
+          }
+        }
+        await reloadFromIndexedDb(localRestaurantIdForUser(user.uid), user.uid); return false;
+      }
       const info = await fetchUserCloudLink(user.uid);
       if (info.restaurantId && !info.restaurantId.startsWith('local_')) {
         await setMeta(cloudKnownUnlinkedMetaKey(user.uid), false);
@@ -711,12 +726,16 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       await reloadFromIndexedDb(LOCAL_RESTAURANT_ID, user.uid);
       return false;
     },
-    [deviceId, handleAccessRevoked, reloadFromIndexedDb]
+    [handleAccessRevoked, reloadFromIndexedDb]
   );
 
   // Listen to Firebase Auth state & separate Auth from operational Firestore usage
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
+      if (verifiedAccountScope(user) !== boundAccountScope()) {
+        setAuthReady(false); setReady(false);
+        return; // Bootstrap reloads into a new immutable account database.
+      }
       setFirebaseUser(user);
       setEmailVerified(Boolean(user?.emailVerified));
       if (user && user.emailVerified) {
@@ -730,6 +749,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         } catch {
           console.error('Error verificando sesión de usuario.');
+          await reloadFromIndexedDb(localRestaurantIdForUser(user.uid), user.uid);
         }
       } else {
         setCloudRestaurantId('');
@@ -2713,6 +2733,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const verified = Boolean(auth.currentUser?.emailVerified);
     setEmailVerified(verified);
     if (verified && auth.currentUser) {
+      if (boundAccountScope() !== auth.currentUser.uid) { window.location.reload(); return true; }
       await hydrateCloudSessionForUser(auth.currentUser, true);
     }
     return verified;
@@ -2758,8 +2779,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setDeviceLimitError(null);
     setEntitlement(buildDefaultFreeEntitlementState());
     setActiveListenerSummary(false, null, []);
-    await switchActiveTenantContext(LOCAL_RESTAURANT_ID);
-    await reloadFromIndexedDb(LOCAL_RESTAURANT_ID, null);
+    // The auth observer reloads into the guest database. Never write guest state into the former account.
   }, [reloadFromIndexedDb]);
 
   const refreshLicenseStatus = useCallback(async () => {

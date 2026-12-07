@@ -1,10 +1,9 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { initializeAuth, browserSessionPersistence, browserPopupRedirectResolver } from 'firebase/auth';
 import {
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -20,9 +19,7 @@ function createFirestoreClient(): Firestore {
       return initializeFirestore(
         app,
         {
-          localCache: persistentLocalCache({
-            tabManager: persistentMultipleTabManager(),
-          }),
+          localCache: memoryLocalCache(),
         },
         firebaseConfig.firestoreDatabaseId
       );
@@ -36,7 +33,7 @@ function createFirestoreClient(): Firestore {
 }
 
 export const db = createFirestoreClient();
-export const auth = getAuth(app);
+export const auth = initializeAuth(app, { persistence: browserSessionPersistence, popupRedirectResolver: browserPopupRedirectResolver });
 
 export enum OperationType {
   CREATE = 'create',

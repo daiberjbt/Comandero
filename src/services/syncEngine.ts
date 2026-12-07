@@ -842,7 +842,7 @@ export async function createCloudRestaurantAndMigrate(params: {
     });
   }
   const outboxStore = tx.objectStore('outbox');
-  for (const tKey of [makeTenantKey(LOCAL_RESTAURANT_ID, 'local'), makeTenantKey(LOCAL_RESTAURANT_ID, params.uid)]) {
+  for (const tKey of [makeTenantKey(params.localRestaurant.id, 'local'), makeTenantKey(params.localRestaurant.id, params.uid)]) {
     const keys = await outboxStore.index('by-tenant').getAllKeys(tKey);
     for (const k of keys) {
       await outboxStore.delete(k);
