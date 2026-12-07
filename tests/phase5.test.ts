@@ -661,3 +661,13 @@ test('Lectura aislada del store: parseSignedEntitlementToken valida estructura v
   assert.ok(parsed);
   assert.equal(parsed.payload.restaurantId, 'rest_u');
 });
+
+
+test('Gratis no puede emitir códigos QR de vinculación directamente por API', async () => {
+  const res = await fetch(`${srv.baseUrl}/api/licensing/device-links/create`, {
+    method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer token_other_admin'},
+    body:JSON.stringify({restaurantId:'rest_other',role:'mesero',inviteCode:'INV_BYPASS'})
+  });
+  assert.equal(res.status,403);
+  assert.equal((await res.json()).code,'pro_required');
+});

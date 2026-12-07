@@ -1205,7 +1205,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const billing = getOrCreateRestaurantBilling(store, restaurantId, {
         name: restaurantName || undefined,
       });
-      const maxDevices = computeRestaurantMaxDevices(billing, store.commercialConfig, nowMs);
+      const validPro = !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs;
+      const maxDevices = validPro ? Math.min(5, computeRestaurantMaxDevices(billing, store.commercialConfig, nowMs)) : 1;
       const existingDev = Object.hasOwn(billing.devices, deviceId)
         ? billing.devices[deviceId]
         : undefined;
@@ -1215,7 +1216,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       }
 
       const activeDevices = listActiveDevices(billing);
-      if (!existingDev && activeDevices.length >= maxDevices) {
+      if ((!existingDev && activeDevices.length >= maxDevices) || (!validPro && (member.role !== 'admin' || (existingDev && activeDevices.length > 1)))) {
         return {
           ok: false as const,
           reason: 'device_limit_reached' as const,
@@ -1408,6 +1409,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const record = await mutateCommercial({ restaurantId }, ({ store, legacy }, save) => {
+      const billing = Object.hasOwn(store.restaurants, restaurantId) ? store.restaurants[restaurantId] : undefined;
+      if (!billing || billing.proRevoked || billing.proExpiresAtMs === null || billing.proExpiresAtMs <= Date.now()) return null;
       const created = createDeviceLinkInStore({
         store,
         restaurantId,
@@ -1421,6 +1424,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       return created;
     });
 
+    if (!record) { res.status(403).json({ ok: false, code: 'pro_required', error: 'Necesitas una licencia Pro vigente para vincular dispositivos.' }); return; }
     res.json({ ok: true, deviceLink: record });
   }));
 
@@ -1476,7 +1480,10 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const billing = getOrCreateRestaurantBilling(store, link.restaurantId, {
         name: link.restaurantName,
       });
-      const maxDevices = computeRestaurantMaxDevices(billing, store.commercialConfig, nowMs);
+      if (billing.proRevoked || billing.proExpiresAtMs === null || billing.proExpiresAtMs <= nowMs) {
+        return { ok: false as const, status: 403, error: 'Necesitas una licencia Pro vigente para vincular dispositivos.' };
+      }
+      const maxDevices = Math.min(5, computeRestaurantMaxDevices(billing, store.commercialConfig, nowMs));
       const existingDev = Object.hasOwn(billing.devices, deviceId)
         ? billing.devices[deviceId]
         : undefined;
