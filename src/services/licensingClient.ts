@@ -82,7 +82,7 @@ export async function fetchAndCachePublicConfig(force = false): Promise<CachedLi
 }
 async function requestPublicConfig(cached: CachedLicensingPublicData): Promise<CachedLicensingPublicData> {
   try {
-    const res = await fetch('/api/licensing/public-config');
+    const res = await fetch('/api/licensing/public-config', { cache: 'no-store' });
     if (!res.ok) return cached;
     const data = (await res.json()) as {
       commercialConfig?: CommercialConfig;

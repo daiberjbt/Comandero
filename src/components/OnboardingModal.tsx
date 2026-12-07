@@ -9,6 +9,8 @@ export const OnboardingModal: React.FC<{ onOpenPlatformAdmin?: () => void }> = (
 }) => {
   const {
     needsOnboarding,
+    canDismissOnboarding,
+    dismissOnboarding,
     hasCloudRestaurantRecord,
     orders,
     cashSessions,
@@ -106,6 +108,7 @@ export const OnboardingModal: React.FC<{ onOpenPlatformAdmin?: () => void }> = (
           </div>
         </div>
 
+        {canDismissOnboarding && <button type="button" disabled={busy} onClick={dismissOnboarding} className="w-full rounded-xl border px-3 py-2 text-xs font-semibold">Cerrar guía y continuar</button>}
         {errorMsg && (
           <div
             role="alert"

@@ -193,6 +193,8 @@ interface ComanderoContextValue {
   }) => Promise<void>;
   completeOnboardingDemo: () => Promise<void>;
   reopenOnboarding: () => void;
+  dismissOnboarding: () => void;
+  canDismissOnboarding: boolean;
   setTheme: (theme: ThemeMode) => Promise<void>;
   setLocalRole: (role: UserRole) => Promise<void>;
   setLocalUserName: (name: string) => Promise<void>;
@@ -213,6 +215,7 @@ interface ComanderoContextValue {
   updateOrderDraft: (orderId: string, items: OrderItem[], discount?: number, tip?: number) => Promise<void>;
   sendOrderToKitchen: (orderId: string) => Promise<void>;
   cancelOrderItem: (orderId: string, itemId: string, reason: string) => Promise<void>;
+  cancelDraftOrder: (orderId: string) => Promise<void>;
   requestTableBill: (tableId: string) => Promise<void>;
   splitOrderByItems: (sourceOrderId: string, itemIds: string[]) => Promise<OrderRecord | null>;
   recordOrderPayment: (
@@ -315,6 +318,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   } | null>(null);
   const [revocationNotice, setRevocationNotice] = useState('');
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
+  const [canDismissOnboarding, setCanDismissOnboarding] = useState(false);
 
   const [restaurant, setRestaurant] = useState<RestaurantConfig>(() => createDefaultRestaurant());
   const [tables, setTables] = useState<TableNode[]>([]);
@@ -530,11 +534,20 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       .then((pub) => setCommercialConfig(pub.commercialConfig))
       .catch(() => {});
     if (typeof navigator !== 'undefined' && navigator.onLine) {
-      fetchAndCachePublicConfig()
+      fetchAndCachePublicConfig(true)
         .then((pub) => setCommercialConfig(pub.commercialConfig))
         .catch(() => {});
     }
   }, [reloadFromIndexedDb]);
+
+  useEffect(() => {
+    if (!isOnline) return;
+    const refresh = () => { void fetchAndCachePublicConfig(true).then(p => setCommercialConfig(p.commercialConfig)).catch(() => {}); };
+    window.addEventListener('focus', refresh);
+    refresh();
+    const timer = window.setInterval(refresh, 300000);
+    return () => { window.removeEventListener('focus', refresh); window.clearInterval(timer); };
+  }, [isOnline]);
 
   // Clear pending draft timers on unmount
   useEffect(() => {
@@ -2018,6 +2031,28 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ]
   );
 
+  const cancelDraftOrder = useCallback(async (orderId: string) => {
+    await runWithOpLock(`cancelDraft:${orderId}`, async () => {
+      if (!canRoleEditOrderItems(role)) throw new Error('No tienes permiso para cancelar pedidos.');
+      const order = ordersRef.current.find(o => o.id === orderId);
+      if (!order || isTerminalOrderStatus(order.status)) return;
+      if (order.paidAmount > 0 || order.payments.length || order.items.some(i => i.kitchenStatus !== 'draft' && i.kitchenStatus !== 'cancelled')) throw new Error('Anula primero los productos enviados a cocina; los pedidos con pagos requieren ajuste de caja.');
+      if (ordersRef.current.some(o => o.id !== order.id && o.tableId && o.tableId === order.tableId && !isTerminalOrderStatus(o.status))) throw new Error('La mesa tiene otra cuenta activa; ciérrala por separado.');
+      cancelPendingDraftTimer(order.id);
+      const now = Date.now();
+      const cancelled: OrderRecord = { ...order, status:'cancelled', closedAtMs:now, version:order.version+1, updatedAtMs:now };
+      const table = tables.find(t => t.id === order.tableId && t.currentOrderId === order.id);
+      const freed: TableNode | undefined = table ? {...table,status:'available',currentOrderId:undefined,guestCount:undefined,occupiedAt:undefined,version:table.version+1,updatedAtMs:now} : undefined;
+      const outboxOps: NonNullable<Parameters<typeof commitLocalMutation>[0]['outboxOps']> = [];
+      if (isCloudLinked) {
+        outboxOps.push({restaurantId:restaurant.id,uid:activeUid,tenantKey:activeTenantKey,entityType:'order',entityId:order.id,action:'upsert',baseVersion:order.version,payload:cancelled,priority:'high'});
+        if (freed && table) outboxOps.push({restaurantId:restaurant.id,uid:activeUid,tenantKey:activeTenantKey,entityType:'table',entityId:freed.id,action:'upsert',baseVersion:table.version,payload:freed,priority:'high'});
+      }
+      const result = await commitLocalMutation({orders:[cancelled],tables:freed?[freed]:[],outboxOps});
+      await applyLocalDelta({orders:[cancelled],tables:freed?[freed]:[],...(result.tenantOutbox?{outbox:result.tenantOutbox}:{})});
+    });
+  }, [runWithOpLock,role,tables,isCloudLinked,restaurant.id,activeUid,activeTenantKey,cancelPendingDraftTimer,applyLocalDelta]);
+
   const requestTableBill = useCallback(
     async (tableId: string) => {
       const billable = ordersRef.current.filter(o => o.tableId === tableId && !isTerminalOrderStatus(o.status));
@@ -3460,8 +3495,12 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const reopenOnboarding = useCallback(() => {
     if (hasCloudRestaurantRecord || ordersRef.current.length > 0 || cashSessions.length > 0) return;
+    setCanDismissOnboarding(true);
     setNeedsOnboarding(true);
   }, [hasCloudRestaurantRecord, cashSessions.length]);
+  const dismissOnboarding = useCallback(() => {
+    if (canDismissOnboarding) { setNeedsOnboarding(false); setCanDismissOnboarding(false); }
+  }, [canDismissOnboarding]);
 
   const exportBackup = useCallback(async () => exportFullBackupJson(restaurant.id), [restaurant.id]);
 
@@ -3545,6 +3584,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       completeOnboardingFresh,
       completeOnboardingDemo,
       reopenOnboarding,
+      dismissOnboarding,
+      canDismissOnboarding,
       setTheme,
       setLocalRole,
       setLocalUserName,
@@ -3562,6 +3603,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updateOrderDraft,
       sendOrderToKitchen,
       cancelOrderItem,
+      cancelDraftOrder,
       requestTableBill,
       splitOrderByItems,
       recordOrderPayment,
@@ -3645,6 +3687,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       completeOnboardingFresh,
       completeOnboardingDemo,
       reopenOnboarding,
+      dismissOnboarding,
+      canDismissOnboarding,
       setTheme,
       setLocalRole,
       setLocalUserName,
@@ -3662,6 +3706,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updateOrderDraft,
       sendOrderToKitchen,
       cancelOrderItem,
+      cancelDraftOrder,
       requestTableBill,
       splitOrderByItems,
       recordOrderPayment,

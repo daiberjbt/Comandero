@@ -77,6 +77,7 @@ export const OrderPanelModal: React.FC<OrderPanelModalProps> = ({
     updateOrderDraft,
     sendOrderToKitchen,
     cancelOrderItem,
+    cancelDraftOrder,
     requestTableBill,
     splitOrderByItems,
   } = useComandero();
@@ -277,6 +278,13 @@ export const OrderPanelModal: React.FC<OrderPanelModalProps> = ({
     }
   };
 
+  const handleCancelDraft = async () => {
+    if (submittingAction) return;
+    if (order.items.some(i => i.kitchenStatus === 'draft') && !window.confirm('¿Cancelar este pedido y liberar la mesa?')) return;
+    setSubmittingAction(true); setActionError('');
+    try { await cancelDraftOrder(order.id); onClose(); } catch (err) { setActionError(err instanceof Error ? err.message : 'No se pudo cancelar el pedido.'); } finally { setSubmittingAction(false); }
+  };
+
   const handleRequestBill = async () => {
     if (submittingAction || !order.tableId) return;
     setActionError('');
@@ -408,6 +416,7 @@ export const OrderPanelModal: React.FC<OrderPanelModalProps> = ({
           </div>
         </div>
 
+        {(role === 'admin' || role === 'mesero') && order.paidAmount === 0 && !order.payments.length && order.items.every(i => i.kitchenStatus === 'draft' || i.kitchenStatus === 'cancelled') && <button type="button" disabled={submittingAction} onClick={handleCancelDraft} className="mx-4 my-2 self-start rounded-xl border border-rose-300 px-3 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300">Cancelar pedido{order.tableId ? ' y liberar mesa' : ''}</button>}
         {/* Body: Left Menu Catalog + Right/Bottom Swipeable Order Ticket */}
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden relative">
           {/* Left: Product Picker (gets full screen height above collapsed mobile sheet) */}
