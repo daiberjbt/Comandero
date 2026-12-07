@@ -38,6 +38,14 @@ service cloud.firestore {
         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'active';
     }
 
+    // Commercial state is written only by the trusted backend. The JSON payload is never readable by clients.
+    function hasCurrentPro(restaurantId) {
+      let billing = get(/databases/$(database)/documents/_platformCommercialV2/config/restaurants/$(restaurantId));
+      return billing.data.proRevoked == false &&
+        billing.data.proExpiresAtMs is int &&
+        billing.data.proExpiresAtMs > request.time.toMillis();
+    }
+
     function memberDoc(restaurantId) {
       return get(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(request.auth.uid));
     }
@@ -511,6 +519,7 @@ service cloud.firestore {
             (
               memberId == request.auth.uid &&
               'inviteCode' in incoming() &&
+              hasCurrentPro(restaurantId) &&
               exists(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)) &&
               get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.status == 'pending' &&
               get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.expiresAt > request.time &&
@@ -519,7 +528,7 @@ service cloud.firestore {
               getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.acceptedBy == request.auth.uid &&
               incoming().status == 'active'
             ) ||
-            isRestaurantAdmin(restaurantId)
+            (isRestaurantAdmin(restaurantId) && hasCurrentPro(restaurantId))
           );
         allow update: if isEmailVerified() &&
           isValidId(restaurantId) &&
@@ -558,6 +567,7 @@ service cloud.firestore {
           isValidId(inviteCode) &&
           isValidInvitation(incoming(), restaurantId, inviteCode) &&
           isRestaurantAdmin(restaurantId) &&
+          hasCurrentPro(restaurantId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().status == 'pending' &&
           incoming().expiresAt > request.time &&
@@ -582,6 +592,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
             ) ||
             (
+              hasCurrentPro(restaurantId) &&
               existing().status == 'pending' &&
               existing().expiresAt > request.time &&
               incoming().status == 'accepted' &&

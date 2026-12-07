@@ -119,6 +119,9 @@ async function seedFixtures() {
     await setDoc(doc(db, 'restaurants', 'rest_1'), buildRestaurantDoc('rest_1', 'u_admin', 'free'));
     await setDoc(doc(db, 'restaurants', 'rest_2'), buildRestaurantDoc('rest_2', 'u_r2_admin', 'free'));
 
+    // Trusted commercial projection; client restaurant plan is not authoritative.
+    await setDoc(doc(db, '_platformCommercialV2', 'config', 'restaurants', 'rest_1'), { proExpiresAtMs: Date.now() + 86400000, proRevoked: false });
+
     // Members of rest_1
     await setDoc(doc(db, 'restaurants', 'rest_1', 'members', 'u_admin'), {
       uid: 'u_admin',
@@ -779,3 +782,13 @@ test('FASE-5: Protege campos comerciales en restaurante y aísla a platform_admi
 });
 
 
+
+
+test('Sin Pro vigente no se pueden crear invitaciones ni modificar la autorización comercial', { skip: SKIP_MSG }, async () => {
+  const freeDb = verifiedCtx('u_r2_admin').firestore();
+  const billing = doc(freeDb, '_platformCommercialV2', 'config', 'restaurants', 'rest_2');
+  await assertFails(setDoc(billing, {proExpiresAtMs:Date.now()+86400000,proRevoked:false}));
+  await assertFails(getDoc(billing));
+  const invite = doc(freeDb, 'restaurants', 'rest_2', 'invitations', 'INV_FREE_BLOCK');
+  await assertFails(setDoc(invite, {code:'INV_FREE_BLOCK',restaurantId:'rest_2',restaurantName:'Restaurante',role:'mesero',createdBy:'u_r2_admin',status:'pending',expiresAt:Timestamp.fromMillis(Date.now()+3600000),createdAt:serverTimestamp(),updatedAt:serverTimestamp()}));
+});
