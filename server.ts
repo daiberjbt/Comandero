@@ -930,12 +930,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
       typeof body?.restaurantName === 'string' ? body.restaurantName.trim().slice(0, 120) : '';
     const deviceId = typeof body?.deviceId === 'string' ? body.deviceId.trim() : '';
 
-    if (!ID_PATTERN.test(restaurantId) || restaurantId.startsWith('local_')) {
+    if (!ID_PATTERN.test(restaurantId) || (restaurantId.startsWith('acct_') && restaurantId !== `acct_${authCtx.user.uid}`) || restaurantId.startsWith('local_')) {
       res.status(400).json({ ok: false, error: 'ID de restaurante inválido.' });
       return;
     }
 
-    const member = await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
+    const member = restaurantId === `acct_${authCtx.user.uid}` ? {status:'active',role:'admin'} as const : await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
     if (!member || member.status !== 'active') {
       res.status(403).json({ ok: false, error: 'No perteneces activamente a este restaurante.' });
       return;
@@ -945,10 +945,14 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const result = await mutateCommercial({ restaurantId }, ({ store, legacy }, save) => {
       const migrated = syncLegacyRecordIntoLicensing(store, legacy, restaurantId, restaurantName);
       const existed = Object.hasOwn(store.restaurants, restaurantId);
+      const prior = existed ? store.restaurants[restaurantId] : undefined;
+      const priorName = prior?.name;
+      const priorOwner = prior?.ownerUid;
+      if (restaurantId === `acct_${authCtx.user.uid}`) getOrCreateRestaurantBilling(store, restaurantId, {name:restaurantName || undefined, ownerUid:authCtx.user.uid});
       const issued = issueSignedToken(store, restaurantId, signingKeys, nowMs, {
         name: restaurantName || undefined,
       });
-      if (migrated || !existed) {
+      if (migrated || !existed || (restaurantId === `acct_${authCtx.user.uid}` && (priorName !== issued.billing.name || priorOwner !== issued.billing.ownerUid))) {
         save();
       }
       const activeDevices = listActiveDevices(issued.billing);
@@ -1008,7 +1012,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const rawRef =
       typeof body?.nequiReference === 'string' ? body.nequiReference.trim().slice(0, 64) : '';
 
-    if (!ID_PATTERN.test(restaurantId) || restaurantId.startsWith('local_')) {
+    if (!ID_PATTERN.test(restaurantId) || (restaurantId.startsWith('acct_') && restaurantId !== `acct_${authCtx.user.uid}`) || restaurantId.startsWith('local_')) {
       res.status(400).json({ ok: false, error: 'Vincula un restaurante válido en la nube primero.' });
       return;
     }
@@ -1021,7 +1025,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       return;
     }
 
-    const member = await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
+    const member = restaurantId === `acct_${authCtx.user.uid}` ? {status:'active',role:'admin'} as const : await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
     if (!member || member.status !== 'active' || member.role !== 'admin') {
       res.status(403).json({
         ok: false,

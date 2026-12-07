@@ -188,7 +188,7 @@ export const SettingsView: React.FC<{
   };
 
   const adsRemoved = entitlement.adFreeActive || adFreeVerified;
-  const canManageRemoveAds = isCloudLinked && role === 'admin';
+  const canManageRemoveAds = role === 'admin';
   const supportAmountNum = Math.round(Number(supportAmountInput) || 0);
   const isSupportAmountValid = supportAmountNum >= 5000;
   const canReopenOnboarding =
@@ -967,7 +967,7 @@ export const SettingsView: React.FC<{
               <p className="text-[11px] text-[#6E675F] dark:text-[#A8A095]">
                 {isCloudLinked
                   ? 'Solo un Administrador del restaurante puede activar o renovar licencias.'
-                  : 'Conecta tu restaurante a la nube como Administrador para activar una licencia comercial.'}
+                  : 'Solo el administrador puede activar una licencia comercial.'}
               </p>
             )}
           </div>

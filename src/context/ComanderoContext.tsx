@@ -818,7 +818,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => {
     let cancelled = false;
     const syncEntitlementState = async () => {
-      if (!restaurant.id || restaurant.id.startsWith('local_')) {
+      if (!restaurant.id || !firebaseUser?.emailVerified) {
         if (!cancelled) {
           setEntitlement(buildDefaultFreeEntitlementState());
           setAdFreeVerified(false);
@@ -826,8 +826,9 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
 
+      const billingId = restaurant.id.startsWith('local_') ? `acct_${firebaseUser.uid}` : restaurant.id;
       const offlineEnt = await evaluateOfflineEntitlementForRestaurant(
-        restaurant.id,
+        billingId,
         commercialConfigRef.current
       );
       if (!cancelled) {
@@ -835,7 +836,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setAdFreeVerified(offlineEnt.adFreeActive);
       }
 
-      if (!isCloudLinked || !isOnline || !firebaseUser) return;
+      if (!isOnline || !firebaseUser) return;
       const checkKey = `${firebaseUser.uid}:${restaurant.id}`;
       if (
         lastServerLicenseCheckRef.current.key === checkKey &&
@@ -847,7 +848,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       try {
         const idToken = await firebaseUser.getIdToken();
         const statusRes = await refreshEntitlementStatusFromServer({
-          restaurantId: restaurant.id,
+          restaurantId: billingId,
           restaurantName: restaurantNameRef.current,
           deviceId: deviceId || (await getOrCreateDeviceId()),
           idToken,
@@ -2818,9 +2819,10 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [reloadFromIndexedDb]);
 
   const refreshLicenseStatus = useCallback(async () => {
-    if (!firebaseUser || !isCloudLinked || !isOnline) {
+    const billingId = firebaseUser && restaurant.id.startsWith('local_') ? `acct_${firebaseUser.uid}` : restaurant.id;
+    if (!firebaseUser || !isOnline) {
       const offlineEnt = await evaluateOfflineEntitlementForRestaurant(
-        restaurant.id,
+        billingId,
         commercialConfig
       );
       setEntitlement(offlineEnt);
@@ -2830,7 +2832,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const currentDeviceId = deviceId || (await getOrCreateDeviceId());
     const idToken = await firebaseUser.getIdToken();
     const statusRes = await refreshEntitlementStatusFromServer({
-      restaurantId: restaurant.id,
+      restaurantId: billingId,
       restaurantName: restaurant.name,
       deviceId: currentDeviceId,
       idToken,
@@ -2875,6 +2877,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!firebaseUser || !firebaseUser.emailVerified) {
         throw new Error('Debes iniciar sesión con un correo verificado para sincronizar en la nube.');
       }
+      if (!entitlement.proSyncActive || entitlement.proExpired) throw new Error('Necesitas activar Plan Pro para sincronizar.');
       const currentDeviceId = deviceId || (await getOrCreateDeviceId());
       const baseRest = customName
         ? { ...restaurant, name: customName.trim() || restaurant.name }
@@ -2921,7 +2924,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setCloudRole('admin');
       await reloadFromIndexedDb(newId, firebaseUser.uid);
     },
-    [firebaseUser, deviceId, restaurant, localUserName, tables, products, cashSessions, reloadFromIndexedDb]
+    [firebaseUser, deviceId, restaurant, localUserName, tables, products, cashSessions, reloadFromIndexedDb, entitlement.proSyncActive, entitlement.proExpired]
   );
 
   const joinRestaurantWithInvite = useCallback(
@@ -3199,9 +3202,9 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const redeemLicenseCode = useCallback(
     async (code: string, nequiReference = ''): Promise<EffectiveEntitlementState> => {
-      if (!firebaseUser || !firebaseUser.emailVerified || !isCloudLinked) {
+      if (!firebaseUser || !firebaseUser.emailVerified) {
         throw new Error(
-          'Inicia sesión con correo verificado y vincula tu restaurante a la nube para activar o renovar licencias.'
+          'Inicia sesión con correo verificado para activar o renovar licencias.'
         );
       }
       if (role !== 'admin') {
@@ -3209,8 +3212,9 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       const idToken = await firebaseUser.getIdToken();
+      const billingId = restaurant.id.startsWith('local_') ? `acct_${firebaseUser.uid}` : restaurant.id;
       const out = await redeemLicenseCodeOnServer({
-        restaurantId: restaurant.id,
+        restaurantId: billingId,
         restaurantName: restaurant.name,
         code: code.trim(),
         nequiReference: nequiReference.trim(),
@@ -3221,6 +3225,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setEntitlement(out.entitlement);
       setAdFreeVerified(out.entitlement.adFreeActive);
 
+      if (!isCloudLinked) return out.entitlement;
       const currentDeviceId = deviceId || (await getOrCreateDeviceId());
       try {
         const authDev = await authorizeDeviceOnServer({
@@ -3246,9 +3251,9 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const verifyRemoveAdsCode = useCallback(
     async (code: string, nequiReference: string) => {
-      if (!firebaseUser || !firebaseUser.emailVerified || !isCloudLinked) {
+      if (!firebaseUser || !firebaseUser.emailVerified) {
         throw new Error(
-          'Inicia sesión con correo verificado y vincula tu restaurante a la nube para activar esta licencia.'
+          'Inicia sesión con correo verificado para activar esta licencia.'
         );
       }
       if (role !== 'admin') {
@@ -3259,6 +3264,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await redeemLicenseCode(code, nequiReference);
         return;
       } catch (err) {
+        if (!isCloudLinked) throw err;
         const msg = err instanceof Error ? err.message : '';
         if (
           !msg.includes('no existe o es inválido') &&

@@ -461,6 +461,7 @@ export const PlatformAdminView: React.FC<{
                   </div>
 
                   <div className="flex flex-wrap gap-1.5">
+                    <button type="button" onClick={() => { setGenTargetRest(rest.restaurantId); setSubTab('codes'); }} className="rounded-xl border px-3 py-2 font-semibold">Generar licencia</button>
                     <button
                       type="button"
                       onClick={() => handleRestaurantAction(rest.restaurantId, rest.name, 'extend_pro', { days: 30 })}

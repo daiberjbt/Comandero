@@ -734,7 +734,7 @@ export async function createCloudRestaurantAndMigrate(params: {
   localCashSessions: CashSession[];
 }): Promise<string> {
   await ensureUserAccountDoc(params.uid, params.displayName, params.email);
-  const newRestId = generateLocalId('rest');
+  const newRestId = `acct_${params.uid}`;
   const batch = writeBatch(db);
   let writeOpsCount = 0;
 
