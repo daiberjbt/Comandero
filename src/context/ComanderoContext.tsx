@@ -382,7 +382,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return '';
   }, [hasCloudRestaurantRecord, deviceLimitError, entitlement]);
 
-  const effectiveCloudSyncEnabled = Boolean(isCloudLinked && !syncBlockedByPlanReason);
+  const effectiveCloudSyncEnabled = Boolean(isCloudLinked && entitlement.proSyncActive && !syncBlockedByPlanReason);
 
   // Strict RBAC: once linked to cloud or signed in to a non-local restaurant, NEVER allow localRole escalation
   const role: UserRole =
@@ -2000,6 +2000,10 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const requestTableBill = useCallback(
     async (tableId: string) => {
+      const billable = ordersRef.current.filter(o => o.tableId === tableId && !isTerminalOrderStatus(o.status));
+      if (!billable.some(o => o.items.some(i => i.kitchenStatus !== 'cancelled' && i.quantity > 0) && o.total > o.paidAmount && o.total > 0)) {
+        throw new Error('No hay una cuenta para cobrar. Agrega productos con un total superior a $0.');
+      }
       await updateTableStatus(tableId, 'pending_payment');
     },
     [updateTableStatus]
@@ -2200,6 +2204,9 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           tipAmount,
         });
 
+        if (!existing.items.some(i => i.kitchenStatus !== 'cancelled' && i.quantity > 0) || !Number.isFinite(totals.total) || totals.total <= 0) {
+          throw new Error('No hay una cuenta para cobrar. Agrega productos con un total superior a $0.');
+        }
         const isFullyPaid = paidAmount >= totals.total && totals.total > 0;
         const updatedOrder: OrderRecord = {
           ...existing,
@@ -2938,6 +2945,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!firebaseUser || !isCloudLinked) {
         throw new Error('Vincula tu restaurante a la nube primero.');
       }
+      if (!entitlement.proSyncActive) throw new Error('Función premium: necesitas Plan Pro vigente para invitar empleados.');
       if (!canRoleManageTeamOrDevices(role)) {
         throw new Error('Solo un administrador puede generar invitaciones.');
       }
@@ -2950,7 +2958,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setInvitations((prev) => [inv, ...prev]);
       return inv;
     },
-    [firebaseUser, isCloudLinked, role, restaurant.id, restaurant.name]
+    [firebaseUser, isCloudLinked, role, restaurant.id, restaurant.name, entitlement.proSyncActive]
   );
 
   const loadInvitations = useCallback(async () => {
@@ -3023,6 +3031,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!firebaseUser || !isCloudLinked) {
         throw new Error('Vincula tu restaurante a la nube primero.');
       }
+      if (!entitlement.proSyncActive) throw new Error('Función premium: necesitas Plan Pro vigente para vincular dispositivos.');
       if (!canRoleManageTeamOrDevices(role)) {
         throw new Error('Solo un administrador puede vincular nuevos dispositivos.');
       }
@@ -3043,7 +3052,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         idToken,
       });
     },
-    [firebaseUser, isCloudLinked, role, restaurant.id, restaurant.name]
+    [firebaseUser, isCloudLinked, role, restaurant.id, restaurant.name, entitlement.proSyncActive]
   );
 
   const joinWithDeviceLinkCode = useCallback(
