@@ -121,8 +121,12 @@ export class SplitCommercialRepository {
       const raw = await read(entry('links', linkId(scope.link)));
       if (raw) restaurantId = (parse(raw) as StoredDeviceLinkCode).restaurantId;
     }
-    if (scope.accountId && scope.accountId !== restaurantId) {
-      await read(entry('restaurants', scope.accountId));
+    if (scope.accountId) {
+      const raw = await read(entry('restaurants', scope.accountId));
+      const previousRestaurant = raw ? (parse(raw).accountSession?.restaurantId as string | undefined) : undefined;
+      if (previousRestaurant && previousRestaurant !== restaurantId && previousRestaurant !== scope.accountId) {
+        await read(entry('restaurants', previousRestaurant));
+      }
     }
     if (restaurantId) {
       await read(entry('restaurants', restaurantId));
