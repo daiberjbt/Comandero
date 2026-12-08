@@ -704,6 +704,23 @@ export function createServerApp(options?: ServerAppOptions): Express {
     res.json({ok:true,token:encoded+'.'+signature,serverTimeMs:nowMs,signingPublicKey:{keyId:signingKeys.keyId,publicJwk:signingKeys.publicJwk}});
   }));
 
+  // Read-only check: never transfers a session or extends an offline lease.
+  routePost('/api/session/status', safe(async (req: Request,res: Response) => {
+    const ctx=await authenticateCaller(req,res);
+    if(!ctx)return;
+    const uid=ctx.user.uid;
+    const limit=checkLimiter('session-status:'+uid);
+    if(!limit.allowed){res.status(429).json({ok:false});return;}
+    const deviceId=typeof req.body?.deviceId==='string'?req.body.deviceId:'';
+    const generation=req.body?.generation;
+    const accountId='acct_'+uid;
+    if(!ID_PATTERN.test(accountId)||!ID_PATTERN.test(deviceId)||!Number.isSafeInteger(generation)||generation<1){res.status(400).json({ok:false});return;}
+    const {store}=await readCommercial({restaurantId:accountId});
+    const session=store.restaurants[accountId]?.accountSession;
+    const current=Boolean(session&&session.uid===uid&&session.deviceId===deviceId&&session.generation===generation);
+    res.json({ok:true,current});
+  }));
+
   // PUBLIC CONFIG (Never exposes signing private key or secrets)
   // ==========================================================
   routeGet('/api/licensing/public-config', safe(async (_req: Request, res: Response) => {
