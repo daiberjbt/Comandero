@@ -815,3 +815,24 @@ test('Migración inicial Pro permite crear negocio, miembro y pedido en lote; si
     if(paid) await assertSucceeds(batch.commit()); else await assertFails(batch.commit());
   }
 });
+
+
+test('Mesero Pro: apertura atómica de mesa, envío y edición durante preparación, sin permisos financieros', {skip:SKIP_MSG}, async()=> {
+ const waiter=verifiedCtx('u_waiter').firestore();
+ const admin=verifiedCtx('u_admin').firestore();
+ const table=doc(admin,'restaurants','rest_1','tables','tbl_waiter_flow');
+ await assertSucceeds(setDoc(table,{id:'tbl_waiter_flow',restaurantId:'rest_1',zoneId:'z1',name:'Mesa prueba',kind:'table',shape:'square',x:10,y:10,width:96,height:96,rotation:0,capacity:4,status:'available',deleted:false,version:1,createdAt:serverTimestamp(),updatedAt:serverTimestamp()}));
+ const waiterTable=doc(waiter,'restaurants','rest_1','tables','tbl_waiter_flow');
+ const order=doc(waiter,'restaurants','rest_1','orders','ord_waiter_flow');
+ const batch=writeBatch(waiter);
+ batch.set(order,buildOrderDoc('rest_1','ord_waiter_flow',{tableId:'tbl_waiter_flow',tableName:'Mesa prueba',status:'open',items:[],subtotal:0,tax:0,total:0,guestCount:2,createdAt:serverTimestamp(),updatedAt:serverTimestamp()}));
+ batch.update(waiterTable,{status:'occupied',currentOrderId:'ord_waiter_flow',guestCount:2,occupiedAt:Date.now(),version:2,updatedAt:serverTimestamp()});
+ await assertSucceeds(batch.commit());
+ await assertSucceeds(updateDoc(order,{status:'pending',items:[{itemId:'itm_1',productId:'prod_1',productName:'Bandeja',unitPrice:30000,quantity:1,addons:[],batchNumber:1,kitchenStatus:'pending'}],subtotal:30000,tax:2400,total:32400,version:2,updatedAt:serverTimestamp()}));
+ await assertSucceeds(updateDoc(doc(admin,'restaurants','rest_1','orders','ord_waiter_flow'),{status:'preparing',version:3,updatedAt:serverTimestamp()}));
+ await assertSucceeds(updateDoc(order,{status:'preparing',version:4,updatedAt:serverTimestamp()}));
+ await assertFails(updateDoc(order,{discount:1000,total:31400,version:5,updatedAt:serverTimestamp()}));
+ await assertFails(updateDoc(order,{status:'ready',version:5,updatedAt:serverTimestamp()}));
+ await assertSucceeds(getDoc(doc(admin,'restaurants','rest_1','orders','ord_waiter_flow')));
+ await assertSucceeds(updateDoc(waiterTable,{status:'pending_payment',version:3,updatedAt:serverTimestamp()}));
+});

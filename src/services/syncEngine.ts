@@ -1393,6 +1393,7 @@ export async function processOutboxQueue(
       } catch (err) {
         failed++;
         const classification = classifySyncError(err);
+        console.warn('[Comandero sync]', {entityType:freshOp.entityType, action:freshOp.action, operation:freshOp.meta?.kind || 'normal', role:activeRole, code:classification.code});
         const retryCount = freshOp.retryCount + 1;
         const reachedCap = retryCount >= APP_CONFIG.sync.maxOutboxRetries;
 

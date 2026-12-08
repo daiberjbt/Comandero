@@ -24,3 +24,11 @@ test('stale remote snapshots cannot replace a newer local revision',()=>{
  assert.equal(shouldApplyRemoteRecord({version:5,updatedAtMs:100,status:'ready'},{version:3,updatedAtMs:200,status:'preparing'}),false);
  assert.equal(shouldApplyRemoteRecord({version:5,updatedAtMs:100,status:'ready'},{version:6,updatedAtMs:200,status:'paid'}),true);
 });
+
+test('failed opening blocks later edits for the same order until retried',()=> {
+ const failed=op('a',{failedPermanent:true});
+ const newer=op('b',{createdAtMs:2});
+ assert.deepEqual(selectReadyOutboxOps([failed,newer],100),[]);
+ assert.equal(nextOutboxDelayMs([failed,newer],100),null);
+ assert.equal(selectReadyOutboxOps([{...failed,failedPermanent:false},newer],100)[0].id,'a');
+});

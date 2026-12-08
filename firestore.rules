@@ -793,7 +793,7 @@ service cloud.firestore {
             ) ||
             (
               role == 'mesero' &&
-              next.status in ['open', 'pending', 'cancelled'] &&
+              (next.status == old.status || next.status in ['pending', 'cancelled']) &&
               next.discount == old.discount &&
               next.tip == old.tip &&
               next.paidAmount == old.paidAmount &&
@@ -826,7 +826,7 @@ service cloud.firestore {
             )
           );
         }
-        allow update: if isEmailVerified() && isActiveMember(restaurantId) && validOrderUpdate();
+        allow update: if isEmailVerified() && isOperationalStaff(restaurantId) && validOrderUpdate();
         allow delete: if false;
 
         match /adjustments/{adjustmentId} {
