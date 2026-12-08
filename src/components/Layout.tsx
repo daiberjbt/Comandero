@@ -256,7 +256,7 @@ export const Layout: React.FC<{
         </aside>
 
         {/* Main Content Area */}
-        <main className="flex-1 md:pl-56 lg:pl-64 pb-24 md:pb-8 min-w-0">
+        <main className="comandero-main flex-1 md:pl-56 lg:pl-64 pb-24 md:pb-8 min-w-0">
           {pwaState.needRefresh && (
             <div className="no-print max-w-[1440px] mx-auto px-4 pt-3 sm:px-6">
               <div className="rounded-2xl bg-[#FFFBEB] dark:bg-amber-950/40 border border-[#F5C64A] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -402,7 +402,7 @@ export const Layout: React.FC<{
         {/* Mobile-Only Bottom Navigation (< 768px) — Unified with role permissions */}
         <nav
           aria-label="Navegación móvil"
-          className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#1E1B18]/95 backdrop-blur border-t border-[#EBE6DC] dark:border-[#2F2A25] px-2 py-1.5 flex items-center justify-around no-print"
+          className="comandero-floating-nav md:hidden fixed bottom-0 inset-x-0 z-30 px-2 flex items-center justify-around no-print"
         >
           {mobilePrimaryItems.map((item) => {
             const active = activeTab === item.id;
@@ -415,9 +415,9 @@ export const Layout: React.FC<{
                 className="comandero-nav-button relative flex-1 min-w-0 max-w-[96px] flex flex-col items-center justify-center min-h-[48px] py-1 transition-colors"
               >
                 <span
-                  className={`w-10 h-8 rounded-xl flex items-center justify-center transition-colors ${
+                  className={`comandero-floating-icon flex items-center justify-center transition-colors ${
                     active
-                      ? 'bg-[#FFD768] text-[#1C1917]'
+                      ? 'comandero-floating-selected text-[#1C1917]'
                       : 'text-[#625B53] dark:text-[#A8A095]'
                   }`}
                 >
@@ -447,12 +447,12 @@ export const Layout: React.FC<{
               onClick={() => setMobileMoreOpen((prev) => !prev)}
               aria-expanded={mobileMoreOpen}
               aria-label="Abrir más secciones"
-              className="relative flex-1 min-w-0 max-w-[96px] flex flex-col items-center justify-center min-h-[48px] py-1 transition-colors"
+              className="comandero-nav-button relative flex-1 min-w-0 max-w-[96px] flex flex-col items-center justify-center min-h-[48px] py-1 transition-colors"
             >
               <span
-                className={`w-10 h-8 rounded-xl flex items-center justify-center transition-colors ${
+                className={`comandero-floating-icon flex items-center justify-center transition-colors ${
                   mobileMoreOpen || isOverflowTabActive
-                    ? 'bg-[#FFD768] text-[#1C1917]'
+                    ? 'comandero-floating-selected text-[#1C1917]'
                     : 'text-[#625B53] dark:text-[#A8A095]'
                 }`}
               >

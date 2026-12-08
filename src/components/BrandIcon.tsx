@@ -1,10 +1,13 @@
-import React,{useId} from 'react';
+import React,{useId,useState} from 'react';
 export type BrandIconKind='tables'|'products'|'orders'|'invoices'|'kitchen'|'cash'|'reports'|'settings'|'platform_admin'|'more'|'restaurant'|'backup'|'help'|'payments'|'sync'|'plan'|'team'|'bell';
 export function BrandIcon({kind,active=false,className=''}:{kind:BrandIconKind;active?:boolean;className?:string}){
  const id=useId().replace(/[^a-zA-Z0-9_-]/g,'');
+ const [failedImage,setFailedImage]=useState<string|null>(null);
+ const imageKind=['tables','products','orders','invoices','more'].includes(kind);
+ const imageSrc='/assets/nav-'+kind+'.webp';
  const gold='url(#'+id+'g)',cream='url(#'+id+'c)',dark='#80501e';
  const shapes:Record<BrandIconKind,React.ReactNode>={
- tables:<>{[0,1,2,3].map(n=><rect key={n} x={7+(n%2)*13} y={6+Math.floor(n/2)*13} width="11" height="11" rx="3" fill={gold} stroke={dark}/>)}</>,
+ tables:<><path d="M19 17v14m0-2-6 4m6-4 6 4" stroke="#a66c2c" strokeWidth="4" strokeLinecap="round"/><path d="M5 12 19 5 33 12v4l-14 8-14-8z" fill={gold} stroke="#c08a32" strokeLinejoin="round"/><path d="m5 12 14 8 14-8" stroke="#ffeb9d" strokeWidth="2"/><g stroke="#9b662b" strokeWidth="2" strokeLinecap="round"><path d="M4 26v9m8-9v9m14-9v9m8-9v9"/></g><rect x="2" y="20" width="9" height="8" rx="3" fill={gold}/><rect x="27" y="20" width="9" height="8" rx="3" fill={gold}/><ellipse cx="7" cy="29" rx="6" ry="3" fill={gold}/><ellipse cx="31" cy="29" rx="6" ry="3" fill={gold}/></>,
  products:<><path d="M10 5v11m4-11v11M6 5v8q0 6 6 6v13M27 5q-8 7-7 15h7v12" fill="none" stroke={dark} strokeWidth="5"/><path d="M10 5v11m4-11v11M6 5v8q0 6 6 6v13M27 5q-8 7-7 15h7v12" fill="none" stroke="#f7c34d" strokeWidth="3"/></>,
  orders:<><rect x="8" y="5" width="22" height="29" rx="5" fill={gold} stroke={dark}/><rect x="12" y="10" width="14" height="20" rx="2" fill={cream}/><rect x="14" y="3" width="10" height="6" rx="2" fill={dark}/><path d="M15 16h8m-8 5h8m-8 5h5" stroke={dark} strokeWidth="2" strokeLinecap="round"/></>,
  invoices:<><path d="M9 5h21v28l-4-3-4 3-4-3-4 3-5-3z" fill={cream} stroke={dark}/><path d="M14 12h11m-11 5h11m-11 5h8" stroke={dark} strokeWidth="2" strokeLinecap="round"/><path d="M24 5h6v7" fill={gold}/></>,
@@ -23,5 +26,5 @@ export function BrandIcon({kind,active=false,className=''}:{kind:BrandIconKind;a
  team:<>{[9,29,19].map((x,n)=><g key={x}><circle cx={x} cy={n===2?10:14} r={n===2?6:5} fill={cream} stroke={dark}/><path d={n===2?'M10 32v-8q9-11 18 0v8z':`M${x-7} 31v-6q7-9 14 0v6z`} fill={gold} stroke={dark}/></g>)}</>,
  bell:<><path d="M8 27q5-4 5-12a6 6 0 0 1 12 0q0 8 5 12z" fill={gold} stroke={dark}/><circle cx="19" cy="30" r="3" fill={dark}/><path d="M19 6v3M6 11l-3-3m29 3 3-3" stroke="#bd831d" strokeWidth="2" strokeLinecap="round"/></>
  };
- return <span aria-hidden="true" className={'comandero-brand-icon '+(active?'is-active ':'')+className}><svg viewBox="0 0 38 38" fill="none"><defs><linearGradient id={id+'g'} x1="0" y1="0" x2=".8" y2="1"><stop stopColor="#fff0a8"/><stop offset=".52" stopColor="#ffc84f"/><stop offset="1" stopColor="#e9a127"/></linearGradient><linearGradient id={id+'c'} x1="0" y1="0" x2="1" y2="1"><stop stopColor="#fffefa"/><stop offset="1" stopColor="#eddbc2"/></linearGradient></defs>{shapes[kind]}</svg></span>;
+ return <span aria-hidden="true" className={'comandero-brand-icon '+(active?'is-active ':'')+className}>{imageKind&&failedImage!==imageSrc?<img src={imageSrc} alt="" width={96} height={96} draggable={false} decoding="async" onError={()=>setFailedImage(imageSrc)}/>:<svg viewBox="0 0 38 38" fill="none"><defs><linearGradient id={id+'g'} x1="0" y1="0" x2=".8" y2="1"><stop stopColor="#fff0a8"/><stop offset=".52" stopColor="#ffc84f"/><stop offset="1" stopColor="#e9a127"/></linearGradient><linearGradient id={id+'c'} x1="0" y1="0" x2="1" y2="1"><stop stopColor="#fffefa"/><stop offset="1" stopColor="#eddbc2"/></linearGradient></defs>{shapes[kind]}</svg>}</span>;
 }

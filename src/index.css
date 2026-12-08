@@ -132,3 +132,15 @@
 .comandero-settings-panel button:not(:disabled){transition:background-color .16s ease,box-shadow .16s ease}
 .comandero-art-compact{height:64px;width:100px;flex:none}
 @media(prefers-reduced-motion:reduce){.comandero-brand-icon,.comandero-brand-icon.is-active,.comandero-nav-button:hover .comandero-brand-icon,.comandero-nav-button:active .comandero-brand-icon{animation:none!important;transition:none!important;transform:none!important}}
+
+/* Floating mobile navigation blends into the existing app canvas, never a white strip. */
+@media(max-width:767px){
+ .comandero-floating-nav{background:linear-gradient(to top,#f6f2ea 0%,#f6f2ea 78%,#f6f2ea00 100%);border:0;box-shadow:none;backdrop-filter:none;padding:12px 8px calc(8px + env(safe-area-inset-bottom,0px));pointer-events:none}
+ .dark .comandero-floating-nav{background:linear-gradient(to top,#161412 0%,#161412 78%,#16141200 100%)}
+ .comandero-floating-nav button{pointer-events:auto;min-height:66px;gap:2px;touch-action:manipulation}
+ .comandero-floating-icon{width:52px;height:48px;border-radius:18px;background:transparent}
+ .comandero-floating-icon.comandero-floating-selected{background:radial-gradient(ellipse at 50% 50%,#ffdc78c9,#ffe6a16e 60%,#ffe6a100 76%)}
+ .comandero-floating-nav .comandero-brand-icon{width:42px;height:42px}
+ .comandero-main{padding-bottom:calc(112px + env(safe-area-inset-bottom,0px))}
+}
+.comandero-brand-icon img{width:100%;height:100%;object-fit:contain;display:block;filter:drop-shadow(0 2px 2px #96621e26);user-select:none}
