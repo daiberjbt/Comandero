@@ -95,3 +95,15 @@
 @keyframes comandero-ring { 0%,100% { transform:rotate(0); } 30% { transform:rotate(9deg); } 60% { transform:rotate(-6deg); } }
 @keyframes comandero-spark { from { opacity:0;transform:scale(.5); } to { opacity:1;transform:scale(1); } }
 @media(prefers-reduced-motion:reduce){.comandero-art-object,.comandero-art-spark{animation:none!important}.comandero-setting-card{transition:none!important;transform:none!important}}
+
+/* Illustrated scenes from the approved mockup. Motion is decorative, finite and offline. */
+.comandero-illustration { background:#fbf3e7; }
+.comandero-illustrated-scene { display:block;width:100%;height:100%;object-fit:contain;position:absolute;inset:0;animation:comandero-scene-enter .65s cubic-bezier(.2,.75,.2,1) both; }
+.comandero-art-bell .comandero-illustrated-scene { transform-origin:50% 26%;animation:comandero-scene-ring .8s ease-out both; }
+.comandero-setting-card:hover .comandero-illustrated-scene { transform:translateY(-2px) scale(1.025);transition:transform .25s ease; }
+.comandero-setting-card:active .comandero-illustrated-scene { transform:scale(.98); }
+.comandero-illustration:has(.comandero-illustrated-scene) .comandero-art-spark { opacity:.8;left:auto;right:8%;top:8%;bottom:auto; }
+.comandero-illustration:has(.comandero-illustrated-scene) .comandero-art-spark.two { left:8%;right:auto;top:auto;bottom:8%; }
+@keyframes comandero-scene-enter { from { opacity:.2;transform:translateY(5px) scale(.97); } to { opacity:1;transform:none; } }
+@keyframes comandero-scene-ring { 0% {opacity:.5;transform:rotate(-2deg)} 35%{opacity:1;transform:rotate(2deg)} 65%{transform:rotate(-1deg)} 100%{transform:none} }
+@media(prefers-reduced-motion:reduce){.comandero-illustrated-scene,.comandero-setting-card:hover .comandero-illustrated-scene,.comandero-setting-card:active .comandero-illustrated-scene{animation:none!important;transform:none!important;transition:none!important}}
