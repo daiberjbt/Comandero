@@ -735,6 +735,36 @@ export function createServerApp(options?: ServerAppOptions): Express {
     res.json({ok:true,current});
   }));
 
+  // Legal contact information is intentionally public; configure only business contact details.
+  routeGet('/api/legal/profile',safe((_req,res)=>{
+    res.json({name:process.env.LEGAL_PROVIDER_NAME||'',id:process.env.LEGAL_PROVIDER_ID||'',address:process.env.LEGAL_PROVIDER_ADDRESS||'',email:process.env.LEGAL_CONTACT_EMAIL||'',phone:process.env.LEGAL_CONTACT_PHONE||''});
+  }));
+  const legalLimiter=createSlidingWindowRateLimiter(5,15*60*1000);
+  routePost('/api/legal/requests',safe(async(req,res)=>{
+    const caller=await authenticateCaller(req,res);if(!caller)return;
+    if(!legalLimiter(caller.user.uid).allowed){res.status(429).json({error:'Demasiadas solicitudes.'});return;}
+    const body=req.body||{};
+    const kind=body.kind;
+    const email=typeof body.email==='string'?body.email.trim():'';
+    const reference=typeof body.reference==='string'?body.reference.trim():'';
+    const reason=typeof body.reason==='string'?body.reason.trim():'';
+    const restaurantId=typeof body.restaurantId==='string'?body.restaurantId.trim():'';
+    if(!['refund','cancel','privacy'].includes(kind)||email.length>254||!/^\S+@\S+\.\S+$/.test(email)||reference.length>120||reason.length>800||(!reason&&kind!=='cancel')||!ID_PATTERN.test(restaurantId)){
+      res.status(400).json({error:'Datos de solicitud inválidos.'});return;
+    }
+    // A request is not a license mutation; membership is verified for restaurant billing.
+    if(restaurantId!=='acct_'+caller.user.uid){
+      const member=await fetchMembershipFn(restaurantId,caller.user.uid,caller.idToken);
+      if(!member||member.status!=='active'){res.status(403).json({error:'Acceso no autorizado.'});return;}
+    }
+    const receipt='SOL-'+crypto.randomBytes(12).toString('hex').toUpperCase();
+    await mutateCommercial({},({store},save)=>{
+      appendAudit(store,caller.user.uid,'legal_request_'+kind,receipt,JSON.stringify({receipt,kind,restaurantId,email,reference:kind==='refund'?reference:'',reason,receivedAt:new Date().toISOString()}));
+      save();
+    });
+    res.status(201).json({receipt});
+  }));
+
   // PUBLIC CONFIG (Never exposes signing private key or secrets)
   // ==========================================================
   routeGet('/api/licensing/public-config', safe(async (_req: Request, res: Response) => {

@@ -1,3 +1,4 @@
+import { LegalFooter } from './LegalFooter';
 import React, { useEffect, useState } from 'react';
 import { Check, AlertTriangle, BookOpen, Download, Heart, HelpCircle, Plus, QrCode, Share2, ShieldAlert, ShieldCheck, Sparkles, Upload, WifiOff, X } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
@@ -1091,6 +1092,8 @@ export const SettingsView: React.FC<{
           </div>
         </div>
       )}
+
+      <LegalFooter account={firebaseUser?{email:firebaseUser.email||'',restaurantId:billingId,getToken:()=>firebaseUser.getIdToken()}:undefined}/>
 
       <BackupConfirmModal
         open={Boolean(pendingImportJson)}

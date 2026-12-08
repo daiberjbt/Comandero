@@ -1,3 +1,4 @@
+import { LegalFooter } from './LegalFooter';
 import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
@@ -463,6 +464,8 @@ export const AuthScreen: React.FC = () => {
       <p className="text-center text-xs text-[#8C847B] dark:text-[#8E867D] mt-4">
         Comandero · Hecho para restaurantes independientes
       </p>
+
+      <LegalFooter />
 
       {/* "Más información" Expanded Details Modal */}
       {moreInfoOpen && (

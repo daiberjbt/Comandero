@@ -1041,7 +1041,7 @@ export const PlatformAdminView: React.FC<{
                 overview.auditLog.map((a) => (
                   <div key={a.id} className="py-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold">{a.action}</span>
+                      <span className="font-semibold">{a.action.startsWith('legal_request_')?'Solicitud · '+({legal_request_refund:'Reembolso',legal_request_cancel:'Cancelación',legal_request_privacy:'Datos y soporte'}[a.action as 'legal_request_refund'|'legal_request_cancel'|'legal_request_privacy']||a.action):a.action}</span>
                       <span className="text-[11px] text-[#6E675F]">{formatDateTimeCO(a.createdAtMs)}</span>
                     </div>
                     <div className="text-[11px] text-[#575049] dark:text-[#BFB7AC]">{a.summary}</div>
