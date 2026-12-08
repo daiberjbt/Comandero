@@ -81,6 +81,9 @@ export interface CommercialConfig {
   };
   gracePeriodHours: number;
   offlineCheckMaxHours: number;
+  sessionFreeOfflineHours?: number;
+  sessionPaidOfflineHours?: number;
+  sessionTransfersPerDay?: number;
   defaultTrialDays: number;
   expirationWarningDays: number;
   promotions: PromotionConfig[];
