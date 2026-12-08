@@ -592,13 +592,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
         <div className="comandero-settings-panel rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <div className="comandero-status-icon w-9 h-9 rounded-xl bg-[#FDF6E7] dark:bg-[#2B2518] flex items-center justify-center text-[#B78103]">
-                {cloudSyncPaused || !hasCloudRestaurantRecord ? (
-                  <CloudOff className="w-5 h-5" />
-                ) : (
-                  <Cloud className="w-5 h-5" />
-                )}
-              </div>
+              <img src="/assets/comandero-sync-detail.png" alt="" width={56} height={56} className="w-14 h-14 shrink-0 object-contain" decoding="async" />
               <div>
                 <h2 className="text-base font-bold">Sincronización</h2>
                 <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
