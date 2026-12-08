@@ -560,57 +560,36 @@ interface SignOutWarningModalProps {
   isOnline: boolean;
   isCloudLinked: boolean;
   onSyncNow: () => void;
-  onConfirmSignOut: () => void;
+  onCancel: () => void;
+  onConfirmSignOut: () => Promise<void> | void;
 }
-
 export const SignOutWarningModal: React.FC<SignOutWarningModalProps> = ({
-  open,
-  pendingCount,
-  isOnline,
-  isCloudLinked,
-  onSyncNow,
-  onConfirmSignOut,
+  open,pendingCount,isOnline,isCloudLinked,onSyncNow,onCancel,onConfirmSignOut,
 }) => {
-  if (!open) return null;
+  const [busy,setBusy]=React.useState(false);
+  const [error,setError]=React.useState('');
+  React.useEffect(()=>{if(!open)setError('');},[open]);
+  React.useEffect(()=>{
+    if(!open||busy)return;
+    const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')onCancel();};
+    window.addEventListener('keydown',escape);
+    return()=>window.removeEventListener('keydown',escape);
+  },[open,busy,onCancel]);
+  if(!open)return null;
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Operaciones pendientes por subir"
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="alertdialog" aria-modal="true" aria-label="Confirmar cierre de sesión">
       <div className="comandero-settings-panel w-full max-w-sm rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 shadow-xl space-y-4">
         <div className="flex items-center gap-2 text-[#B78103]">
-          <AlertTriangle className="w-5 h-5" />
-          <h3 className="font-bold text-base text-[#1E1B18] dark:text-[#F4EFE6]">
-            Operaciones pendientes por sincronizar
-          </h3>
+          <AlertTriangle className="w-5 h-5 shrink-0"/>
+          <h3 className="font-bold text-base text-[#1E1B18] dark:text-[#F4EFE6]">¿Cerrar sesión?</h3>
         </div>
-        <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
-          Tienes <strong>{pendingCount}</strong> cambios pendientes de subir a la nube. Tus datos locales{' '}
-          <strong>NO se borrarán</strong>: quedarán guardados y aislados de forma segura en este dispositivo hasta que vuelvas a iniciar sesión con esta cuenta.
-        </p>
+        <p className="text-sm text-[#6E675F] dark:text-[#A8A095]">¿Estás seguro de que deseas cerrar tu sesión en Comandero? Tus datos locales permanecerán guardados en este dispositivo.</p>
+        {pendingCount>0&&<p className="text-xs text-[#92400E] dark:text-amber-300">Tienes <strong>{pendingCount}</strong> cambios pendientes de sincronizar. Solo podrás recuperarlos en este equipo al iniciar sesión con la misma cuenta.</p>}
+        {error&&<p role="alert" className="text-xs text-red-600 dark:text-red-300">{error}</p>}
         <div className="flex flex-wrap gap-2 justify-end">
-          <button
-            type="button"
-            onClick={() => {
-              if (isOnline && isCloudLinked) {
-                onSyncNow();
-              } else {
-                onSyncNow();
-              }
-            }}
-            className="px-4 py-2 rounded-xl bg-[#FFD768] hover:bg-[#F5C64A] text-[#1E1B18] text-xs font-semibold"
-          >
-            {isOnline ? 'Sincronizar ahora' : 'Seguir aquí'}
-          </button>
-          <button
-            type="button"
-            onClick={onConfirmSignOut}
-            className="px-4 py-2 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] text-xs font-semibold text-[#991B1B]"
-          >
-            Cerrar sesión (conservar pendientes)
-          </button>
+          {pendingCount>0&&isOnline&&isCloudLinked&&<button type="button" disabled={busy} onClick={onSyncNow} className="px-4 py-2 rounded-xl bg-[#FFD768] text-[#1E1B18] text-xs font-semibold">Sincronizar primero</button>}
+          <button autoFocus type="button" disabled={busy} onClick={onCancel} className="px-4 py-2 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] text-sm font-semibold">Cancelar</button>
+          <button type="button" disabled={busy} onClick={async()=>{if(busy)return;setBusy(true);setError('');try{await onConfirmSignOut();}catch{setError('No se pudo cerrar la sesión. Inténtalo de nuevo.');}finally{setBusy(false);}}} className="px-4 py-2 rounded-xl bg-[#991B1B] text-white text-sm font-semibold disabled:opacity-50">{busy?'Cerrando…':'Cerrar sesión'}</button>
         </div>
       </div>
     </div>

@@ -1109,9 +1109,10 @@ export const SettingsView: React.FC<{
             syncNow().catch(() => {});
           }
         }}
+        onCancel={() => setSignOutWarning(false)}
         onConfirmSignOut={async () => {
-          setSignOutWarning(false);
           await signOutCloud();
+          setSignOutWarning(false);
         }}
       />
 

@@ -188,7 +188,7 @@ function ComanderoAppShell() {
         <p className="text-sm text-[#625B53] dark:text-[#A8A095]">{conflict?'Solo puedes usar Comandero en un dispositivo a la vez. Si continúas aquí, se invalidará la autorización del otro equipo.':accountSession.mode==='limit'?'Alcanzaste el límite de cambios de dispositivo permitido en las últimas 24 horas.':accountSession.mode==='reauthenticate'?'Por seguridad, cierra sesión e inicia sesión nuevamente antes de transferir tu cuenta.':accountSession.mode==='slot_unavailable'?'No hay un cupo disponible o este dispositivo fue revocado. Consulta al administrador del restaurante.':'Conéctate a internet para verificar tu cuenta. Tus datos locales siguen guardados.'}</p>
         {conflict&&<button disabled={sessionTransferBusy} className="w-full rounded-xl bg-[#FFD768] text-[#1C1917] font-bold p-3 disabled:opacity-50" onClick={async()=>{setSessionTransferBusy(true);setSessionTransferError('');try{await transferAccountSession();}catch{setSessionTransferError('No fue posible transferir la sesión. Inténtalo de nuevo.');}finally{setSessionTransferBusy(false);}}}>{sessionTransferBusy?'Verificando…':'Usar aquí'}</button>}
         {sessionTransferError&&<p className="text-sm text-red-600" role="alert">{sessionTransferError}</p>}
-        <button className="w-full rounded-xl border border-[#A99A83] p-3 dark:text-white" onClick={()=>void signOutCloud()}>Cancelar y cerrar sesión</button>
+        <button className="w-full rounded-xl border border-[#A99A83] p-3 dark:text-white" onClick={()=>{if(window.confirm('¿Deseas cerrar sesión en Comandero?'))void signOutCloud();}}>Cancelar y cerrar sesión</button>
       </section>
     </main>;
   }

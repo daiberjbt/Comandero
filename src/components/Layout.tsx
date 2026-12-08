@@ -29,6 +29,7 @@ import type { UserRole } from '../types/models';
 import { NAV_TAB_CONFIG, type AppNavTab } from '../utils/rbac';
 import { PWAInstallButton } from './PWAInstallButton';
 
+const SignOutWarningModal = lazy(() => import('./settings/PaymentSupportModals').then(m=>({default:m.SignOutWarningModal})));
 const ConflictModal = lazy(() =>
   import('./ConflictModal').then((m) => ({ default: m.ConflictModal }))
 );
@@ -79,10 +80,14 @@ export const Layout: React.FC<{
       orders,
       outbox,
       signOutCloud,
+      isOnline,
+      isCloudLinked,
+      syncNow,
       isPlatformAdmin,
       entitlement,
       syncBlockedByPlanReason,
     } = useComandero();
+    const [signOutOpen,setSignOutOpen]=useState(false);
     const [internalConflictOpen, setInternalConflictOpen] = useState(false);
     const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
     const [licenseBannerDismissed, setLicenseBannerDismissed] = useState(false);
@@ -232,13 +237,7 @@ export const Layout: React.FC<{
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (outbox.length > 0) {
-                      onTabChange('settings');
-                    } else {
-                      void signOutCloud();
-                    }
-                  }}
+                  onClick={()=>setSignOutOpen(true)}
                   aria-label="Cerrar sesión"
                   title={
                     outbox.length > 0
@@ -475,6 +474,7 @@ export const Layout: React.FC<{
           )}
         </nav>
 
+        {signOutOpen&&<Suspense fallback={null}><SignOutWarningModal open={signOutOpen} pendingCount={outbox.length} isOnline={isOnline} isCloudLinked={isCloudLinked} onCancel={()=>setSignOutOpen(false)} onSyncNow={()=>{setSignOutOpen(false);void syncNow().catch(()=>{});}} onConfirmSignOut={async()=>{await signOutCloud();setSignOutOpen(false);}}/></Suspense>}
         {isConflictOpen && (
           <Suspense fallback={null}>
             <ConflictModal open={isConflictOpen} onClose={closeConflict} />

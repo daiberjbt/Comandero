@@ -61,7 +61,6 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
     commercialConfig,
     deviceLimitError,
     syncBlockedByPlanReason,
-    signOutCloud,
     toggleCloudSyncPause,
     checkCloudLinkNow,
     retryPermanentOutbox,
@@ -171,10 +170,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => {
-                      if (outbox.length > 0) onOpenSignOutWarning();
-                      else signOutCloud();
-                    }}
+                    onClick={onOpenSignOutWarning}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FDECEC] text-[#991B1B] text-xs font-semibold"
                   >
                     <LogOut className="w-3.5 h-3.5" />
