@@ -794,3 +794,9 @@ test('Sin Pro vigente no se pueden crear invitaciones ni modificar la autorizaci
   const invite = doc(freeDb, 'restaurants', 'rest_2', 'invitations', 'INV_FREE_BLOCK');
   await assertFails(setDoc(invite, {code:'INV_FREE_BLOCK',restaurantId:'rest_2',restaurantName:'Restaurante',role:'mesero',createdBy:'u_r2_admin',status:'pending',expiresAt:Timestamp.fromMillis(Date.now()+3600000),createdAt:serverTimestamp(),updatedAt:serverTimestamp()}));
 });
+
+
+test('Un dispositivo no reservado por el servidor no puede registrarse en Firebase', {skip: SKIP_MSG}, async () => {
+  const db = verifiedCtx('u_admin').firestore();
+  await assertFails(setDoc(doc(db,'restaurants','rest_1','devices','dev_unreserved'), {id:'dev_unreserved',restaurantId:'rest_1',uid:'u_admin',userName:'Admin',role:'admin',deviceLabel:'Tablet',status:'active',lastSeenAt:serverTimestamp(),createdAt:serverTimestamp(),updatedAt:serverTimestamp()}));
+});

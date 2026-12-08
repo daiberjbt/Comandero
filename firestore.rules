@@ -46,6 +46,11 @@ service cloud.firestore {
         billing.data.proExpiresAtMs > request.time.toMillis();
     }
 
+    function hasAuthorizedDevice(restaurantId, deviceId) {
+      let billing = get(/databases/$(database)/documents/_platformCommercialV2/config/restaurants/$(restaurantId));
+      return hasCurrentPro(restaurantId) && billing.data.authorizedDevices.get(deviceId, '') == request.auth.uid;
+    }
+
     function memberDoc(restaurantId) {
       return get(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(request.auth.uid));
     }
@@ -615,6 +620,7 @@ service cloud.firestore {
           isValidId(deviceId) &&
           isActiveMember(restaurantId) &&
           isValidDeviceSession(incoming(), restaurantId, deviceId) &&
+          hasAuthorizedDevice(restaurantId, deviceId) &&
           incoming().uid == request.auth.uid &&
           incoming().status == 'active' &&
           incoming().lastSeenAt == request.time &&
@@ -637,6 +643,7 @@ service cloud.firestore {
             (
               isActiveMember(restaurantId) &&
               existing().uid == request.auth.uid &&
+              hasAuthorizedDevice(restaurantId, deviceId) &&
               existing().status == 'active' &&
               incoming().status == 'active' &&
               incoming().lastSeenAt == request.time &&

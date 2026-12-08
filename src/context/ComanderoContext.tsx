@@ -643,22 +643,6 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setEntitlement(offlineEnt);
           setAdFreeVerified(offlineEnt.adFreeActive);
 
-          const devStatus = await registerOrHeartbeatDevice({
-            restaurantId: info.restaurantId,
-            deviceId: currentDeviceId,
-            uid: user.uid,
-            userName: user.displayName || 'Usuario',
-            role: verified.role,
-          });
-          if (devStatus === 'revoked') {
-            await handleAccessRevoked(
-              info.restaurantId,
-              user.uid,
-              'Este dispositivo fue revocado por un administrador.'
-            );
-            return false;
-          }
-
           await setMeta(`cachedCloudRole::${user.uid}`, verified.role);
           setCloudRestaurantId(info.restaurantId);
           setCloudRole(verified.role);
@@ -707,6 +691,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 setAdFreeVerified(authDev.entitlement.adFreeActive);
                 setDevices(authDev.devices);
                 setDeviceLimitError(null);
+                await registerOrHeartbeatDevice({restaurantId:info.restaurantId,deviceId:currentDeviceId,uid:user.uid,userName:user.displayName || 'Usuario',role:verified.role});
               } catch (err) {
                 if (err instanceof DeviceLimitReachedError) {
                   setDeviceLimitError({
@@ -2896,13 +2881,6 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       await setMeta(cloudKnownUnlinkedMetaKey(firebaseUser.uid), false);
       await setMeta(cloudSyncPausedMetaKey(firebaseUser.uid), false);
       await setMeta(`cachedCloudRole::${firebaseUser.uid}`, 'admin');
-      await registerOrHeartbeatDevice({
-        restaurantId: newId,
-        deviceId: currentDeviceId,
-        uid: firebaseUser.uid,
-        userName: firebaseUser.displayName || localUserName,
-        role: 'admin',
-      });
       try {
         const idToken = await firebaseUser.getIdToken();
         const authDev = await authorizeDeviceOnServer({
@@ -2917,6 +2895,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setAdFreeVerified(authDev.entitlement.adFreeActive);
         setDevices(authDev.devices);
         setDeviceLimitError(null);
+        await registerOrHeartbeatDevice({restaurantId:newId,deviceId:currentDeviceId,uid:firebaseUser.uid,userName:firebaseUser.displayName || localUserName,role:'admin'});
       } catch {
         // Best effort offline/backend fallback
       }
@@ -2981,13 +2960,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           await reloadFromIndexedDb(cleanRestId, firebaseUser.uid);
           throw err;
         }
-        await registerOrHeartbeatDevice({
-          restaurantId: cleanRestId,
-          deviceId: currentDeviceId,
-          uid: firebaseUser.uid,
-          userName: firebaseUser.displayName || localUserName,
-          role: res.role,
-        });
+        throw err;
       }
 
       setCloudSyncPaused(false);
