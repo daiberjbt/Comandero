@@ -1288,6 +1288,23 @@ export function createServerApp(options?: ServerAppOptions): Express {
     });
   }));
 
+  routePost('/api/licensing/members/release-devices', safe(async (req: Request, res: Response) => {
+    const authCtx=await authenticateCaller(req,res);
+    if(!authCtx)return;
+    const restaurantId=String(req.body?.restaurantId||'');
+    const memberId=String(req.body?.memberId||'');
+    if(!ID_PATTERN.test(restaurantId)||!ID_PATTERN.test(memberId)||memberId===authCtx.user.uid){res.status(400).json({ok:false,error:'Colaborador inválido.'});return;}
+    const caller=await fetchMembershipFn(restaurantId,authCtx.user.uid,authCtx.idToken);
+    const target=await fetchMembershipFn(restaurantId,memberId,authCtx.idToken);
+    if(caller?.status!=='active'||caller.role!=='admin'||target?.status!=='revoked'){res.status(403).json({ok:false,error:'Primero revoca el acceso del colaborador.'});return;}
+    const devices=await mutateCommercial({restaurantId},({store},save)=>{
+      const billing=getOrCreateRestaurantBilling(store,restaurantId);
+      for(const device of Object.values(billing.devices))if(device.uid===memberId&&device.status==='active'){device.status='revoked';device.updatedAtMs=Date.now();}
+      billing.updatedAtMs=Date.now();save();return Object.values(billing.devices);
+    });
+    res.json({ok:true,devices});
+  }));
+
   routePost('/api/licensing/devices/revoke', safe(async (req: Request, res: Response) => {
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
@@ -1491,7 +1508,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const existingDev = Object.hasOwn(billing.devices, deviceId)
         ? billing.devices[deviceId]
         : undefined;
-      if (existingDev && (existingDev.status === 'revoked' || existingDev.uid !== authCtx.user.uid)) {
+      if (existingDev && existingDev.uid !== authCtx.user.uid) {
         return {
           ok: false as const,
           status: 403,

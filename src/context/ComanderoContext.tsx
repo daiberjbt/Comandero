@@ -57,6 +57,7 @@ import {
   redeemLicenseCodeOnServer,
   refreshEntitlementStatusFromServer,
   revokeDeviceOnServer,
+  releaseMemberDevicesOnServer,
 } from '../services/licensingClient';
 import {
   acceptCloudInvitation,
@@ -512,6 +513,9 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const handleAccessRevoked = useCallback(
     async (revokedRestId: string, uid: string | undefined, reason: string) => {
+      if (restaurantIdRef.current !== revokedRestId || activeUidRef.current !== uid) return;
+      setCloudRole(null);
+      setEntitlement(buildDefaultFreeEntitlementState());
       await deactivateRevokedTenant(revokedRestId);
       if (uid) {
         await clearUserActiveRestaurantLink(uid);
@@ -695,7 +699,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 setAdFreeVerified(authDev.entitlement.adFreeActive);
                 setDevices(authDev.devices);
                 setDeviceLimitError(null);
-                await registerOrHeartbeatDevice({restaurantId:info.restaurantId,deviceId:currentDeviceId,uid:user.uid,userName:user.displayName || 'Usuario',role:verified.role});
+                if(await registerOrHeartbeatDevice({restaurantId:info.restaurantId,deviceId:currentDeviceId,uid:user.uid,userName:user.displayName || 'Usuario',role:verified.role}) !== 'active') throw new Error('No pudimos registrar este dispositivo.');
               } catch (err) {
                 if (err instanceof DeviceLimitReachedError) {
                   setDeviceLimitError({
@@ -2991,10 +2995,16 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const updateMemberRole = useCallback(
     async (memberId: string, nextRole: UserRole, status: 'active' | 'revoked') => {
       if (!isCloudLinked || !canRoleManageTeamOrDevices(role)) return;
+      if (!firebaseUser || memberId === firebaseUser.uid || memberId === restaurant.ownerId) throw new Error('No puedes revocar o cambiar el perfil del propietario desde este apartado.');
       await updateCloudMemberRole(restaurant.id, memberId, nextRole, status);
+      if(status === 'revoked') {
+        const idToken = await firebaseUser.getIdToken();
+        const commercialDevices = await releaseMemberDevicesOnServer({restaurantId:restaurant.id,memberId,idToken});
+        setDevices(commercialDevices);
+      }
       await loadMembers();
     },
-    [isCloudLinked, role, restaurant.id, loadMembers]
+    [isCloudLinked, role, restaurant.id, restaurant.ownerId, firebaseUser, loadMembers]
   );
 
   const loadDevices = useCallback(async () => {

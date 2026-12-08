@@ -472,3 +472,10 @@ export async function redeemDeviceLinkOnServer(params: {
     inviteCode: data.inviteCode,
   };
 }
+
+export async function releaseMemberDevicesOnServer(params:{restaurantId:string;memberId:string;idToken:string}):Promise<DeviceSession[]> {
+ const res=await fetch('/api/licensing/members/release-devices',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+params.idToken},body:JSON.stringify({restaurantId:params.restaurantId,memberId:params.memberId})});
+ const data=await res.json() as {ok?:boolean;devices?:DeviceSession[]};
+ if(!res.ok||!data.ok)throw new Error('El acceso fue retirado, pero no pudimos liberar los dispositivos. Inténtalo nuevamente.');
+ return data.devices||[];
+}

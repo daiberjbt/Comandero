@@ -576,9 +576,9 @@ export async function resolveVerifiedMembership(
     }
 
     if (deviceId && VALID_ID_REGEX.test(deviceId)) {
-      const devSnap = await getDoc(doc(db, 'restaurants', candidateRestaurantId, 'devices', deviceId));
-      recordQueryExecuted(devSnap.exists() ? 1 : 0);
-      if (devSnap.exists() && devSnap.data().status === 'revoked') {
+      const devSnap = await getDoc(doc(db, 'restaurants', candidateRestaurantId, 'devices', deviceId)).catch(err => { if (isPermissionDeniedError(err)) return null; throw err; });
+      recordQueryExecuted(devSnap?.exists() ? 1 : 0);
+      if (devSnap?.exists() && devSnap.data().status === 'revoked') {
         return { active: false, role: null, reason: 'device_revoked' };
       }
     }
@@ -646,20 +646,19 @@ export async function registerOrHeartbeatDevice(params: {
       return 'active';
     }
     const data = snap.data();
-    if (data.status === 'revoked') {
-      return 'revoked';
-    }
+    if (data.uid !== uid) return 'revoked';
     const lastSeenMs = toMillis(data.lastSeenAt, 0);
     const sameMeta =
       data.uid === uid &&
       data.userName === cleanUser &&
       data.deviceLabel === label &&
       (!role || data.role === role);
-    if (data.uid === uid && (!sameMeta || Date.now() - lastSeenMs > 12 * 60 * 60 * 1000)) {
+    if (data.uid === uid && (data.status === 'revoked' || !sameMeta || Date.now() - lastSeenMs > 12 * 60 * 60 * 1000)) {
       await updateDoc(ref, {
         userName: cleanUser,
         ...(role ? { role } : {}),
         deviceLabel: label,
+        status: 'active',
         lastSeenAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -987,15 +986,18 @@ export async function acceptCloudInvitation(params: {
   }
 
   const role = invData.role as UserRole;
+  const memberRef = doc(db,'restaurants',cleanRestId,'members',params.uid);
+  const previous = await getDoc(memberRef);
+  if(previous.exists() && previous.data().status === 'active') throw new Error('Ya perteneces a este restaurante. Usa Buscar mi negocio.');
   const batch = writeBatch(db);
-  batch.set(doc(db, 'restaurants', cleanRestId, 'members', params.uid), {
+  batch.set(memberRef, {
     uid: params.uid,
     restaurantId: cleanRestId,
     displayName: (params.displayName || 'Empleado').slice(0, 100),
     role,
     status: 'active',
     inviteCode: cleanCode,
-    createdAt: serverTimestamp(),
+    createdAt: previous.exists() ? previous.data().createdAt : serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
   batch.update(invRef, {
@@ -2329,7 +2331,7 @@ export function attachActiveRestaurantListeners(params: {
   const operationalDenied = () => { if (!disposed) onOperationalAccessDenied?.(); };
 
   const triggerRevoked = (msg: string) => {
-    if (revokedTriggered) return;
+    if (disposed || revokedTriggered) return;
     revokedTriggered = true;
     onAccessRevoked(msg);
   };
@@ -2380,7 +2382,7 @@ export function attachActiveRestaurantListeners(params: {
         },
         (err) => {
           if (isPermissionDeniedError(err)) {
-            triggerRevoked('Acceso de dispositivo denegado.');
+            operationalDenied();
           }
         }
       )
