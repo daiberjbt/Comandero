@@ -3,7 +3,7 @@ import { sha256Hex, normalizeCodeInput, type StoredLicenseCode, type StoredDevic
 
 class TransactionConflict extends Error {}
 export type CommercialScope = { restaurantId?: string; accountId?: string; code?: string; codeId?: string; link?: string; overview?: boolean };
-type Doc = { name: string; fields?: { sessionAuthTimeSec?: { integerValue: string }; sessionExpiresAtMs?: { integerValue: string }; authorizedDevices?: { mapValue: { fields: Record<string,{stringValue:string}> } }; payload?: { stringValue?: string }; sortMs?: { integerValue: string }; expiresAtMs?: { integerValue: string }; proExpiresAtMs?: { integerValue: string }; proRevoked?: { booleanValue: boolean } }; updateTime?: string };
+type Doc = { name: string; fields?: { generation?: { integerValue: string }; authTimeSec?: { integerValue: string }; sessionAuthTimeSec?: { integerValue: string }; sessionExpiresAtMs?: { integerValue: string }; authorizedDevices?: { mapValue: { fields: Record<string,{stringValue:string}> } }; payload?: { stringValue?: string }; sortMs?: { integerValue: string }; expiresAtMs?: { integerValue: string }; proExpiresAtMs?: { integerValue: string }; proRevoked?: { booleanValue: boolean } }; updateTime?: string };
 type Write = { update?: Doc; delete?: string; currentDocument?: { exists: boolean } };
 type State = CommercialState;
 type Records = Map<string, string>;
