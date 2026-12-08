@@ -2,7 +2,7 @@ import { CommercialUnavailable, runtimeTokenProvider, type CommercialState } fro
 import { sha256Hex, normalizeCodeInput, type StoredLicenseCode, type StoredDeviceLinkCode } from './licensingStore.ts';
 
 class TransactionConflict extends Error {}
-export type CommercialScope = { restaurantId?: string; code?: string; codeId?: string; link?: string; overview?: boolean };
+export type CommercialScope = { restaurantId?: string; accountId?: string; code?: string; codeId?: string; link?: string; overview?: boolean };
 type Doc = { name: string; fields?: { authorizedDevices?: { mapValue: { fields: Record<string,{stringValue:string}> } }; payload?: { stringValue?: string }; sortMs?: { integerValue: string }; expiresAtMs?: { integerValue: string }; proExpiresAtMs?: { integerValue: string }; proRevoked?: { booleanValue: boolean } }; updateTime?: string };
 type Write = { update?: Doc; delete?: string; currentDocument?: { exists: boolean } };
 type State = CommercialState;
@@ -120,6 +120,9 @@ export class SplitCommercialRepository {
     if (scope.link) {
       const raw = await read(entry('links', linkId(scope.link)));
       if (raw) restaurantId = (parse(raw) as StoredDeviceLinkCode).restaurantId;
+    }
+    if (scope.accountId && scope.accountId !== restaurantId) {
+      await read(entry('restaurants', scope.accountId));
     }
     if (restaurantId) {
       await read(entry('restaurants', restaurantId));
