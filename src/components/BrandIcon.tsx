@@ -9,6 +9,10 @@ export function BrandIcon({kind,active=false,className=''}:{kind:BrandIconKind;a
  orders:'IMG_20261208_094208_182.png',
  invoices:'IMG_20261208_094247_924.png',
  more:'IMG_20261208_094321_465.png',
+ kitchen:'nav-kitchen.png',
+ cash:'nav-cash.png',
+ reports:'nav-reports.png',
+ settings:'nav-settings.png',
  };
  const imageKind=Boolean(originalImages[kind]);
  const imageSrc='/assets/'+(originalImages[kind]||'');

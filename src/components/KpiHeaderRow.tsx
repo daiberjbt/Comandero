@@ -1,18 +1,15 @@
 import React, { useMemo } from 'react';
 import {
   AlertTriangle,
-  ChefHat,
   Cloud,
   CloudOff,
-  Coins,
   RefreshCw,
-  Settings,
-  BarChart3,
   WifiOff,
 } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
 import { formatCOP } from '../utils/currency';
 import type { NavTab } from './Layout';
+import { BrandIcon } from './BrandIcon';
 
 interface KpiHeaderRowProps {
   title: string;
@@ -152,9 +149,9 @@ export const KpiHeaderRow: React.FC<KpiHeaderRowProps> = React.memo(({
                   onClick={() => onNavigate('kitchen')}
                   aria-label="Ir a cocina"
                   title="Cocina"
-                  className="min-w-[36px] min-h-[36px] p-1.5 rounded-xl bg-white/85 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC] flex items-center justify-center"
+                  className="comandero-nav-button min-w-[36px] min-h-[36px] p-1 rounded-xl bg-white/85 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC] flex items-center justify-center"
                 >
-                  <ChefHat className="w-4 h-4" />
+                  <BrandIcon kind="kitchen" className="comandero-quick-icon"/>
                 </button>
               )}
               {(role === 'admin' || role === 'cajero') && (
@@ -164,18 +161,18 @@ export const KpiHeaderRow: React.FC<KpiHeaderRowProps> = React.memo(({
                     onClick={() => onNavigate('cash')}
                     aria-label="Ir a caja"
                     title="Caja"
-                    className="min-w-[36px] min-h-[36px] p-1.5 rounded-xl bg-white/85 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC] flex items-center justify-center"
+                    className="comandero-nav-button min-w-[36px] min-h-[36px] p-1 rounded-xl bg-white/85 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC] flex items-center justify-center"
                   >
-                    <Coins className="w-4 h-4" />
+                    <BrandIcon kind="cash" className="comandero-quick-icon"/>
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigate('reports')}
                     aria-label="Ir a reportes"
                     title="Reportes"
-                    className="min-w-[36px] min-h-[36px] p-1.5 rounded-xl bg-white/85 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC] flex items-center justify-center"
+                    className="comandero-nav-button min-w-[36px] min-h-[36px] p-1 rounded-xl bg-white/85 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC] flex items-center justify-center"
                   >
-                    <BarChart3 className="w-4 h-4" />
+                    <BrandIcon kind="reports" className="comandero-quick-icon"/>
                   </button>
                 </>
               )}
@@ -184,9 +181,9 @@ export const KpiHeaderRow: React.FC<KpiHeaderRowProps> = React.memo(({
                 onClick={() => onNavigate('settings')}
                 aria-label="Ir a ajustes"
                 title="Ajustes"
-                className="min-w-[36px] min-h-[36px] p-1.5 rounded-xl bg-white/85 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC] flex items-center justify-center"
+                className="comandero-nav-button min-w-[36px] min-h-[36px] p-1 rounded-xl bg-white/85 dark:bg-[#24201C] border border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC] flex items-center justify-center"
               >
-                <Settings className="w-4 h-4" />
+                <BrandIcon kind="settings" className="comandero-quick-icon"/>
               </button>
             </div>
           )}
