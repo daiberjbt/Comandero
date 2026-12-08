@@ -48,6 +48,7 @@ const DEFAULT_NEQUI_QR_URL = '/assets/nequi-qr.jpg';
 export interface VerifiedAuthUser {
   uid: string;
   emailVerified: boolean;
+  authTimeSec?: number;
 }
 
 export interface MembershipRecord {
@@ -168,6 +169,7 @@ export async function verifyFirebaseIdToken(
     payload.exp <= nowSec ||
     typeof payload.iat !== 'number' ||
     payload.iat > nowSec + 300 ||
+    typeof payload.auth_time !== 'number' || !Number.isSafeInteger(payload.auth_time) || payload.auth_time <= 0 || payload.auth_time > nowSec + 300 ||
     payload.email_verified !== true
   ) {
     return null;
@@ -188,6 +190,7 @@ export async function verifyFirebaseIdToken(
     return {
       uid: payload.sub,
       emailVerified: true,
+      authTimeSec: payload.auth_time,
     };
   } catch {
     return null;
@@ -669,7 +672,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
   routePost('/api/session/authorize', safe(async (req: Request, res: Response) => {
     const ctx = await authenticateCaller(req, res);
     if (!ctx) return;
-    const { uid } = ctx.user;
+    const { uid,authTimeSec } = ctx.user;
+    if(!Number.isSafeInteger(authTimeSec)||!authTimeSec){res.status(401).json({ok:false,error:'Inicia sesión nuevamente.'});return;}
     const limit = checkLimiter('session:' + uid);
     if (!limit.allowed) { res.status(429).json({ok:false,error:'Demasiadas solicitudes de sesión.'}); return; }
     const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : '';
@@ -689,7 +693,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const tier = billing && !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs ? 'pro' : billing?.adFreePermanent ? 'local_ad_free' : 'free';
       const previous = account.accountSession;
       const config=normalizeCommercialConfig(store.commercialConfig);
-      const decision = decideSession({uid,deviceId,nowMs,tier,previous,confirmGeneration,policy:{freeOfflineHours:config.sessionFreeOfflineHours??24,paidOfflineHours:config.sessionPaidOfflineHours??72,transfersPerDay:config.sessionTransfersPerDay??2}});
+      const decision = decideSession({uid,deviceId,nowMs,tier,previous,confirmGeneration,authTimeSec,policy:{freeOfflineHours:config.sessionFreeOfflineHours??24,paidOfflineHours:config.sessionPaidOfflineHours??72,transfersPerDay:config.sessionTransfersPerDay??2}});
       if (!decision.ok) return {...decision,generation:previous?.generation};
       if (billing && (restaurantId !== accountId || Object.keys(billing.devices).length > 0)) {
         const maxDevices=tier==='pro'?Math.min(5,computeRestaurantMaxDevices(billing,store.commercialConfig,nowMs)):1;
@@ -727,7 +731,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if(!ID_PATTERN.test(accountId)||!ID_PATTERN.test(deviceId)||!Number.isSafeInteger(generation)||generation<1){res.status(400).json({ok:false});return;}
     const {store}=await readCommercial({restaurantId:accountId});
     const session=store.restaurants[accountId]?.accountSession;
-    const current=Boolean(session&&session.uid===uid&&session.deviceId===deviceId&&session.generation===generation);
+    const current=Boolean(session&&session.uid===uid&&session.deviceId===deviceId&&session.generation===generation&&session.authTimeSec===ctx.user.authTimeSec);
     res.json({ok:true,current});
   }));
 
@@ -1274,7 +1278,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const accountId='acct_'+authCtx.user.uid;
     const outcome = await mutateCommercial({ restaurantId, accountId }, ({ store, legacy }, save) => {
       const session=store.restaurants[accountId]?.accountSession;
-      if(session && (session.deviceId!==deviceId || session.expiresAtMs<=nowMs)){
+      if(session && (session.deviceId!==deviceId || session.expiresAtMs<=nowMs || session.authTimeSec!==authCtx.user.authTimeSec)){
         return {ok:false as const,reason:'session_mismatch' as const,maxDevices:1};
       }
       syncLegacyRecordIntoLicensing(store, legacy, restaurantId, restaurantName);
@@ -1554,7 +1558,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const accountId='acct_'+authCtx.user.uid;
     const result = await mutateCommercial({ link: rawLink, accountId }, ({ store, legacy }, save) => {
       const session=store.restaurants[accountId]?.accountSession;
-      if(session&&(session.deviceId!==deviceId||session.expiresAtMs<=nowMs)){
+      if(session&&(session.deviceId!==deviceId||session.expiresAtMs<=nowMs||session.authTimeSec!==authCtx.user.authTimeSec)){
         return {ok:false as const,status:409,error:'Valida o transfiere tu sesión antes de vincular este equipo.'};
       }
       const link = Object.hasOwn(store.deviceLinkCodes, rawLink)
