@@ -46,3 +46,12 @@ export async function authorizeSession(user:User,deviceId:string,restaurantId:st
  return checkOfflineSession(user.uid,deviceId);
  }catch{return cached.mode==='blocked'?{mode:'unavailable'}:cached;}
 }
+
+export async function checkRemoteSession(user:User,deviceId:string,generation:number):Promise<'current'|'replaced'|'unavailable'>{
+ try{
+ const res=await fetch('/api/session/status',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+await user.getIdToken()},body:JSON.stringify({deviceId,generation}),signal:AbortSignal.timeout(15000)});
+ if(!res.ok)return 'unavailable';
+ const data=await res.json();
+ return data.ok===true&&typeof data.current==='boolean'?(data.current?'current':'replaced'):'unavailable';
+ }catch{return 'unavailable';}
+}
