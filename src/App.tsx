@@ -147,7 +147,7 @@ function ComanderoAppShell() {
     window.history.pushState(next,'',navigationPath(next));
     applyNavigation(next);
   },[navigationReady,uid,role,isPlatformAdmin,effectiveTab,applyNavigation]);
-  const handleTabChange=useCallback((tab:NavTab)=>navigate(tab),[navigate]);
+  const handleTabChange = useCallback((tab:NavTab)=>navigate(tab),[navigate]);
   const handleSettingsSectionChange=useCallback((section:NavigationSection)=>navigate('settings',section),[navigate]);
 
   if (!ready || !authReady) {
