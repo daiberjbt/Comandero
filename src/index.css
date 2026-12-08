@@ -76,3 +76,22 @@
     color: #000000 !important;
   }
 }
+
+/* Local, lightweight visual identity; no remote fonts, video, or animation library. */
+.comandero-hero { background:#f8edda; }
+.comandero-fallback-content { display:none; color:#302414; }
+.comandero-hero-fallback .comandero-fallback-content { display:block; }
+.comandero-setting-card { transition:transform .18s ease,box-shadow .18s ease; }
+.comandero-setting-card:hover { transform:translateY(-2px);box-shadow:0 6px 18px #a47b1914; }
+.comandero-illustration { height:100px;position:relative;display:grid;place-items:center;overflow:hidden;border-radius:12px;background:linear-gradient(135deg,#fff9ed,#fff0cf); }
+.dark .comandero-illustration { background:linear-gradient(135deg,#34281a,#49381b); }
+.comandero-art-glow { position:absolute;width:110px;height:60px;border-radius:50%;background:#f9c74e33;filter:blur(8px); }
+.comandero-art-object { position:relative;display:grid;place-items:center;width:65px;height:65px;border-radius:18px;color:#875200;background:linear-gradient(145deg,#fff4cb,#ffc440);box-shadow:0 5px 0 #ce8f19,0 10px 12px #9c6d1633,inset 0 2px 2px #fff9;animation:comandero-lift .65s ease-out both; }
+.comandero-art-team .comandero-art-object { border-radius:30px; }
+.comandero-art-bell .comandero-art-object { transform-origin:50% 15%;animation:comandero-ring .7s ease-out both; }
+.comandero-art-spark { position:absolute;color:#d69b20;font-size:20px;line-height:1;animation:comandero-spark .7s ease-out both; }
+.comandero-art-spark.one { left:18%;top:18%; }.comandero-art-spark.two { right:17%;bottom:20%;font-size:16px; }
+@keyframes comandero-lift { from { transform:translateY(6px) scale(.94);opacity:.65; } to { transform:none;opacity:1; } }
+@keyframes comandero-ring { 0%,100% { transform:rotate(0); } 30% { transform:rotate(9deg); } 60% { transform:rotate(-6deg); } }
+@keyframes comandero-spark { from { opacity:0;transform:scale(.5); } to { opacity:1;transform:scale(1); } }
+@media(prefers-reduced-motion:reduce){.comandero-art-object,.comandero-art-spark{animation:none!important}.comandero-setting-card{transition:none!important;transform:none!important}}

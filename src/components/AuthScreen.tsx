@@ -181,76 +181,26 @@ export const AuthScreen: React.FC = () => {
       {/* Unified Reference-Style Split Card */}
       <div className="w-full max-w-[960px] mx-auto rounded-[28px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] shadow-xl p-3 sm:p-4">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-4 md:gap-2 items-stretch">
-          {/* Left Panel: Warm Yellow Showcase Card (Concise Info + "Más información") */}
-          <div className="md:col-span-6 rounded-[22px] bg-[#FFD768] dark:bg-[#3B2E10] text-[#1C1917] dark:text-[#FFF8E7] p-6 sm:p-8 flex flex-col justify-between gap-6 order-2 md:order-1">
-            <div className="space-y-3">
-              <h1 className="text-2xl sm:text-[30px] font-bold tracking-tight leading-[1.15]">
-                Simplifica la gestión de tu restaurante
-              </h1>
-              <p className="text-xs sm:text-sm text-[#4A3B10] dark:text-amber-100/85 leading-relaxed max-w-sm">
-                Administra mesas, pedidos en cocina y caja desde un solo panel, incluso sin internet.
-              </p>
-              <div className="pt-1">
-                <button
-                  type="button"
-                  onClick={() => setMoreInfoOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/90 hover:bg-white dark:bg-[#201D1A]/90 dark:hover:bg-[#201D1A] text-[#1C1917] dark:text-[#F4EFE6] text-xs font-semibold shadow-xs transition-colors"
-                >
-                  <Info className="w-3.5 h-3.5" />
-                  <span>Más información</span>
-                </button>
-              </div>
+          <div className="md:col-span-6 rounded-[22px] bg-[#FFF5E3] dark:bg-[#30271B] overflow-hidden flex flex-col justify-center order-1 p-3 sm:p-5 gap-4">
+            <div className="comandero-hero rounded-2xl overflow-hidden relative">
+              <img src="/assets/comandero-login.jpg" width={1536} height={864} alt="¡Comandero lo hace fácil! Mesero junto a una campana y una tableta." className="block w-full h-auto" onError={e=>{e.currentTarget.style.display='none';e.currentTarget.parentElement?.classList.add('comandero-hero-fallback');}}/>
+              <div className="comandero-fallback-content text-center py-8 px-4"><ChefHat className="w-12 h-12 mx-auto text-amber-500 mb-3"/><p className="text-2xl font-bold">¡Comandero lo hace fácil!</p></div>
             </div>
-
-            {/* Clean Miniature Comandero Visual Illustration */}
-            <div className="rounded-2xl bg-white/85 dark:bg-[#1C1917]/85 border border-white/70 dark:border-[#493D22] p-4 shadow-xs space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#2E5938]" />
-                  <span className="text-[11px] font-bold text-[#1C1917] dark:text-[#F4EFE6]">
-                    Plano y servicio en vivo
-                  </span>
-                </div>
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#DCEAD8] text-[#2A3D29]">
-                  Offline + Nube
-                </span>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                <div className="rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E7DFD1] dark:border-[#35302A] p-2.5 text-center">
-                  <div className="text-[10px] text-[#78716C] font-medium">Mesa 01</div>
-                  <div className="text-xs font-bold text-[#1C1917] dark:text-[#F4EFE6] mt-0.5">
-                    Libre
-                  </div>
-                </div>
-                <div className="rounded-xl bg-[#DCEAD8] dark:bg-[#1E3325] p-2.5 text-center">
-                  <div className="text-[10px] text-[#2A3D29] dark:text-emerald-200 font-medium">
-                    Mesa 02
-                  </div>
-                  <div className="text-xs font-bold text-[#1C1917] dark:text-emerald-50 mt-0.5">
-                    $80.000
-                  </div>
-                </div>
-                <div className="rounded-xl bg-[#E7DEFA] dark:bg-[#2B233D] p-2.5 text-center">
-                  <div className="text-[10px] text-[#312847] dark:text-purple-200 font-medium">
-                    Cocina
-                  </div>
-                  <div className="text-xs font-bold text-[#1C1917] dark:text-purple-50 mt-0.5">
-                    3 listas
-                  </div>
-                </div>
-              </div>
+            <div className="hidden md:block space-y-2 px-2">
+              <h1 className="text-2xl font-bold tracking-tight">Simplifica la gestión de tu restaurante</h1>
+              <p className="text-sm text-[#6E675F] dark:text-[#BFB7AC]">Administra mesas, pedidos, cocina y caja desde un solo lugar, incluso sin internet.</p>
             </div>
+            <button type="button" onClick={()=>setMoreInfoOpen(true)} className="self-center inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A]"><Info className="w-4 h-4"/>Más información</button>
           </div>
 
           {/* Right Panel: Centered Login / Register Form */}
-          <div className="md:col-span-6 px-4 py-6 sm:px-8 sm:py-8 flex flex-col justify-center order-1 md:order-2">
+          <div className="md:col-span-6 px-4 py-6 sm:px-8 sm:py-8 flex flex-col justify-center order-2">
             <div className="w-full max-w-[360px] mx-auto space-y-5">
               {/* Centered Brand */}
               <div className="flex flex-col items-center text-center space-y-2">
                 <div className="inline-flex items-center gap-2">
                   <div className="w-8 h-8 rounded-xl bg-[#FFD768] flex items-center justify-center text-[#1C1917] font-bold text-base">
-                    C
+                    <ChefHat className="w-5 h-5"/>
                   </div>
                   <span className="text-base font-bold tracking-tight">{APP_CONFIG.appName}</span>
                 </div>
@@ -266,7 +216,7 @@ export const AuthScreen: React.FC = () => {
                   <>
                     <h2 className="text-2xl font-bold tracking-tight pt-1">
                       {mode === 'login'
-                        ? 'Bienvenido de nuevo'
+                        ? 'Bienvenido a Comandero'
                         : mode === 'register'
                         ? 'Crea tu cuenta'
                         : 'Recuperar contraseña'}

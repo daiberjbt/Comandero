@@ -15,6 +15,7 @@ import {
   VoluntarySupportModal,
 } from './settings/PaymentSupportModals';
 import { friendlyError, purchaseOptions } from '../utils/userFeedback';
+import { SettingsIllustration } from './settings/SettingsIllustration';
 import { SETTINGS_SECTIONS, type SettingsSectionId } from './settings/settingsSections';
 
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -326,6 +327,21 @@ export const SettingsView: React.FC<{
           </button>
         ))}
       </div>
+
+      {activeSection === 'all' && <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 no-print">
+        {([
+          {id:'sincronizacion',title:'Sincronización',description:'Tus cambios entre dispositivos',art:'sync'},
+          {id:'plan_publicidad',title:'Planes y suscripción',description:'Gestiona tu plan',art:'plan'},
+          {id:'dispositivos_equipo',title:'Mi equipo',description:'Tu restaurante y colaboradores',art:'team'},
+          {id:'preferencias',title:'Preferencias',description:'Sonidos y opciones de atención',art:'bell'},
+        ] as const).filter(item=>item.id!=='plan_publicidad'||role==='admin').map(item=>(
+          <button key={item.id} type="button" onClick={()=>setActiveSection(item.id)} className="comandero-setting-card text-left rounded-2xl border border-[#E7DFD1] dark:border-[#35302A] bg-white dark:bg-[#201D1A] p-3 sm:p-4">
+            <SettingsIllustration kind={item.art}/>
+            <span className="block font-bold text-sm mt-2">{item.title}</span>
+            <span className="block text-xs text-[#6E675F] dark:text-[#BFB7AC] mt-1">{item.description}</span>
+          </button>
+        ))}
+      </div>}
 
       {revocationNotice && (
         <div className="rounded-xl bg-[#FDECEC] dark:bg-rose-950/40 border border-[#FCA5A5] text-[#991B1B] dark:text-rose-200 px-4 py-3 text-xs font-medium flex items-center justify-between gap-2">
