@@ -61,6 +61,7 @@ export function canRoleAdvanceKitchenOrder(
       (fromStatus === 'ready' && nextStatus === 'delivered')
     );
   }
+  if (role === 'mesero' && nextStatus === 'paid') return false;
   return isValidOrderTransition(fromStatus, nextStatus);
 }
 

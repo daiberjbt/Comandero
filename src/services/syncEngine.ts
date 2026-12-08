@@ -1597,6 +1597,7 @@ async function syncSingleOutboxOp(
                   incRate
                 );
                 if (local.items.length > 0 && activeRole !== 'cocina') {
+                  syncStage = 'open_table_order:merge_existing:' + mergedOrder.status;
                   tx.update(existingOrderRef, buildRoleOrderUpdatePayload(mergedOrder, activeRole));
                 }
                 const canonicalTable = mapFirestoreTable(tableData);
@@ -1610,7 +1611,9 @@ async function syncSingleOutboxOp(
           }
         }
 
+        if (!tableSnap.exists()) throw new Error('La mesa ya no existe en la nube. Solicita al administrador revisar el plano.');
         if (!localOrderSnap.exists()) {
+          syncStage = 'open_table_order:create:' + local.status;
           tx.set(localOrderRef, {
             ...sanitizeOrderForCloud(local, true),
             createdAt: serverTimestamp(),
@@ -1618,9 +1621,12 @@ async function syncSingleOutboxOp(
           });
         }
         if (tableSnap.exists() && activeRole !== 'cocina' && local.status !== 'cancelled' && local.status !== 'paid') {
-          const remoteVer = Number(tableSnap.data().version || 1);
+          const tableData = tableSnap.data();
+          const remoteVer = Number(tableData.version || 1);
+          const tableStatus = tableData.currentOrderId === local.id && tableData.status === 'pending_payment' ? 'pending_payment' : local.status === 'preparing' ? 'preparing' : local.status === 'ready' ? 'ready' : 'occupied';
+          syncStage += ':table:' + tableStatus;
           tx.update(tableRef, {
-            status: 'occupied',
+            status: tableStatus,
             currentOrderId: local.id,
             guestCount: local.guestCount || 2,
             occupiedAt: local.openedAtMs,

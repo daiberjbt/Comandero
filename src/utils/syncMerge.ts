@@ -285,6 +285,7 @@ export function mergeDraftItemsIntoRemoteOrder(
   });
   return {
     ...remoteOrder,
+    status: localDraftOrder.status === 'pending' && remoteOrder.status === 'open' ? 'pending' : remoteOrder.status,
     items: mergedItems,
     ...totals,
     version: remoteOrder.version + 1,

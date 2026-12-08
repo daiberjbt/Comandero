@@ -756,7 +756,7 @@ service cloud.firestore {
             isPaidBootstrapOwner(restaurantId) || isCashierOrAdmin(restaurantId) ||
             (
               isWaiterOnly(restaurantId) &&
-              incoming().status in ['open', 'pending'] &&
+              incoming().status in ['open', 'pending', 'preparing', 'ready', 'delivered'] &&
               incoming().discount == 0 &&
               incoming().tip == 0 &&
               incoming().paidAmount == 0 &&
@@ -793,7 +793,7 @@ service cloud.firestore {
             ) ||
             (
               role == 'mesero' &&
-              (next.status == old.status || next.status in ['pending', 'cancelled']) &&
+              next.status in ['open', 'pending', 'preparing', 'ready', 'delivered', 'cancelled'] &&
               next.discount == old.discount &&
               next.tip == old.tip &&
               next.paidAmount == old.paidAmount &&

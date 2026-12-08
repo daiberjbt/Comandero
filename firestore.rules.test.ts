@@ -15,6 +15,7 @@ import {
   getDoc,
   getDocs,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -832,7 +833,28 @@ test('Mesero Pro: apertura atómica de mesa, envío y edición durante preparaci
  await assertSucceeds(updateDoc(doc(admin,'restaurants','rest_1','orders','ord_waiter_flow'),{status:'preparing',version:3,updatedAt:serverTimestamp()}));
  await assertSucceeds(updateDoc(order,{status:'preparing',version:4,updatedAt:serverTimestamp()}));
  await assertFails(updateDoc(order,{discount:1000,total:31400,version:5,updatedAt:serverTimestamp()}));
- await assertFails(updateDoc(order,{status:'ready',version:5,updatedAt:serverTimestamp()}));
+ await assertSucceeds(updateDoc(order,{status:'ready',version:5,updatedAt:serverTimestamp()}));
+ await assertFails(updateDoc(order,{status:'paid',paidAmount:32400,closedAtMs:Date.now(),version:6,updatedAt:serverTimestamp()}));
  await assertSucceeds(getDoc(doc(admin,'restaurants','rest_1','orders','ord_waiter_flow')));
  await assertSucceeds(updateDoc(waiterTable,{status:'pending_payment',version:3,updatedAt:serverTimestamp()}));
+});
+
+
+test('Mesero: transacción real de apertura offline coalescida con estado de cocina', {skip:SKIP_MSG}, async()=> {
+ const admin=verifiedCtx('u_admin').firestore();
+ const waiter=verifiedCtx('u_waiter').firestore();
+ for(const status of ['open','pending','preparing','ready','delivered']){
+ const tid='tbl_coalesced_'+status,oid='ord_coalesced_'+status;
+ await assertSucceeds(setDoc(doc(admin,'restaurants','rest_1','tables',tid),{id:tid,restaurantId:'rest_1',zoneId:'z1',name:'Mesa offline',kind:'table',shape:'square',x:10,y:10,width:96,height:96,rotation:0,capacity:4,status:'available',deleted:false,version:1,createdAt:serverTimestamp(),updatedAt:serverTimestamp()}));
+ const table=doc(waiter,'restaurants','rest_1','tables',tid),order=doc(waiter,'restaurants','rest_1','orders',oid);
+ await assertSucceeds(runTransaction(waiter,async tx=>{
+ const ts=await tx.get(table),os=await tx.get(order);
+ assert.equal(ts.exists(),true);assert.equal(os.exists(),false);
+ tx.set(order,buildOrderDoc('rest_1',oid,{tableId:tid,tableName:'Mesa offline',status,guestCount:2,ivaTax:0,incTax:2400,version:4,createdAt:serverTimestamp(),updatedAt:serverTimestamp()}));
+ tx.update(table,{status:status==='ready'?'ready':status==='preparing'?'preparing':'occupied',currentOrderId:oid,guestCount:2,occupiedAt:Date.now(),version:2,updatedAt:serverTimestamp()});
+ }));
+ const visible=await assertSucceeds(getDoc(doc(admin,'restaurants','rest_1','orders',oid)));
+ assert.equal(visible.data()?.status,status);
+ await assertFails(updateDoc(order,{paidAmount:1000,version:5,updatedAt:serverTimestamp()}));
+ }
 });
