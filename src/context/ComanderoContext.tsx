@@ -800,6 +800,18 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const rest=restaurantIdRef.current;
       const result=await authorizeSession(user,dev,rest&&!rest.startsWith('local_')?rest:'acct_'+user.uid,confirmGeneration);
       if(auth.currentUser?.uid!==user.uid)return;
+      // Rehydrate verified membership and license after explicit transfer before enabling sync.
+      if(result.mode==='active'&&confirmGeneration!==undefined){
+        activeSyncScopeRef.current='';
+        setSession({mode:'blocked'});
+        try{
+          await hydrateCloudSessionForUser(user,true);
+        }catch{
+          if(auth.currentUser?.uid===user.uid)setSession({mode:'unavailable'});
+          return;
+        }
+        if(auth.currentUser?.uid!==user.uid)return;
+      }
       setSession(result);
       if(result.mode==='replaced'){
         activeSyncScopeRef.current='';
@@ -807,7 +819,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await signOut(auth);
       }
     } finally {sessionBusyRef.current=false;}
-  },[setSession]);
+  },[setSession,hydrateCloudSessionForUser]);
   const transferAccountSession=useCallback(async()=>{const generation=accountSessionRef.current.generation;if(generation!==undefined)await refreshAccountSession(generation);},[refreshAccountSession]);
   // The local expiry timer never reads Firestore. Renew only when a lease is nearly expired.
   useEffect(()=>{
