@@ -2,7 +2,7 @@ import {getMeta,setMeta} from '../db/indexedDb';
 import type {User} from 'firebase/auth';
 export type SessionLease={uid:string;deviceId:string;generation:number;issuedAtMs:number;expiresAtMs:number;kind:string;keyId:string};
 type Envelope={token:string;signingPublicKey:{keyId:string;publicJwk:JsonWebKey}};
-export type SessionResult={mode:'active'|'finish_only'|'blocked'|'conflict'|'limit'|'unavailable'|'replaced';generation?:number;expiresAtMs?:number};
+export type SessionResult={mode:'active'|'finish_only'|'blocked'|'conflict'|'limit'|'unavailable'|'replaced'|'reauthenticate'|'slot_unavailable';generation?:number;expiresAtMs?:number};
 const key=(uid:string)=>'sessionLease::'+uid;
 const decode=(s:string)=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));
 async function verify(e:Envelope,uid:string,deviceId:string):Promise<SessionLease|null>{
@@ -36,9 +36,11 @@ export async function authorizeSession(user:User,deviceId:string,restaurantId:st
  const replaced=cached.generation!==undefined&&confirmGeneration===undefined;await clearSessionLease(user.uid);return {mode:replaced?'replaced':'conflict',generation:data.generation};
  }
  if(data.code==='transfer_limit')return {mode:'limit',generation:data.generation};
+ if(data.code==='session_reauthenticate')return {mode:'reauthenticate'};
+ if(data.code==='device_slot_unavailable')return {mode:'slot_unavailable'};
  }
  if(response.status===401||response.status===403){await clearSessionLease(user.uid);return {mode:'blocked'};}
- if(!response.ok||!data.ok)return cached.mode==='blocked'?{mode:'unavailable'}:cached;
+ if(!response.ok||!data.ok)return response.status>=500||response.status===429?(cached.mode==='blocked'?{mode:'unavailable'}:cached):{mode:'blocked'};
  const envelope:Envelope={token:data.token,signingPublicKey:data.signingPublicKey};
  const l=await verify(envelope,user.uid,deviceId);if(!l)return {mode:'blocked'};
  await setMeta(key(user.uid),envelope);
