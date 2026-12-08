@@ -75,12 +75,17 @@ function ComanderoAppShell() {
     isPlatformAdmin,
     needsOnboarding,
     createDirectOrder,
+    accountSession,
+    transferAccountSession,
+    signOutCloud,
   } = useComandero();
   const [activeTab, setActiveTab] = useState<NavTab>(() =>
     typeof window !== 'undefined' && window.location.pathname === '/platform-admin'
       ? 'platform_admin'
       : 'tables'
   );
+  const [sessionTransferBusy,setSessionTransferBusy]=useState(false);
+  const [sessionTransferError,setSessionTransferError]=useState('');
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
   const [checkoutOrderId, setCheckoutOrderId] = useState<string | null>(null);
   const [conflictOpen, setConflictOpen] = useState(false);
@@ -151,6 +156,26 @@ function ComanderoAppShell() {
         <AuthScreen />
       </Suspense>
     );
+  }
+
+  if(accountSession.mode!=='active' && accountSession.mode!=='finish_only'){
+    const conflict=accountSession.mode==='conflict';
+    return <main className="min-h-screen flex items-center justify-center bg-[#F6F2EA] dark:bg-[#161412] p-6">
+      <section className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#24211D] p-7 text-center shadow-sm space-y-4" role="alert">
+        <svg viewBox="0 0 240 130" className="w-52 mx-auto" aria-hidden="true">
+          <rect x="16" y="15" width="139" height="86" rx="10" fill="#A99A83"/><rect x="23" y="22" width="125" height="70" rx="5" fill="#F6ECDC"/>
+          <path d="M76 101v12l-20 5h61l-21-5v-12" fill="#A99A83"/>
+          <rect x="165" y="37" width="51" height="85" rx="10" fill="#776B58"/><rect x="170" y="44" width="41" height="65" rx="5" fill="#F6ECDC"/>
+          <circle cx="87" cy="48" r="9" fill="#776B58"/><path d="M68 77a19 19 0 0 1 38 0" fill="#776B58"/>
+          <path d="M121 62h65m-10-10 10 10-10 10" stroke="#BE7843" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" fill="none"/>
+        </svg>
+        <h1 className="text-xl font-bold text-[#1C1917] dark:text-white">{conflict?'Tu cuenta está activa en otro dispositivo':accountSession.mode==='limit'?'Límite de transferencias alcanzado':'Valida tu sesión'}</h1>
+        <p className="text-sm text-[#625B53] dark:text-[#A8A095]">{conflict?'Solo puedes usar Comandero en un dispositivo a la vez. Si continúas aquí, se invalidará la autorización del otro equipo.':accountSession.mode==='limit'?'Puedes cambiar de dispositivo dos veces cada 24 horas.':'Conéctate a internet para verificar tu cuenta. Tus datos locales siguen guardados.'}</p>
+        {conflict&&<button disabled={sessionTransferBusy} className="w-full rounded-xl bg-[#FFD768] text-[#1C1917] font-bold p-3 disabled:opacity-50" onClick={async()=>{setSessionTransferBusy(true);setSessionTransferError('');try{await transferAccountSession();}catch{setSessionTransferError('No fue posible transferir la sesión. Inténtalo de nuevo.');}finally{setSessionTransferBusy(false);}}}>{sessionTransferBusy?'Verificando…':'Usar aquí'}</button>}
+        {sessionTransferError&&<p className="text-sm text-red-600" role="alert">{sessionTransferError}</p>}
+        <button className="w-full rounded-xl border border-[#A99A83] p-3 dark:text-white" onClick={()=>void signOutCloud()}>Cancelar y cerrar sesión</button>
+      </section>
+    </main>;
   }
 
   const hasActiveOperation = Boolean(activeOrderId || checkoutOrderId);
