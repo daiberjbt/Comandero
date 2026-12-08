@@ -3,8 +3,15 @@ export type BrandIconKind='tables'|'products'|'orders'|'invoices'|'kitchen'|'cas
 export function BrandIcon({kind,active=false,className=''}:{kind:BrandIconKind;active?:boolean;className?:string}){
  const id=useId().replace(/[^a-zA-Z0-9_-]/g,'');
  const [failedImage,setFailedImage]=useState<string|null>(null);
- const imageKind=['tables','products','orders','invoices','more'].includes(kind);
- const imageSrc='/assets/nav-'+kind+'.webp';
+ const originalImages:Partial<Record<BrandIconKind,string>>={
+ tables:'Photoroom-20261208_095142163.png',
+ products:'IMG_20261208_094142_616.png',
+ orders:'IMG_20261208_094208_182.png',
+ invoices:'IMG_20261208_094247_924.png',
+ more:'IMG_20261208_094321_465.png',
+ };
+ const imageKind=Boolean(originalImages[kind]);
+ const imageSrc='/assets/'+(originalImages[kind]||'');
  const gold='url(#'+id+'g)',cream='url(#'+id+'c)',dark='#80501e';
  const shapes:Record<BrandIconKind,React.ReactNode>={
  tables:<><path d="M19 17v14m0-2-6 4m6-4 6 4" stroke="#a66c2c" strokeWidth="4" strokeLinecap="round"/><path d="M5 12 19 5 33 12v4l-14 8-14-8z" fill={gold} stroke="#c08a32" strokeLinejoin="round"/><path d="m5 12 14 8 14-8" stroke="#ffeb9d" strokeWidth="2"/><g stroke="#9b662b" strokeWidth="2" strokeLinecap="round"><path d="M4 26v9m8-9v9m14-9v9m8-9v9"/></g><rect x="2" y="20" width="9" height="8" rx="3" fill={gold}/><rect x="27" y="20" width="9" height="8" rx="3" fill={gold}/><ellipse cx="7" cy="29" rx="6" ry="3" fill={gold}/><ellipse cx="31" cy="29" rx="6" ry="3" fill={gold}/></>,

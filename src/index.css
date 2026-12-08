@@ -144,3 +144,7 @@
  .comandero-main{padding-bottom:calc(112px + env(safe-area-inset-bottom,0px))}
 }
 .comandero-brand-icon img{width:100%;height:100%;object-fit:contain;display:block;filter:drop-shadow(0 2px 2px #96621e26);user-select:none}
+
+/* Original transparent PNGs include padding; scale the artwork inside its existing touch target. */
+.comandero-brand-icon img{transform:scale(1.18);filter:drop-shadow(0 2px 2px #96621e20)}
+@media(max-width:767px){.comandero-floating-nav .comandero-brand-icon{width:44px;height:44px}.comandero-floating-nav .comandero-floating-icon{width:54px;height:50px}}
