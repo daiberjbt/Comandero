@@ -13,6 +13,14 @@ export function BrandIcon({kind,active=false,className=''}:{kind:BrandIconKind;a
  cash:'nav-cash.png',
  reports:'nav-reports.png',
  settings:'nav-settings.png',
+ restaurant:'comandero-restaurant.png',
+ sync:'comandero-sync.png',
+ plan:'comandero-plan.png',
+ team:'comandero-team.png',
+ bell:'comandero-bell.png',
+ payments:'comandero-payments.png',
+ backup:'comandero-backup.png',
+ help:'comandero-help.png',
  };
  const imageKind=Boolean(originalImages[kind]);
  const imageSrc='/assets/'+(originalImages[kind]||'');
