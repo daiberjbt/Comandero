@@ -1,3 +1,4 @@
+import { BrandIcon } from '../BrandIcon';
 import React, { useState, useSyncExternalStore } from 'react';
 import QRCode from 'qrcode';
 import {
@@ -116,9 +117,9 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
         </div>
       </div>}
       {showTeamBlock && (
-        <div className="rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-5">
+        <div className="comandero-settings-panel rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-5">
           <div>
-            <h2 className="text-base font-bold">{hasCloudRestaurantRecord && role !== 'admin' ? 'Mi equipo' : 'Dispositivos y equipo'}</h2>
+            <h2 className="text-base font-bold comandero-section-heading"><BrandIcon kind="team" active/>{hasCloudRestaurantRecord && role !== 'admin' ? 'Mi equipo' : 'Dispositivos y equipo'}</h2>
             <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
               {hasCloudRestaurantRecord && role !== 'admin' ? `Perteneces al equipo de ${restaurant.name}. Tu perfil es ${role === 'mesero' ? 'Mesero' : role === 'cocina' ? 'Cocina' : 'Cajero'}. El administrador gestiona la suscripción y los dispositivos.` : 'Administra tu cuenta, invita meseros, cocina o cajeros y controla qué equipos tienen acceso.'}
             </p>
@@ -588,10 +589,10 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
       )}
 
       {showSyncBlock && (
-        <div className="rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4">
+        <div className="comandero-settings-panel rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-[#FDF6E7] dark:bg-[#2B2518] flex items-center justify-center text-[#B78103]">
+              <div className="comandero-status-icon w-9 h-9 rounded-xl bg-[#FDF6E7] dark:bg-[#2B2518] flex items-center justify-center text-[#B78103]">
                 {cloudSyncPaused || !hasCloudRestaurantRecord ? (
                   <CloudOff className="w-5 h-5" />
                 ) : (

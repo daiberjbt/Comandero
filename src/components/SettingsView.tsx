@@ -15,6 +15,7 @@ import {
   VoluntarySupportModal,
 } from './settings/PaymentSupportModals';
 import { friendlyError, purchaseOptions } from '../utils/userFeedback';
+import { BrandIcon } from './BrandIcon';
 import { SettingsIllustration } from './settings/SettingsIllustration';
 import { SETTINGS_SECTIONS, type SettingsSectionId } from './settings/settingsSections';
 
@@ -282,7 +283,7 @@ export const SettingsView: React.FC<{
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 comandero-settings">
       <KpiHeaderRow
         title="Ajustes del sistema"
         subtitle="Organiza tu negocio, equipo, respaldos en la nube y preferencias de atención."
@@ -330,14 +331,18 @@ export const SettingsView: React.FC<{
 
       {activeSection === 'all' && <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 no-print">
         {([
+          {id:'mi_restaurante',title:'Mi restaurante',description:'Identidad y datos del negocio',art:'restaurant'},
           {id:'sincronizacion',title:'Sincronización',description:'Tus cambios entre dispositivos',art:'sync'},
           {id:'plan_publicidad',title:'Planes y suscripción',description:'Gestiona tu plan',art:'plan'},
           {id:'dispositivos_equipo',title:'Mi equipo',description:'Tu restaurante y colaboradores',art:'team'},
-          {id:'preferencias',title:'Preferencias',description:'Sonidos y opciones de atención',art:'bell'},
+          {id:'preferencias',title:'Preferencias',description:'Apariencia y tema visual',art:'bell'},
+          {id:'pagos_comprobantes',title:'Pagos y comprobantes',description:'Impuestos e impresión',art:'payments'},
+          {id:'copias_seguridad',title:'Copias de seguridad',description:'Protege tus datos',art:'backup'},
+          {id:'ayuda',title:'Ayuda',description:'Guía rápida de Comandero',art:'help'},
         ] as const).filter(item=>item.id!=='plan_publicidad'||role==='admin').map(item=>(
           <button key={item.id} type="button" onClick={()=>setActiveSection(item.id)} className="comandero-setting-card text-left rounded-2xl border border-[#E7DFD1] dark:border-[#35302A] bg-white dark:bg-[#201D1A] p-3 sm:p-4">
             <SettingsIllustration kind={item.art}/>
-            <span className="block font-bold text-sm mt-2">{item.title}</span>
+            <span className="block font-bold text-sm mt-2">{item.title} <span aria-hidden="true" className="float-right text-amber-700 dark:text-amber-300">›</span></span>
             <span className="block text-xs text-[#6E675F] dark:text-[#BFB7AC] mt-1">{item.description}</span>
           </button>
         ))}
@@ -379,10 +384,10 @@ export const SettingsView: React.FC<{
         {showSection('mi_restaurante') && (
           <form
             onSubmit={handleSaveProfile}
-            className="rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4"
+            className="comandero-settings-panel rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4"
           >
             <div>
-              <h2 className="text-base font-bold">Mi restaurante</h2>
+              <h2 className="text-base font-bold comandero-section-heading"><BrandIcon kind="restaurant" active/>Mi restaurante</h2>
               <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
                 Información básica y logotipo para tus comandas y comprobantes.
               </p>
@@ -500,9 +505,9 @@ export const SettingsView: React.FC<{
 
         {/* 2. Preferencias */}
         {showSection('preferencias') && (
-          <div className="rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4 h-fit">
+          <div className="comandero-settings-panel rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4 h-fit">
             <div>
-              <h2 className="text-base font-bold">Preferencias</h2>
+              <h2 className="text-base font-bold comandero-section-heading"><BrandIcon kind="bell" active/>Preferencias</h2>
               <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
                 Ajusta la apariencia visual según la iluminación de tu restaurante.
               </p>
@@ -560,10 +565,10 @@ export const SettingsView: React.FC<{
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <form
             onSubmit={handleSaveBilling}
-            className="rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4"
+            className="comandero-settings-panel rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4"
           >
             <div>
-              <h2 className="text-base font-bold">Pagos y comprobantes</h2>
+              <h2 className="text-base font-bold comandero-section-heading"><BrandIcon kind="payments" active/>Pagos y comprobantes</h2>
               <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
                 Impuestos aplicables, propina sugerida y tamaño de impresión.
               </p>
@@ -702,8 +707,8 @@ export const SettingsView: React.FC<{
           </form>
 
           {role === 'admin' && (
-            <div className="rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-3 h-fit">
-              <h3 className="text-base font-bold">Medios de pago habilitados</h3>
+            <div className="comandero-settings-panel rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-3 h-fit">
+              <h3 className="text-base font-bold comandero-section-heading"><BrandIcon kind="payments" active/>Medios de pago habilitados</h3>
               <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
                 Activa o desactiva los métodos disponibles al cobrar en caja.
               </p>
@@ -763,9 +768,9 @@ export const SettingsView: React.FC<{
 
       {/* 6. Copias de seguridad */}
       {showSection('copias_seguridad') && (
-        <div className="rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="comandero-settings-panel rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h2 className="text-base font-bold">Copias de seguridad</h2>
+            <h2 className="text-base font-bold comandero-section-heading"><BrandIcon kind="backup" active/>Copias de seguridad</h2>
             <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
               Descarga o restaura tus mesas, carta e historial con protección contra duplicados.
             </p>
@@ -812,11 +817,11 @@ export const SettingsView: React.FC<{
       {/* 7. Plan y publicidad */}
       {showSection('plan_publicidad') && (
         <div className="space-y-4">
-          <div className="rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4 text-xs">
+          <div className="comandero-settings-panel rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4 text-xs">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <h2 className="text-base font-bold text-[#1C1917] dark:text-[#F4EFE6]">
-                  Planes, licencia y publicidad
+                <h2 className="text-base font-bold text-[#1C1917] dark:text-[#F4EFE6] comandero-section-heading">
+                  <BrandIcon kind="plan" active/>Planes, licencia y publicidad
                 </h2>
                 <p className="text-xs text-[#6E675F] dark:text-[#A8A095] mt-0.5">
                   Usa Comandero gratis en un dispositivo, quita los anuncios con pago único o activa Plan Pro para sincronizar hasta {commercialConfig.proPlan.maxDevices} equipos.
@@ -1005,13 +1010,11 @@ export const SettingsView: React.FC<{
 
       {/* 8. Ayuda */}
       {showSection('ayuda') && (
-        <div className="rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4">
+        <div className="comandero-settings-panel rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4">
           <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[#FAF7F2] dark:bg-[#292521] flex items-center justify-center shrink-0">
-              <HelpCircle className="w-4 h-4 text-[#D99B16]" />
-            </div>
+            
             <div>
-              <h2 className="text-base font-bold">Ayuda y guía rápida</h2>
+              <h2 className="text-base font-bold comandero-section-heading"><BrandIcon kind="help" active/>Ayuda y guía rápida</h2>
               <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
                 Pasos esenciales para atender mesas y trabajar tranquilo incluso sin internet.
               </p>

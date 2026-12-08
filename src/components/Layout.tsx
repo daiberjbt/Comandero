@@ -16,6 +16,7 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
+import { BrandIcon } from './BrandIcon';
 import { APP_CONFIG } from '../config/appConfig';
 import { useComandero } from '../context/ComanderoContext';
 import {
@@ -157,7 +158,7 @@ export const Layout: React.FC<{
               />
             ) : (
               <div className="w-10 h-10 rounded-2xl bg-[#FFD768] flex items-center justify-center text-[#1C1917] font-bold text-lg shrink-0">
-                C
+                <BrandIcon kind="kitchen" active/>
               </div>
             )}
             <div className="min-w-0">
@@ -170,7 +171,6 @@ export const Layout: React.FC<{
 
           <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
             {visibleItems.map((item, idx) => {
-              const Icon = item.icon;
               const active = activeTab === item.id;
               const showDivider =
                 idx > 0 &&
@@ -185,7 +185,7 @@ export const Layout: React.FC<{
                     type="button"
                     onClick={() => onTabChange(item.id)}
                     aria-current={active ? 'page' : undefined}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-2xl text-sm font-medium transition-colors whitespace-nowrap ${
+                    className={`comandero-nav-button w-full flex items-center justify-between px-3 py-2.5 rounded-2xl text-sm font-medium transition-colors whitespace-nowrap ${
                       active
                         ? 'bg-white dark:bg-[#292521] text-[#1C1917] dark:text-[#F4EFE6] shadow-xs font-semibold'
                         : 'text-[#575049] dark:text-[#BFB7AC] hover:bg-[#E7E1D5] dark:hover:bg-[#26221E]'
@@ -197,7 +197,7 @@ export const Layout: React.FC<{
                           active ? 'bg-[#FFD768] text-[#1C1917]' : 'text-current'
                         }`}
                       >
-                        <Icon className="w-4 h-4" />
+                        <BrandIcon kind={item.id} active={active}/>
                       </span>
                       <span>{item.label}</span>
                     </span>
@@ -367,8 +367,7 @@ export const Layout: React.FC<{
 
               <div className="grid grid-cols-2 gap-2.5">
                 {mobileOverflowItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.id;
+                      const active = activeTab === item.id;
                   return (
                     <button
                       key={item.id}
@@ -377,14 +376,14 @@ export const Layout: React.FC<{
                         onTabChange(item.id);
                         setMobileMoreOpen(false);
                       }}
-                      className={`min-h-[52px] px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2 text-left transition-colors ${
+                      className={`comandero-nav-button min-h-[52px] px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2 text-left transition-colors ${
                         active
                           ? 'bg-[#FFD768] border-[#FFD768] text-[#1C1917] font-bold'
                           : 'bg-white dark:bg-[#26221E] border-[#E6E0D4] dark:border-[#35302A] text-[#1C1917] dark:text-[#F4EFE6] font-semibold'
                       }`}
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
-                        <Icon className="w-4 h-4 shrink-0" />
+                        <BrandIcon kind={item.id} active={active}/>
                         <span className="text-xs truncate">{item.label}</span>
                       </span>
                       {item.id === 'kitchen' && pendingKitchenCount > 0 && (
@@ -406,7 +405,6 @@ export const Layout: React.FC<{
           className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#1E1B18]/95 backdrop-blur border-t border-[#EBE6DC] dark:border-[#2F2A25] px-2 py-1.5 flex items-center justify-around no-print"
         >
           {mobilePrimaryItems.map((item) => {
-            const Icon = item.icon;
             const active = activeTab === item.id;
             return (
               <button
@@ -414,7 +412,7 @@ export const Layout: React.FC<{
                 type="button"
                 onClick={() => onTabChange(item.id)}
                 aria-current={active ? 'page' : undefined}
-                className="relative flex-1 min-w-0 max-w-[96px] flex flex-col items-center justify-center min-h-[48px] py-1 transition-colors"
+                className="comandero-nav-button relative flex-1 min-w-0 max-w-[96px] flex flex-col items-center justify-center min-h-[48px] py-1 transition-colors"
               >
                 <span
                   className={`w-10 h-8 rounded-xl flex items-center justify-center transition-colors ${
@@ -423,7 +421,7 @@ export const Layout: React.FC<{
                       : 'text-[#625B53] dark:text-[#A8A095]'
                   }`}
                 >
-                  <Icon className="w-[18px] h-[18px]" />
+                  <BrandIcon kind={item.id} active={active}/>
                 </span>
                 {item.id === 'kitchen' && pendingKitchenCount > 0 && (
                   <span className="absolute top-1 right-2.5 px-1.5 py-0.2 rounded-full bg-[#1C1917] dark:bg-[#FFD768] text-white dark:text-[#1C1917] text-[9px] font-bold tabular-nums">
@@ -458,7 +456,7 @@ export const Layout: React.FC<{
                     : 'text-[#625B53] dark:text-[#A8A095]'
                 }`}
               >
-                <MoreHorizontal className="w-[18px] h-[18px]" />
+                <BrandIcon kind="more" active={mobileMoreOpen || isOverflowTabActive}/>
               </span>
               {pendingKitchenCount > 0 &&
                 mobileOverflowItems.some((i) => i.id === 'kitchen') && (

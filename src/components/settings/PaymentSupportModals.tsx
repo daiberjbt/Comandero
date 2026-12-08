@@ -69,7 +69,7 @@ export const VoluntarySupportModal: React.FC<SupportModalProps> = ({
       aria-modal="true"
       aria-label="Apoyar al creador"
     >
-      <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] p-5 shadow-2xl space-y-4">
+      <div className="comandero-settings-panel w-full max-w-md max-h-[90vh] overflow-y-auto rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] p-5 shadow-2xl space-y-4">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5">
             {step === 'donate' ? (
@@ -361,7 +361,7 @@ export const RemoveAdsModal: React.FC<RemoveAdsModalProps> = ({
       aria-modal="true"
       aria-label="Activar o renovar licencia comercial"
     >
-      <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] p-5 shadow-2xl space-y-4">
+      <div className="comandero-settings-panel w-full max-w-md max-h-[90vh] overflow-y-auto rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] p-5 shadow-2xl space-y-4">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <div className="w-10 h-10 rounded-2xl bg-[#FFD768] flex items-center justify-center text-[#1C1917] shrink-0">
@@ -525,7 +525,7 @@ export const BackupConfirmModal: React.FC<BackupConfirmModalProps> = ({
       aria-modal="true"
       aria-label="Confirmar restauración"
     >
-      <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 shadow-xl space-y-4">
+      <div className="comandero-settings-panel w-full max-w-sm rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 shadow-xl space-y-4">
         <div className="flex items-center gap-2 text-[#92400E]">
           <AlertTriangle className="w-5 h-5" />
           <h3 className="font-bold text-base text-[#1E1B18] dark:text-[#F4EFE6]">
@@ -579,7 +579,7 @@ export const SignOutWarningModal: React.FC<SignOutWarningModalProps> = ({
       aria-modal="true"
       aria-label="Operaciones pendientes por subir"
     >
-      <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 shadow-xl space-y-4">
+      <div className="comandero-settings-panel w-full max-w-sm rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 shadow-xl space-y-4">
         <div className="flex items-center gap-2 text-[#B78103]">
           <AlertTriangle className="w-5 h-5" />
           <h3 className="font-bold text-base text-[#1E1B18] dark:text-[#F4EFE6]">

@@ -107,3 +107,28 @@
 @keyframes comandero-scene-enter { from { opacity:.2;transform:translateY(5px) scale(.97); } to { opacity:1;transform:none; } }
 @keyframes comandero-scene-ring { 0% {opacity:.5;transform:rotate(-2deg)} 35%{opacity:1;transform:rotate(2deg)} 65%{transform:rotate(-1deg)} 100%{transform:none} }
 @media(prefers-reduced-motion:reduce){.comandero-illustrated-scene,.comandero-setting-card:hover .comandero-illustrated-scene,.comandero-setting-card:active .comandero-illustrated-scene{animation:none!important;transform:none!important;transition:none!important}}
+
+/* Comandero visual language: local SVG relief icons and warm surfaces. */
+.comandero-brand-icon{width:29px;height:29px;flex:none;display:inline-grid;place-items:center;vertical-align:middle;transform-origin:50% 65%;transition:transform .2s ease;position:relative}
+.comandero-brand-icon svg{width:100%;height:100%;overflow:visible;filter:drop-shadow(0 2px 1px #83501e35)}
+.comandero-brand-icon.is-active{animation:comandero-icon-pop .38s cubic-bezier(.2,.8,.3,1) both}
+.comandero-nav-button:hover .comandero-brand-icon{transform:translateY(-2px) rotate(-3deg)}
+.comandero-nav-button:active .comandero-brand-icon{transform:scale(.92)}
+.comandero-nav-button[aria-current="page"] .comandero-brand-icon svg{filter:drop-shadow(0 2px 2px #9c621b55)}
+@keyframes comandero-icon-pop{0%{transform:scale(.9) translateY(2px)}55%{transform:scale(1.1) translateY(-2px)}100%{transform:none}}
+.comandero-settings-panel{background:linear-gradient(155deg,#fffdf8,#fffaf1);border-color:#eadbc4;box-shadow:0 4px 18px #89652e0b}
+.dark .comandero-settings-panel{background:linear-gradient(155deg,#28221d,#201d1a);border-color:#493c2e;box-shadow:none}
+.comandero-section-heading{display:flex;align-items:center;gap:9px;line-height:1.35}
+.comandero-section-heading .comandero-brand-icon{width:35px;height:35px}
+.comandero-settings-panel .comandero-section-heading+p{margin-top:4px}
+.comandero-setting-card{background:linear-gradient(155deg,#fffdf9,#fff8ec);border-color:#eadbc4;box-shadow:0 3px 10px #926a2510}
+.dark .comandero-setting-card{background:linear-gradient(155deg,#2c241a,#211d19);border-color:#493c2e}
+.comandero-setting-card .comandero-illustration{height:clamp(82px,11vw,130px)}
+.comandero-art-object .comandero-brand-icon{width:48px;height:48px}
+.comandero-art-object:has(.comandero-brand-icon){background:transparent;box-shadow:none;width:80px;height:80px}
+.comandero-art-object:has(.comandero-brand-icon) .comandero-brand-icon{width:68px;height:68px}
+.comandero-status-icon{box-shadow:inset 0 1px 2px #fff9,0 2px 5px #bd831d24}
+.comandero-settings-panel input:not([type=checkbox]):not([type=radio]):not([type=file]),.comandero-settings-panel select,.comandero-settings-panel textarea{border-radius:12px;min-height:36px}
+.comandero-settings-panel button:not(:disabled){transition:background-color .16s ease,box-shadow .16s ease}
+.comandero-art-compact{height:64px;width:100px;flex:none}
+@media(prefers-reduced-motion:reduce){.comandero-brand-icon,.comandero-brand-icon.is-active,.comandero-nav-button:hover .comandero-brand-icon,.comandero-nav-button:active .comandero-brand-icon{animation:none!important;transition:none!important;transform:none!important}}
