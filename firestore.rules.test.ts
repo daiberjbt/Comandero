@@ -858,3 +858,27 @@ test('Mesero: transacción real de apertura offline coalescida con estado de coc
  await assertFails(updateDoc(order,{paidAmount:1000,version:5,updatedAt:serverTimestamp()}));
  }
 });
+
+test('Una transferencia invalida la autenticación anterior sin afectar a otro colaborador', {skip:SKIP_MSG}, async()=>{
+ const epoch=Math.floor(Date.now()/1000)-5;
+ const old=testEnv!.authenticatedContext('u_waiter',{email_verified:true,auth_time:epoch-10}).firestore();
+ const current=testEnv!.authenticatedContext('u_waiter',{email_verified:true,auth_time:epoch}).firestore();
+ const coworker=verifiedCtx('u_admin').firestore();
+ await testEnv!.withSecurityRulesDisabled(async ctx=>{
+   await setDoc(doc(ctx.firestore(),'_platformCommercialV2','config','restaurants','acct_u_waiter'),{sessionAuthTimeSec:epoch,sessionExpiresAtMs:Date.now()+3600000});
+ });
+ const order=(db:typeof current,id:string)=>doc(db,'restaurants','rest_1','orders',id);
+ const payload=(id:string)=>buildOrderDoc('rest_1',id,{createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+ await assertFails(setDoc(order(old,'ord_stale'),payload('ord_stale')));
+ await assertSucceeds(setDoc(order(current,'ord_current'),payload('ord_current')));
+ await assertFails(getDoc(order(old,'ord_current')));
+ await assertFails(updateDoc(order(old,'ord_current'),{status:'preparing',version:2,updatedAt:serverTimestamp()}));
+ await assertSucceeds(getDoc(order(coworker,'ord_current')));
+ await assertFails(setDoc(doc(old,'_platformCommercialV2','config','restaurants','acct_u_waiter'),{sessionAuthTimeSec:epoch-10,sessionExpiresAtMs:Date.now()+3600000}));
+ await testEnv!.withSecurityRulesDisabled(async ctx=>{
+   await updateDoc(doc(ctx.firestore(),'_platformCommercialV2','config','restaurants','acct_u_waiter'),{sessionExpiresAtMs:Date.now()-1});
+ });
+ await assertFails(getDoc(order(current,'ord_current')));
+ await assertFails(setDoc(order(current,'ord_expired'),payload('ord_expired')));
+ await assertSucceeds(getDoc(order(coworker,'ord_current')));
+});
