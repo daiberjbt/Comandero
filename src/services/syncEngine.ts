@@ -558,7 +558,7 @@ export async function resolveVerifiedMembership(
 ): Promise<{
   active: boolean;
   role: UserRole | null;
-  reason?: 'member_revoked' | 'device_revoked' | 'not_member';
+  reason?: 'member_revoked' | 'device_revoked' | 'not_member' | 'access_unverified';
 }> {
   if (!candidateRestaurantId || !VALID_ID_REGEX.test(candidateRestaurantId) || !VALID_ID_REGEX.test(uid)) {
     return { active: false, role: null, reason: 'not_member' };
@@ -590,7 +590,7 @@ export async function resolveVerifiedMembership(
     return { active: true, role: verifiedRole };
   } catch (err) {
     if (isPermissionDeniedError(err)) {
-      return { active: false, role: null, reason: 'member_revoked' };
+      return { active: false, role: null, reason: 'access_unverified' };
     }
     handleFirestoreError(err, OperationType.GET, `restaurants/${candidateRestaurantId}/members/${uid}`);
   }
@@ -1391,6 +1391,10 @@ export async function processOutboxQueue(
         mergeDelta(accumulatedDelta, res.delta);
         await finishClaimedOutboxOp(freshOp);
       } catch (err) {
+        if (!canContinue() || auth.currentUser?.uid !== uid) {
+          await finishClaimedOutboxOp(freshOp, {...freshOp,nextRetryAt:Date.now()});
+          break;
+        }
         failed++;
         const classification = classifySyncError(err);
         const diagnosticStage = err && typeof err === 'object' && 'syncStage' in err ? String(err.syncStage) : (freshOp.meta?.kind || freshOp.entityType);
@@ -2375,7 +2379,7 @@ export function attachActiveRestaurantListeners(params: {
       },
       (err) => {
         if (isPermissionDeniedError(err)) {
-          triggerRevoked('No cuentas con permisos activos para este restaurante.');
+          operationalDenied(); // Permission denial alone does not prove membership revocation.
           return;
         }
         handleFirestoreError(err, OperationType.GET, `restaurants/${restaurantId}/members/${uid}`);
