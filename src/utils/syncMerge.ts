@@ -152,6 +152,9 @@ export function mergeOrderRecords(
     };
   }
 
+  if (localOrder.status === 'cancelled' && (remoteOrder.paidAmount > 0 || remoteOrder.payments.length > 0 || (remoteOrder.version > baseVersion && remoteOrder.items.some(i => i.kitchenStatus !== 'draft' && i.kitchenStatus !== 'cancelled')))) {
+    return {resolved:remoteOrder, conflictReason:'El pedido recibió pagos o productos enviados a cocina en otro dispositivo; revisa antes de cancelar.'};
+  }
   const mergedItems = mergeOrderItemsConcurrent(localOrder.items, remoteOrder.items);
   const { payments: mergedPayments, paidAmount } = mergeOrderPaymentsIdempotent(
     remoteOrder.payments,

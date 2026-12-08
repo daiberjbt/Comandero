@@ -2048,7 +2048,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const outboxOps: NonNullable<Parameters<typeof commitLocalMutation>[0]['outboxOps']> = [];
       if (isCloudLinked) {
         outboxOps.push({restaurantId:restaurant.id,uid:activeUid,tenantKey:activeTenantKey,entityType:'order',entityId:order.id,action:'upsert',baseVersion:order.version,payload:cancelled,priority:'high'});
-        if (freed && table) outboxOps.push({restaurantId:restaurant.id,uid:activeUid,tenantKey:activeTenantKey,entityType:'table',entityId:freed.id,action:'upsert',baseVersion:table.version,payload:freed,priority:'high'});
+        // The order sync transaction releases the linked table only if cancellation succeeds remotely.
       }
       const result = await commitLocalMutation({orders:[cancelled],tables:freed?[freed]:[],outboxOps});
       await applyLocalDelta({orders:[cancelled],tables:freed?[freed]:[],...(result.tenantOutbox?{outbox:result.tenantOutbox}:{})});

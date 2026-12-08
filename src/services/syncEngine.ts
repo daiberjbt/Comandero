@@ -1510,7 +1510,11 @@ async function syncSingleOutboxOp(
         return;
       }
       const remoteVersion = Number(snap.data().version || 1);
+      const remote = mapFirestoreTable(snap.data());
       const nextVersion = Math.max(remoteVersion + 1, Number(local.version || 1));
+      // A stale kitchen or layout change must not undo the customer's request for a bill.
+      if (remote.status === 'pending_payment' && ['preparing','ready','occupied'].includes(local.status) && remote.currentOrderId === local.currentOrderId) return;
+      if (activeRole === 'cocina' && remote.status === 'pending_payment') return;
       if (activeRole === 'cocina') {
         tx.update(ref, {
           status: local.status,
@@ -1950,7 +1954,7 @@ async function syncSingleOutboxOp(
     const releaseTableId =
       op.meta?.kind === 'payment_atomic' && op.meta?.tableId && local.status === 'paid'
         ? op.meta.tableId
-        : undefined;
+        : local.status === 'cancelled' ? local.tableId : undefined;
     const kitchenTableId =
       activeRole === 'cocina' && local.tableId ? local.tableId : undefined;
 
@@ -2054,7 +2058,7 @@ async function syncSingleOutboxOp(
       let updatedTable: TableNode | undefined;
       if (tableRef && tableSnap && tableSnap.exists()) {
         const remoteTable = mapFirestoreTable(tableSnap.data());
-        if (releaseTableId && finalOrder.status === 'paid') {
+        if (releaseTableId && (finalOrder.status === 'paid' || finalOrder.status === 'cancelled')) {
           if (!remoteTable.currentOrderId || remoteTable.currentOrderId === finalOrder.id) {
             updatedTable = {
               ...remoteTable,
@@ -2115,7 +2119,7 @@ async function syncSingleOutboxOp(
       }
 
       if (tableRef && updatedTable) {
-        if (releaseTableId && finalOrder.status === 'paid') {
+        if (releaseTableId && (finalOrder.status === 'paid' || finalOrder.status === 'cancelled')) {
           tx.update(tableRef, {
             status: 'available',
             currentOrderId: deleteField(),
