@@ -69,6 +69,15 @@ service cloud.firestore {
       return isActiveMember(restaurantId) && memberRole(restaurantId) == 'admin';
     }
 
+    function isPaidBootstrapOwner(restaurantId) {
+      return isEmailVerified() && restaurantId == 'acct_' + request.auth.uid &&
+        hasCurrentPro(restaurantId) &&
+        !exists(/databases/$(database)/documents/restaurants/$(restaurantId)) &&
+        getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(request.auth.uid)).data.role == 'admin' &&
+        getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(request.auth.uid)).data.status == 'active';
+    }
+
     function isWaiterOnly(restaurantId) {
       return hasCurrentPro(restaurantId) && isActiveMember(restaurantId) && memberRole(restaurantId) == 'mesero';
     }
@@ -660,7 +669,7 @@ service cloud.firestore {
           isValidId(restaurantId) &&
           isValidId(tableId) &&
           isValidTableNode(incoming(), restaurantId, tableId) &&
-          (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) &&
+          ((hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) || isPaidBootstrapOwner(restaurantId)) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isEmailVerified() &&
@@ -704,7 +713,7 @@ service cloud.firestore {
           isValidId(restaurantId) &&
           isValidId(productId) &&
           isValidProduct(incoming(), restaurantId, productId) &&
-          (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) &&
+          ((hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) || isPaidBootstrapOwner(restaurantId)) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isEmailVerified() &&
@@ -730,11 +739,11 @@ service cloud.firestore {
           isValidId(restaurantId) &&
           isValidId(orderId) &&
           isValidOrder(incoming(), restaurantId, orderId) &&
-          isWaiterOrCashierOrAdmin(restaurantId) &&
+          (isWaiterOrCashierOrAdmin(restaurantId) || isPaidBootstrapOwner(restaurantId)) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           (
-            isCashierOrAdmin(restaurantId) ||
+            isPaidBootstrapOwner(restaurantId) || isCashierOrAdmin(restaurantId) ||
             (
               isWaiterOnly(restaurantId) &&
               incoming().status in ['open', 'pending'] &&

@@ -930,7 +930,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       typeof body?.restaurantName === 'string' ? body.restaurantName.trim().slice(0, 120) : '';
     const deviceId = typeof body?.deviceId === 'string' ? body.deviceId.trim() : '';
 
-    if (!ID_PATTERN.test(restaurantId) || (restaurantId.startsWith('acct_') && restaurantId !== `acct_${authCtx.user.uid}`) || restaurantId.startsWith('local_')) {
+    if (!ID_PATTERN.test(restaurantId) || restaurantId.startsWith('local_')) {
       res.status(400).json({ ok: false, error: 'ID de restaurante inválido.' });
       return;
     }
@@ -1012,7 +1012,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const rawRef =
       typeof body?.nequiReference === 'string' ? body.nequiReference.trim().slice(0, 64) : '';
 
-    if (!ID_PATTERN.test(restaurantId) || (restaurantId.startsWith('acct_') && restaurantId !== `acct_${authCtx.user.uid}`) || restaurantId.startsWith('local_')) {
+    if (!ID_PATTERN.test(restaurantId) || restaurantId.startsWith('local_')) {
       res.status(400).json({ ok: false, error: 'Vincula un restaurante válido en la nube primero.' });
       return;
     }

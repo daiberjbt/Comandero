@@ -800,3 +800,18 @@ test('Un dispositivo no reservado por el servidor no puede registrarse en Fireba
   const db = verifiedCtx('u_admin').firestore();
   await assertFails(setDoc(doc(db,'restaurants','rest_1','devices','dev_unreserved'), {id:'dev_unreserved',restaurantId:'rest_1',uid:'u_admin',userName:'Admin',role:'admin',deviceLabel:'Tablet',status:'active',lastSeenAt:serverTimestamp(),createdAt:serverTimestamp(),updatedAt:serverTimestamp()}));
 });
+
+
+test('Migración inicial Pro permite crear negocio, miembro y pedido en lote; sin Pro deniega pedido', {skip:SKIP_MSG}, async () => {
+  for (const paid of [false,true]) {
+    const uid=paid?'u_bootstrap_paid':'u_bootstrap_free';
+    const rid='acct_'+uid;
+    if(paid) await testEnv!.withSecurityRulesDisabled(async ctx => {await setDoc(doc(ctx.firestore(),'_platformCommercialV2','config','restaurants',rid),{proExpiresAtMs:Date.now()+86400000,proRevoked:false});});
+    const db=verifiedCtx(uid).firestore();
+    const batch=writeBatch(db);
+    batch.set(doc(db,'restaurants',rid),{...buildRestaurantDoc(rid,uid),createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+    batch.set(doc(db,'restaurants',rid,'members',uid),{uid,restaurantId:rid,displayName:'Propietario',role:'admin',status:'active',createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+    batch.set(doc(db,'restaurants',rid,'orders','ord_bootstrap'),{...buildOrderDoc(rid,'ord_bootstrap',{waiterId:uid}),createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+    if(paid) await assertSucceeds(batch.commit()); else await assertFails(batch.commit());
+  }
+});
