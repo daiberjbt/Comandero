@@ -14,6 +14,7 @@ import {
   SignOutWarningModal,
   VoluntarySupportModal,
 } from './settings/PaymentSupportModals';
+import { friendlyError, purchaseOptions } from '../utils/userFeedback';
 import { SETTINGS_SECTIONS, type SettingsSectionId } from './settings/settingsSections';
 
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -63,6 +64,7 @@ export const SettingsView: React.FC<{
     isOnline,
     isCloudLinked,
     hasCloudRestaurantRecord,
+    firebaseUser,
     outbox,
     adFreeVerified,
     commercialConfig,
@@ -136,7 +138,7 @@ export const SettingsView: React.FC<{
     }
   }, [isCloudLinked, role, isOnline]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const showSection = (id: SettingsSectionId) => activeSection === 'all' || activeSection === id;
+  const showSection = (id: SettingsSectionId) => (id !== 'plan_publicidad' || role === 'admin') && (activeSection === 'all' || activeSection === id);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -182,13 +184,14 @@ export const SettingsView: React.FC<{
       );
       setPendingImportJson(null);
     } catch (err) {
-      setBackupFeedback(err instanceof Error ? err.message : 'Error restaurando respaldo');
+      setBackupFeedback(friendlyError(err, 'No pudimos restaurar el respaldo. Verifica que el archivo sea válido.'));
       setPendingImportJson(null);
     }
   };
 
   const adsRemoved = entitlement.adFreeActive || adFreeVerified;
-  const canManageRemoveAds = role === 'admin';
+  const { canManage: canManageRemoveAds, proCurrent, canBuyLocal, canBuyPro } = purchaseOptions({role, isOnline, ...entitlement});
+  const billingId = restaurant.id.startsWith('local_') && firebaseUser ? `acct_${firebaseUser.uid}` : restaurant.id;
   const supportAmountNum = Math.round(Number(supportAmountInput) || 0);
   const isSupportAmountValid = supportAmountNum >= 5000;
   const canReopenOnboarding =
@@ -208,7 +211,13 @@ export const SettingsView: React.FC<{
     }
   };
 
+  useEffect(() => {
+    if (role !== 'admin' && activeSection === 'plan_publicidad') setActiveSection('dispositivos_equipo');
+    if (role !== 'admin' || (licenseModalMode === 'pro' ? !canBuyPro : !canBuyLocal)) setRemoveAdsModalOpen(false);
+  }, [role, activeSection, licenseModalMode, canBuyPro, canBuyLocal]);
+
   const openLicenseModal = (mode: 'local_ad_free' | 'pro') => {
+    if (mode === 'pro' ? !canBuyPro : !canBuyLocal) return;
     setLicenseModalMode(mode);
     setPaymentError('');
     setActivationCode('');
@@ -229,7 +238,7 @@ export const SettingsView: React.FC<{
   const handleActivateWithCode = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanCode = activationCode.trim();
-    if (!cleanCode) return;
+    if (!cleanCode || !canManageRemoveAds || (licenseModalMode === 'pro' ? !canBuyPro : !canBuyLocal)) return;
     setPaymentError('');
     setVerifyLoading(true);
     try {
@@ -240,7 +249,7 @@ export const SettingsView: React.FC<{
       );
     } catch (err) {
       setPaymentError(
-        err instanceof Error ? err.message : 'No se pudo validar el código de licencia.'
+        friendlyError(err, 'No pudimos activar la licencia. Revisa el código o contacta con soporte.')
       );
     } finally {
       setVerifyLoading(false);
@@ -300,7 +309,7 @@ export const SettingsView: React.FC<{
         >
           Todas
         </button>
-        {SETTINGS_SECTIONS.map((sec) => (
+        {SETTINGS_SECTIONS.filter(sec => sec.id !== 'plan_publicidad' || role === 'admin').map((sec) => (
           <button
             key={sec.id}
             type="button"
@@ -426,7 +435,7 @@ export const SettingsView: React.FC<{
                       setBackupFeedback('Logotipo actualizado.');
                     } catch (err) {
                       setBackupFeedback(
-                        err instanceof Error ? err.message : 'No se pudo cargar el logotipo.'
+                        friendlyError(err, 'No pudimos cargar el logotipo. Usa una imagen PNG, JPG o WEBP de máximo 5 MB.')
                       );
                     } finally {
                       e.target.value = '';
@@ -884,15 +893,15 @@ export const SettingsView: React.FC<{
                   </ul>
                 </div>
 
-                {entitlement.adFreePermanent ? (
+                {entitlement.adFreePermanent || proCurrent ? (
                   <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#EBF7EE] border border-[#B7E1C4] text-[11px] font-semibold text-[#166534]">
                     <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>Sin anuncios permanente activo</span>
+                    <span>{entitlement.adFreePermanent ? 'Sin anuncios permanente activo' : 'Sin anuncios incluido en tu plan Pro'}</span>
                   </div>
                 ) : (
                   <button
                     type="button"
-                    disabled={!canManageRemoveAds}
+                    disabled={!canBuyLocal}
                     onClick={() => openLicenseModal('local_ad_free')}
                     className="w-full py-2 rounded-xl bg-white dark:bg-[#201D1A] border border-[#E6E0D4] dark:border-[#35302A] hover:border-[#1C1917] disabled:opacity-50 text-[11px] font-bold"
                   >
@@ -944,12 +953,12 @@ export const SettingsView: React.FC<{
 
                 <button
                   type="button"
-                  disabled={!canManageRemoveAds}
+                  disabled={!canBuyPro}
                   onClick={() => openLicenseModal('pro')}
                   className="w-full py-2 rounded-xl bg-[#FFD768] hover:bg-[#F5C64A] disabled:opacity-50 text-[#1C1917] text-[11px] font-bold inline-flex items-center justify-center gap-1.5"
                 >
                   <QrCode className="w-3.5 h-3.5" />
-                  <span>{entitlement.proSyncActive ? 'Renovar Plan Pro' : 'Activar Plan Pro'}</span>
+                  <span>{proCurrent ? 'Plan Pro vigente' : entitlement.proExpired ? 'Renovar Plan Pro' : 'Activar Plan Pro'}</span>
                 </button>
               </div>
             </div>
@@ -1109,8 +1118,8 @@ export const SettingsView: React.FC<{
       />
 
       <RemoveAdsModal
-        open={removeAdsModalOpen}
-        restaurantId={restaurant.id}
+        open={removeAdsModalOpen && canManageRemoveAds && (licenseModalMode === 'pro' ? canBuyPro : canBuyLocal)}
+        restaurantId={billingId}
         commercialConfig={commercialConfig}
         initialMode={licenseModalMode}
         nequiConfig={nequiConfig}
@@ -1125,7 +1134,7 @@ export const SettingsView: React.FC<{
         onActivationCodeChange={setActivationCode}
         onCopyRestaurantId={async () => {
           try {
-            await navigator.clipboard?.writeText(restaurant.id);
+            await navigator.clipboard?.writeText(billingId);
             setCopiedRestId(true);
             window.setTimeout(() => setCopiedRestId(false), 2000);
           } catch {

@@ -319,12 +319,11 @@ export const RemoveAdsModal: React.FC<RemoveAdsModalProps> = ({
   onCopyRestaurantId,
   onSubmit,
 }) => {
-  const [selectedTier, setSelectedTier] = React.useState<'local_ad_free' | 'pro'>(initialMode);
+  const selectedTier = initialMode;
   const [selectedCycle, setSelectedCycle] = React.useState<LicenseCycle>('monthly');
 
   useEffect(() => {
     if (open) {
-      setSelectedTier(initialMode);
       setSelectedCycle(initialMode === 'local_ad_free' ? 'permanent' : 'monthly');
     }
   }, [open, initialMode]);
@@ -387,43 +386,7 @@ export const RemoveAdsModal: React.FC<RemoveAdsModalProps> = ({
 
         {/* Dynamic Plan & Billing Cycle Selector */}
         <div className="space-y-2 text-xs">
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedTier('pro');
-                setSelectedCycle('monthly');
-              }}
-              className={`p-2.5 rounded-xl border text-left transition-colors ${
-                selectedTier === 'pro'
-                  ? 'bg-[#FFFBEB] dark:bg-[#2B2518] border-[#EAB308] text-[#1C1917] dark:text-[#F4EFE6]'
-                  : 'bg-[#FAF7F2] dark:bg-[#26221E] border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC]'
-              }`}
-            >
-              <div className="font-bold">Plan Pro</div>
-              <div className="text-[11px] tabular-nums">
-                Desde {formatCOP(commercialConfig.proPlan.monthlyPriceCop)} / mes
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedTier('local_ad_free');
-                setSelectedCycle('permanent');
-              }}
-              className={`p-2.5 rounded-xl border text-left transition-colors ${
-                selectedTier === 'local_ad_free'
-                  ? 'bg-[#FFFBEB] dark:bg-[#2B2518] border-[#EAB308] text-[#1C1917] dark:text-[#F4EFE6]'
-                  : 'bg-[#FAF7F2] dark:bg-[#26221E] border-[#E6E0D4] dark:border-[#35302A] text-[#575049] dark:text-[#BFB7AC]'
-              }`}
-            >
-              <div className="font-bold">Local Sin Anuncios</div>
-              <div className="text-[11px] tabular-nums">
-                {formatCOP(commercialConfig.localAdFreePlan.priceCop)} único
-              </div>
-            </button>
-          </div>
+          <div className="rounded-xl border p-3 font-semibold">{selectedTier === 'pro' ? 'Plan Pro' : 'Local Sin Anuncios'}</div>
 
           {selectedTier === 'pro' && (
             <div className="grid grid-cols-4 gap-1.5">

@@ -24,10 +24,12 @@ import {
 import { APP_CONFIG } from '../config/appConfig';
 import { useComandero } from '../context/ComanderoContext';
 
+import { friendlyError } from '../utils/userFeedback';
+
 function translateFirebaseAuthError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('operation-not-allowed')) {
-    return 'El inicio con correo y contraseña aún no está habilitado en Firebase Console (Authentication → Sign-in method). Puedes ingresar con Google o habilitar Correo/Contraseña en tu consola.';
+    return 'El ingreso con correo y contraseña no está disponible por el momento. Intenta ingresar con Google.';
   }
   if (raw.includes('invalid-credential') || raw.includes('wrong-password') || raw.includes('user-not-found')) {
     return 'Correo o contraseña incorrectos. Verifica tus datos e intenta de nuevo.';
@@ -42,7 +44,7 @@ function translateFirebaseAuthError(err: unknown): string {
     return 'Ingresa un correo electrónico válido.';
   }
   if (raw.includes('unauthorized-domain')) {
-    return 'El dominio de esta aplicación aún no está autorizado en Firebase Authentication. Contacta al administrador de Comandero.';
+    return 'No pudimos habilitar el acceso desde esta página. Contacta con soporte de Comandero.';
   }
   if (raw.includes('account-exists-with-different-credential')) {
     return 'Este correo ya tiene otro método de acceso. Ingresa con el método original; no crees otra cuenta.';
@@ -56,7 +58,7 @@ function translateFirebaseAuthError(err: unknown): string {
   if (raw.includes('too-many-requests')) {
     return 'Demasiados intentos seguidos. Espera un momento antes de intentar de nuevo.';
   }
-  return raw;
+  return friendlyError(err, 'No pudimos completar el acceso. Inténtalo nuevamente.');
 }
 
 export const AuthScreen: React.FC = () => {

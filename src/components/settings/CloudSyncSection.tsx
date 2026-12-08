@@ -28,6 +28,7 @@ import {
   resetFirebaseMetrics,
   subscribeFirebaseMetrics,
 } from '../../services/firebaseMetrics';
+import { friendlyError } from '../../utils/userFeedback';
 import type { DeviceLinkRecord, RestaurantInvitation, UserRole } from '../../types/models';
 import { formatDateTimeCO, formatCOP } from '../../utils/currency';
 
@@ -105,7 +106,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
 
   return (
     <div className="space-y-6">
-      {showPremium && <div role="dialog" aria-modal="true" aria-label="Función premium" className="fixed inset-0 z-[70] bg-black/50 flex items-center justify-center p-4">
+      {showPremium && role === 'admin' && <div role="dialog" aria-modal="true" aria-label="Función premium" className="fixed inset-0 z-[70] bg-black/50 flex items-center justify-center p-4">
         <div className="w-full max-w-sm rounded-2xl bg-[#FAF7F2] dark:bg-[#201D1A] p-5 space-y-3 shadow-xl">
           <h3 className="font-bold">Función exclusiva de Plan Pro</h3>
           <p className="text-sm">Vincula hasta {commercialConfig.proPlan.maxDevices} dispositivos, invita empleados y sincroniza tus pedidos.</p>
@@ -117,9 +118,9 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
       {showTeamBlock && (
         <div className="rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-5">
           <div>
-            <h2 className="text-base font-bold">Dispositivos y equipo</h2>
+            <h2 className="text-base font-bold">{hasCloudRestaurantRecord && role !== 'admin' ? 'Mi equipo' : 'Dispositivos y equipo'}</h2>
             <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
-              Administra tu cuenta, invita meseros, cocina o cajeros y controla qué equipos tienen acceso.
+              {hasCloudRestaurantRecord && role !== 'admin' ? `Perteneces al equipo de ${restaurant.name}. Tu perfil es ${role === 'mesero' ? 'Mesero' : role === 'cocina' ? 'Cocina' : 'Cajero'}. El administrador gestiona la suscripción y los dispositivos.` : 'Administra tu cuenta, invita meseros, cocina o cajeros y controla qué equipos tienen acceso.'}
             </p>
           </div>
 
@@ -136,7 +137,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                       ? 'Correo verificado'
                       : 'Pendiente verificación de correo'}
                   </div>
-                  {firebaseUser.emailVerified && (
+                  {firebaseUser.emailVerified && role === 'admin' && (
                     <div className="text-[11px] font-mono mt-0.5 break-all">
                       Código del negocio: {restaurant.id.startsWith('local_') ? `acct_${firebaseUser.uid}` : restaurant.id}
                       <button type="button" className="ml-2 underline" onClick={async () => {try {await navigator.clipboard.writeText(restaurant.id.startsWith('local_') ? `acct_${firebaseUser.uid}` : restaurant.id); onFeedback('Código copiado.');} catch {onFeedback('No se pudo copiar el código.');}}}>Copiar</button>
@@ -195,7 +196,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                     </p>
                     <button
                       type="button"
-                      onClick={async () => { if (!proAvailable) {setShowPremium(true); return;} try {await createAndMigrateCloudRestaurant();} catch (err) {onFeedback(err instanceof Error ? err.message : 'No se pudo activar la nube.');} }}
+                      onClick={async () => { if (!proAvailable) {setShowPremium(true); return;} try {await createAndMigrateCloudRestaurant();} catch (err) {onFeedback(friendlyError(err, 'No pudimos subir tu restaurante a la nube. Tus datos locales se conservan. Inténtalo nuevamente.'));} }}
                       className="w-full py-2.5 rounded-xl bg-[#F5B82E] hover:bg-[#E5A820] text-[#1E1B18] text-xs font-semibold"
                     >
                       Subir "{restaurant.name}" a la nube
@@ -250,7 +251,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                               await joinWithDeviceLinkCode(joinLinkPayload);
                               onFeedback('Dispositivo vinculado correctamente al restaurante.');
                             } catch (err) {
-                              setJoinError(err instanceof Error ? err.message : 'Error al vincular dispositivo');
+                              setJoinError(friendlyError(err, 'No pudimos vincular este dispositivo. Revisa el código de invitación.'));
                             }
                           }}
                           className="w-full py-2.5 rounded-xl bg-[#1E1B18] text-white text-xs font-semibold"
@@ -282,7 +283,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                             try {
                               await joinRestaurantWithInvite(joinRestId, joinCode);
                             } catch (err) {
-                              setJoinError(err instanceof Error ? err.message : 'Error al unirse');
+                              setJoinError(friendlyError(err, 'No pudimos unirte al restaurante. Verifica la invitación.'));
                             }
                           }}
                           className="w-full py-2.5 rounded-xl bg-[#1E1B18] text-white text-xs font-semibold"
@@ -299,7 +300,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
               {deviceLimitError && (
                 <div className="rounded-xl bg-[#FDECEC] dark:bg-rose-950/35 border border-[#FCA5A5] p-3.5 text-xs text-[#991B1B] dark:text-rose-200 space-y-1">
                   <div className="font-bold">Límite de dispositivos alcanzado ({deviceLimitError.activeCount} / {deviceLimitError.maxDevices})</div>
-                  <div>{deviceLimitError.message}</div>
+                  <div>Solicita al administrador liberar un dispositivo que ya no se utilice.</div>
                 </div>
               )}
 
@@ -327,7 +328,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          try { const inv = await createInvite(inviteRole); setCreatedInvite(inv); } catch (err) {setDeviceActionError(err instanceof Error ? err.message : 'No se pudo crear la invitación.');}
+                          try { const inv = await createInvite(inviteRole); setCreatedInvite(inv); } catch (err) {setDeviceActionError(friendlyError(err, 'No pudimos crear la invitación. Inténtalo nuevamente.'));}
                         }}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F5B82E] text-[#1E1B18] text-xs font-semibold shrink-0"
                       >
@@ -350,7 +351,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                             setDeviceLinkQrDataUrl(qrUrl);
                           } catch (err) {
                             setDeviceActionError(
-                              err instanceof Error ? err.message : 'No se pudo generar el QR.'
+                              friendlyError(err, 'No pudimos crear el código para vincular el dispositivo.')
                             );
                           } finally {
                             setGeneratingQr(false);
@@ -562,9 +563,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                                   );
                                 } catch (err) {
                                   setDeviceActionError(
-                                    err instanceof Error
-                                      ? err.message
-                                      : 'No se pudo actualizar el dispositivo.'
+                                    friendlyError(err, 'No pudimos actualizar el dispositivo. Inténtalo nuevamente.')
                                   );
                                 }
                               }}
@@ -695,7 +694,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
               <div className="space-y-1 text-[11px]">
                 {failedOutboxOps.slice(0, 4).map((op) => (
                   <div key={op.id} className="truncate">
-                    • {op.entityType}/{op.entityId}: {op.permanentReason || op.lastError || 'Error al enviar'}
+                    • {friendlyError(op.permanentReason || op.lastError, 'No pudimos guardar un cambio. Reintenta el envío.')}
                   </div>
                 ))}
               </div>

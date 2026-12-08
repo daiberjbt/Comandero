@@ -1,20 +1,9 @@
 import React from 'react';
+import { friendlyError } from '../utils/userFeedback';
 
 interface State {
   hasError: boolean;
   message: string;
-}
-
-function sanitizeDisplayError(raw: string): string {
-  if (!raw) return 'Error inesperado en la aplicación.';
-  // Avoid displaying serialized internal JSON error payloads or emails/tokens in UI
-  if (raw.trim().startsWith('{')) {
-    return 'Ocurrió un problema de permisos o sincronización al procesar la operación.';
-  }
-  return raw
-    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[correo oculto]')
-    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, '[token oculto]')
-    .slice(0, 220);
 }
 
 export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, State> {
@@ -26,7 +15,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   static getDerivedStateFromError(error: Error): State {
     return {
       hasError: true,
-      message: sanitizeDisplayError(error?.message || ''),
+      message: friendlyError(error, 'Comandero encontró un inconveniente. Recarga la aplicación e inténtalo nuevamente.'),
     };
   }
 
