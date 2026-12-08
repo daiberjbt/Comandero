@@ -682,37 +682,27 @@ service cloud.firestore {
           ((hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) || isPaidBootstrapOwner(restaurantId)) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
-        allow update: if isEmailVerified() &&
-          isValidId(restaurantId) &&
-          isValidId(tableId) &&
-          isValidTableNode(incoming(), restaurantId, tableId) &&
-          incoming().id == existing().id &&
-          incoming().restaurantId == existing().restaurantId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          (
-            (
-              (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'zoneId', 'name', 'number', 'kind', 'shape', 'x', 'y',
-                'width', 'height', 'rotation', 'capacity', 'status',
-                'currentOrderId', 'guestCount', 'occupiedAt', 'deleted', 'version', 'updatedAt'
-              ])
-            ) ||
-            (
-              (isWaiterOnly(restaurantId) || isCashierOnly(restaurantId)) &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'currentOrderId', 'guestCount', 'occupiedAt', 'version', 'updatedAt'
-              ])
-            ) ||
-            (
-              isKitchenOnly(restaurantId) &&
-              incoming().status in ['preparing', 'ready', 'occupied'] &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'version', 'updatedAt'
-              ])
-            )
-          );
+        function validTableUpdate() {
+          let next = request.resource.data;
+          let old = resource.data;
+          let member = memberDoc(restaurantId).data;
+          let changed = next.diff(old).affectedKeys();
+          return member.status == 'active' &&
+            next.id == old.id && next.restaurantId == old.restaurantId &&
+            next.createdAt == old.createdAt && next.updatedAt == request.time &&
+            isValidTableNode(next, restaurantId, tableId) &&
+            ((member.role == 'admin' && changed.hasOnly([
+                'zoneId','name','number','kind','shape','x','y','width','height','rotation','capacity','status',
+                'currentOrderId','guestCount','occupiedAt','deleted','version','updatedAt'
+              ])) ||
+             (member.role in ['mesero','cajero'] && changed.hasOnly([
+                'status','currentOrderId','guestCount','occupiedAt','version','updatedAt'
+              ])) ||
+             (member.role == 'cocina' && next.status in ['preparing','ready','occupied'] &&
+              changed.hasOnly(['status','version','updatedAt'])));
+        }
+        allow update: if isEmailVerified() && isValidId(restaurantId) &&
+          isValidId(tableId) && hasCurrentPro(restaurantId) && validTableUpdate();
         allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(tableId) && (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId));
       }
 
@@ -745,30 +735,29 @@ service cloud.firestore {
       match /orders/{orderId} {
         allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(orderId) && isOperationalStaff(restaurantId);
         allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && isOperationalStaff(restaurantId);
+        function canCreateOperationalOrder(data) {
+          let member = memberDoc(restaurantId).data;
+          return member.status == 'active' &&
+            (member.role in ['admin','cajero'] ||
+              (member.role == 'mesero' &&
+               data.status in ['open','pending','preparing','ready','delivered'] &&
+               data.discount == 0 && data.tip == 0 && data.paidAmount == 0 &&
+               data.payments.size() == 0));
+        }
         allow create: if isEmailVerified() &&
-          isValidId(restaurantId) &&
-          isValidId(orderId) &&
-          isValidOrder(incoming(), restaurantId, orderId) &&
-          (isWaiterOrCashierOrAdmin(restaurantId) || isPaidBootstrapOwner(restaurantId)) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          (
-            isPaidBootstrapOwner(restaurantId) || isCashierOrAdmin(restaurantId) ||
-            (
-              isWaiterOnly(restaurantId) &&
-              incoming().status in ['open', 'pending', 'preparing', 'ready', 'delivered'] &&
-              incoming().discount == 0 &&
-              incoming().tip == 0 &&
-              incoming().paidAmount == 0 &&
-              incoming().payments.size() == 0
-            )
-          );
+          isValidId(restaurantId) && isValidId(orderId) &&
+          hasCurrentPro(restaurantId) &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time &&
+          isValidOrder(request.resource.data, restaurantId, orderId) &&
+          (isPaidBootstrapOwner(restaurantId) || canCreateOperationalOrder(request.resource.data));
         function validOrderUpdate() {
           let old = resource.data;
           let next = request.resource.data;
           let changed = next.diff(old).affectedKeys();
-          let role = memberRole(restaurantId);
-          return isEmailVerified() &&
+          let member = memberDoc(restaurantId).data;
+          let role = member.role;
+          return member.status == 'active' &&
           isValidId(restaurantId) &&
           isValidId(orderId) &&
           !(old.status in ['paid', 'cancelled']) &&
@@ -826,7 +815,7 @@ service cloud.firestore {
             )
           );
         }
-        allow update: if isEmailVerified() && isOperationalStaff(restaurantId) && validOrderUpdate();
+        allow update: if isEmailVerified() && hasCurrentPro(restaurantId) && validOrderUpdate();
         allow delete: if false;
 
         match /adjustments/{adjustmentId} {
