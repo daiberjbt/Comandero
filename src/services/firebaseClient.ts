@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { initializeAuth, browserSessionPersistence, browserPopupRedirectResolver } from 'firebase/auth';
+import { initializeAuth, browserSessionPersistence, browserLocalPersistence, browserPopupRedirectResolver } from 'firebase/auth';
 import {
   getFirestore,
   initializeFirestore,
@@ -8,7 +8,8 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const installedMode = typeof window !== 'undefined' && (window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: window-controls-overlay)').matches || (navigator as Navigator & {standalone?: boolean}).standalone === true);
+const app = installedMode ? initializeApp(firebaseConfig, 'comandero-installed') : initializeApp(firebaseConfig);
 
 function createFirestoreClient(): Firestore {
   const canUsePersistentCache =
@@ -33,7 +34,7 @@ function createFirestoreClient(): Firestore {
 }
 
 export const db = createFirestoreClient();
-export const auth = initializeAuth(app, { persistence: browserSessionPersistence, popupRedirectResolver: browserPopupRedirectResolver });
+export const auth = initializeAuth(app, { persistence: installedMode ? browserLocalPersistence : browserSessionPersistence, popupRedirectResolver: browserPopupRedirectResolver });
 
 export enum OperationType {
   CREATE = 'create',

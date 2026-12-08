@@ -513,6 +513,7 @@ export const SettingsView: React.FC<{
       {/* 3. Dispositivos y equipo */}
       {showSection('dispositivos_equipo') && (
         <CloudSyncSection
+          onOpenPlans={() => setActiveSection('plan_publicidad')}
           mode="team"
           onOpenSignOutWarning={() => setSignOutWarning(true)}
           onFeedback={setBackupFeedback}
@@ -522,6 +523,7 @@ export const SettingsView: React.FC<{
       {/* 4. Sincronización */}
       {showSection('sincronizacion') && (
         <CloudSyncSection
+          onOpenPlans={() => setActiveSection('plan_publicidad')}
           mode="sync"
           onOpenSignOutWarning={() => setSignOutWarning(true)}
           onFeedback={setBackupFeedback}

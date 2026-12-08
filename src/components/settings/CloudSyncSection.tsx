@@ -29,18 +29,20 @@ import {
   subscribeFirebaseMetrics,
 } from '../../services/firebaseMetrics';
 import type { DeviceLinkRecord, RestaurantInvitation, UserRole } from '../../types/models';
-import { formatDateTimeCO } from '../../utils/currency';
+import { formatDateTimeCO, formatCOP } from '../../utils/currency';
 
 interface CloudSyncSectionProps {
   mode?: 'all' | 'team' | 'sync';
   onOpenSignOutWarning: () => void;
   onFeedback: (msg: string) => void;
+  onOpenPlans: () => void;
 }
 
 export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
   mode = 'all',
   onOpenSignOutWarning,
   onFeedback,
+  onOpenPlans,
 }) => {
   const {
     restaurant,
@@ -56,6 +58,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
     invitations,
     devices,
     entitlement,
+    commercialConfig,
     deviceLimitError,
     syncBlockedByPlanReason,
     signOutCloud,
@@ -91,6 +94,8 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
   const [retryingFailed, setRetryingFailed] = useState(false);
   const [deviceActionError, setDeviceActionError] = useState('');
 
+  const proAvailable = entitlement.proSyncActive && !entitlement.proExpired;
+  const [showPremium, setShowPremium] = useState(false);
   const avgSyncMs =
     metrics.syncRunsCount > 0 ? Math.round(metrics.totalSyncDurationMs / metrics.syncRunsCount) : 0;
 
@@ -100,6 +105,15 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
 
   return (
     <div className="space-y-6">
+      {showPremium && <div role="dialog" aria-modal="true" aria-label="Función premium" className="fixed inset-0 z-[70] bg-black/50 flex items-center justify-center p-4">
+        <div className="w-full max-w-sm rounded-2xl bg-[#FAF7F2] dark:bg-[#201D1A] p-5 space-y-3 shadow-xl">
+          <h3 className="font-bold">Función exclusiva de Plan Pro</h3>
+          <p className="text-sm">Vincula hasta {commercialConfig.proPlan.maxDevices} dispositivos, invita empleados y sincroniza tus pedidos.</p>
+          <div className="rounded-xl border p-3 text-sm"><strong>{commercialConfig.proPlan.name} · {formatCOP(commercialConfig.proPlan.monthlyPriceCop)}/mes</strong><p>El plan Local Sin Anuncios ({formatCOP(commercialConfig.localAdFreePlan.priceCop)}, pago único) no incluye sincronización.</p></div>
+          <button type="button" onClick={() => {setShowPremium(false); onOpenPlans();}} className="w-full rounded-xl bg-[#FFD768] text-[#1C1917] py-2 font-bold">Ver planes y activar</button>
+          <button type="button" onClick={() => setShowPremium(false)} className="w-full rounded-xl border py-2 text-sm">Seguir usando mi plan</button>
+        </div>
+      </div>}
       {showTeamBlock && (
         <div className="rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-5">
           <div>
@@ -122,9 +136,10 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                       ? 'Correo verificado'
                       : 'Pendiente verificación de correo'}
                   </div>
-                  {hasCloudRestaurantRecord && (
-                    <div className="text-[11px] font-mono mt-0.5 text-[#9A6B06]">
-                      Código del negocio: {restaurant.id}
+                  {firebaseUser.emailVerified && (
+                    <div className="text-[11px] font-mono mt-0.5 break-all">
+                      Código del negocio: {restaurant.id.startsWith('local_') ? `acct_${firebaseUser.uid}` : restaurant.id}
+                      <button type="button" className="ml-2 underline" onClick={async () => {try {await navigator.clipboard.writeText(restaurant.id.startsWith('local_') ? `acct_${firebaseUser.uid}` : restaurant.id); onFeedback('Código copiado.');} catch {onFeedback('No se pudo copiar el código.');}}}>Copiar</button>
                     </div>
                   )}
                 </div>
@@ -180,7 +195,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                     </p>
                     <button
                       type="button"
-                      onClick={() => createAndMigrateCloudRestaurant()}
+                      onClick={async () => { if (!proAvailable) {setShowPremium(true); return;} try {await createAndMigrateCloudRestaurant();} catch (err) {onFeedback(err instanceof Error ? err.message : 'No se pudo activar la nube.');} }}
                       className="w-full py-2.5 rounded-xl bg-[#F5B82E] hover:bg-[#E5A820] text-[#1E1B18] text-xs font-semibold"
                     >
                       Subir "{restaurant.name}" a la nube
@@ -288,8 +303,9 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                 </div>
               )}
 
+              {!proAvailable && role === 'admin' && <button type="button" onClick={() => setShowPremium(true)} className="w-full rounded-xl border border-[#E7DFD1] p-3 text-sm font-semibold text-left">Invitar empleados o vincular otro dispositivo · Plan Pro</button>}
               {/* Team Invitations & Role Management (Admin) */}
-              {isCloudLinked && role === 'admin' && (
+              {isCloudLinked && role === 'admin' && proAvailable && (
                 <div className="rounded-xl border border-[#E7DFD1] dark:border-[#35302A] p-4 space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="font-semibold text-sm flex items-center gap-2">
@@ -311,8 +327,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          const inv = await createInvite(inviteRole);
-                          setCreatedInvite(inv);
+                          try { const inv = await createInvite(inviteRole); setCreatedInvite(inv); } catch (err) {setDeviceActionError(err instanceof Error ? err.message : 'No se pudo crear la invitación.');}
                         }}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F5B82E] text-[#1E1B18] text-xs font-semibold shrink-0"
                       >
