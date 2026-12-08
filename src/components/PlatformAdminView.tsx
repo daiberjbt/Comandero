@@ -932,6 +932,23 @@ export const PlatformAdminView: React.FC<{
             </div>
           </div>
 
+          <section className="pt-3 border-t border-[#EFE9DF] dark:border-[#35302A] space-y-3">
+            <h3 className="font-bold">Seguridad de sesiones</h3>
+            <p className="text-xs text-[#625B53] dark:text-[#A8A095]">Una sesión por usuario en todos los planes. Los cambios de equipo requieren confirmación y conservan los datos locales. Los ajustes se aplican a nuevas autorizaciones.</p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {([
+                ['sessionFreeOfflineHours','Horas offline · Gratuito',24,24],
+                ['sessionPaidOfflineHours','Horas offline · Planes de pago',72,72],
+                ['sessionTransfersPerDay','Transferencias cada 24 horas',2,2],
+              ] as const).map(([key,label,fallback,max])=>(
+                <div key={key}>
+                  <label htmlFor={key} className="font-semibold block mb-1">{label}</label>
+                  <input id={key} type="number" min={1} max={max} step={1} value={cfgDraft[key]??fallback} onChange={e=>setCfgDraft({...cfgDraft,[key]:Math.max(1,Math.min(max,Math.round(Number(e.target.value)||1)))})} className="w-full px-3 py-2 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]"/>
+                </div>
+              ))}
+            </div>
+          </section>
+
           <div className="pt-3 border-t border-[#EFE9DF] dark:border-[#35302A] space-y-2.5">
             <div className="font-bold flex items-center gap-1.5">
               <Tag className="w-3.5 h-3.5 text-[#D99B16]" />

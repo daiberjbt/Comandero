@@ -29,6 +29,7 @@ const TEST_ENTITLEMENT_SECRET = 'phase5_entitlement_secret_at_least_32_bytes_lon
 const TEST_ACTIVATION_SECRET = 'phase5_activation_secret_key_for_hmac';
 
 async function startPhase5Server() {
+  const sessionEpoch=Math.floor(Date.now()/1000)-100;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'comandero-p5-'));
   const storePath = path.join(tmpDir, 'entitlements.json');
   const licensingStorePath = path.join(tmpDir, 'licensing-store.json');
@@ -64,6 +65,8 @@ async function startPhase5Server() {
     rateLimitCheckMax: 100,
     rateLimitWindowMs: 60_000,
     verifyIdTokenFn: async (token) => {
+      if (/^session_alice_[1234]$/.test(token)) return {uid:'session_alice',emailVerified:true,authTimeSec:sessionEpoch+Number(token.slice(-1))};
+      if (token === 'session_bob') return {uid:'session_bob',emailVerified:true,authTimeSec:sessionEpoch};
       if (token === 'token_platform') return { uid: 'u_platform', emailVerified: true };
       if (token === 'token_admin_1') return { uid: 'u_admin_1', emailVerified: true };
       if (token === 'token_admin_2') return { uid: 'u_admin_2', emailVerified: true };
@@ -670,4 +673,27 @@ test('Gratis no puede emitir códigos QR de vinculación directamente por API', 
   });
   assert.equal(res.status,403);
   assert.equal((await res.json()).code,'pro_required');
+});
+
+test('Session API: confirmed transfers, signed leases, independent accounts and rolling limit',async()=>{
+ const request=async(token:string,route:string,body:Record<string,unknown>)=>{
+   const response=await fetch(srv.baseUrl+'/api/session/'+route,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
+   return {status:response.status,data:await response.json()};
+ };
+ const first=await request('session_alice_1','authorize',{deviceId:'dev_a'});
+ assert.equal(first.status,200);
+ const [payload,sig]=first.data.token.split('.');
+ const lease=JSON.parse(Buffer.from(payload,'base64url').toString());
+ assert.equal(lease.uid,'session_alice');assert.equal(lease.deviceId,'dev_a');assert.equal(lease.generation,1);
+ assert.equal(lease.expiresAtMs-lease.issuedAtMs,86400000);
+ assert.equal(crypto.verify('sha256',Buffer.from(payload),{key:crypto.createPublicKey({key:first.data.signingPublicKey.publicJwk,format:'jwk'}),dsaEncoding:'ieee-p1363'},Buffer.from(sig,'base64url')),true);
+ const bob=await request('session_bob','authorize',{deviceId:'dev_bob'});assert.equal(bob.status,200);
+ const conflict=await request('session_alice_2','authorize',{deviceId:'dev_b'});assert.equal(conflict.status,409);assert.equal(conflict.data.code,'session_conflict');
+ const second=await request('session_alice_2','authorize',{deviceId:'dev_b',confirmGeneration:1});assert.equal(second.status,200);
+ assert.equal((await request('session_alice_1','status',{deviceId:'dev_a',generation:1})).data.current,false);
+ assert.equal((await request('session_alice_2','status',{deviceId:'dev_b',generation:2})).data.current,true);
+ assert.equal((await request('session_bob','status',{deviceId:'dev_bob',generation:1})).data.current,true);
+ const third=await request('session_alice_3','authorize',{deviceId:'dev_a',confirmGeneration:2});assert.equal(third.status,200);
+ const denied=await request('session_alice_4','authorize',{deviceId:'dev_c',confirmGeneration:3});assert.equal(denied.status,409);assert.equal(denied.data.code,'transfer_limit');
+ assert.equal((await request('session_alice_3','status',{deviceId:'dev_a',generation:3})).data.current,true);
 });

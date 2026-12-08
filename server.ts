@@ -1,3 +1,4 @@
+import { decideSession, transferDeviceSlot } from './server/sessionPolicy.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -47,6 +48,7 @@ const DEFAULT_NEQUI_QR_URL = '/assets/nequi-qr.jpg';
 export interface VerifiedAuthUser {
   uid: string;
   emailVerified: boolean;
+  authTimeSec?: number;
 }
 
 export interface MembershipRecord {
@@ -167,6 +169,7 @@ export async function verifyFirebaseIdToken(
     payload.exp <= nowSec ||
     typeof payload.iat !== 'number' ||
     payload.iat > nowSec + 300 ||
+    typeof payload.auth_time !== 'number' || !Number.isSafeInteger(payload.auth_time) || payload.auth_time <= 0 || payload.auth_time > nowSec + 300 ||
     payload.email_verified !== true
   ) {
     return null;
@@ -187,6 +190,7 @@ export async function verifyFirebaseIdToken(
     return {
       uid: payload.sub,
       emailVerified: true,
+      authTimeSec: payload.auth_time,
     };
   } catch {
     return null;
@@ -664,6 +668,73 @@ export function createServerApp(options?: ServerAppOptions): Express {
   }
 
   // ==========================================================
+  // Account-wide session lease, independent of the restaurant's device quota.
+  routePost('/api/session/authorize', safe(async (req: Request, res: Response) => {
+    const ctx = await authenticateCaller(req, res);
+    if (!ctx) return;
+    const { uid,authTimeSec } = ctx.user;
+    if(!Number.isSafeInteger(authTimeSec)||!authTimeSec){res.status(401).json({ok:false,error:'Inicia sesión nuevamente.'});return;}
+    const limit = checkLimiter('session:' + uid);
+    if (!limit.allowed) { res.status(429).json({ok:false,error:'Demasiadas solicitudes de sesión.'}); return; }
+    const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : '';
+    const accountId = 'acct_' + uid;
+    const restaurantId = typeof req.body?.restaurantId === 'string' ? req.body.restaurantId : accountId;
+    const confirmGeneration = req.body?.confirmGeneration;
+    if (!ID_PATTERN.test(accountId) || !ID_PATTERN.test(deviceId) || !ID_PATTERN.test(restaurantId) ||
+        (confirmGeneration !== undefined && (!Number.isSafeInteger(confirmGeneration) || confirmGeneration < 1))) {
+      res.status(400).json({ok:false,error:'Datos de sesión inválidos.'}); return;
+    }
+    const member = restaurantId !== accountId ? await fetchMembershipFn(restaurantId, uid, ctx.idToken) : {status:'active',role:'admin'} as const;
+    if (!member || member.status !== 'active') {res.status(403).json({ok:false,error:'Membresía inválida.'});return;}
+    const nowMs = Date.now();
+    const outcome = await mutateCommercial({restaurantId,accountId}, ({store},save) => {
+      const account = getOrCreateRestaurantBilling(store,accountId,{ownerUid:uid});
+      const billing = store.restaurants[restaurantId];
+      const tier = billing && !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs ? 'pro' : billing?.adFreePermanent ? 'local_ad_free' : 'free';
+      const previous = account.accountSession;
+      const config=normalizeCommercialConfig(store.commercialConfig);
+      const decision = decideSession({uid,deviceId,nowMs,tier,previous,confirmGeneration,authTimeSec,policy:{freeOfflineHours:config.sessionFreeOfflineHours??24,paidOfflineHours:config.sessionPaidOfflineHours??72,transfersPerDay:config.sessionTransfersPerDay??2}});
+      if (!decision.ok) return {...decision,generation:previous?.generation};
+      if (billing && (restaurantId !== accountId || Object.keys(billing.devices).length > 0)) {
+        const maxDevices=tier==='pro'?Math.min(5,computeRestaurantMaxDevices(billing,store.commercialConfig,nowMs)):1;
+        const next=transferDeviceSlot(billing.devices,uid,deviceId,{id:deviceId,restaurantId,uid,userName:'Usuario',role:member.role,deviceLabel:'Dispositivo web',status:'active',lastSeenAtMs:nowMs,updatedAtMs:nowMs},maxDevices);
+        if(!next)return {ok:false as const,code:'device_slot_unavailable',generation:previous?.generation};
+        billing.devices=next;billing.updatedAtMs=nowMs;
+      }
+      if(previous?.restaurantId&&previous.restaurantId!==restaurantId){
+        const old=store.restaurants[previous.restaurantId];
+        if(old){for(const [id,d] of Object.entries(old.devices))if(d.uid===uid&&d.status==='active')delete old.devices[id];old.updatedAtMs=nowMs;}
+      }
+      decision.session.restaurantId=restaurantId;
+      account.accountSession=decision.session;
+      account.updatedAtMs=nowMs;
+      save();
+      return decision;
+    });
+    if (!outcome.ok) {res.status(409).json(outcome);return;}
+    const {transfers: _transfers,...lease}=outcome.session;
+    const encoded=Buffer.from(JSON.stringify({...lease,kind:'comandero-session-v1',keyId:signingKeys.keyId}),'utf8').toString('base64url');
+    const signature=crypto.sign('sha256',Buffer.from(encoded,'utf8'),{key:signingKeys.privatePem,dsaEncoding:'ieee-p1363'}).toString('base64url');
+    res.json({ok:true,token:encoded+'.'+signature,serverTimeMs:nowMs,signingPublicKey:{keyId:signingKeys.keyId,publicJwk:signingKeys.publicJwk}});
+  }));
+
+  // Read-only check: never transfers a session or extends an offline lease.
+  routePost('/api/session/status', safe(async (req: Request,res: Response) => {
+    const ctx=await authenticateCaller(req,res);
+    if(!ctx)return;
+    const uid=ctx.user.uid;
+    const limit=checkLimiter('session-status:'+uid);
+    if(!limit.allowed){res.status(429).json({ok:false});return;}
+    const deviceId=typeof req.body?.deviceId==='string'?req.body.deviceId:'';
+    const generation=req.body?.generation;
+    const accountId='acct_'+uid;
+    if(!ID_PATTERN.test(accountId)||!ID_PATTERN.test(deviceId)||!Number.isSafeInteger(generation)||generation<1){res.status(400).json({ok:false});return;}
+    const {store}=await readCommercial({restaurantId:accountId});
+    const session=store.restaurants[accountId]?.accountSession;
+    const current=Boolean(session&&session.uid===uid&&session.deviceId===deviceId&&session.generation===generation&&session.authTimeSec===ctx.user.authTimeSec);
+    res.json({ok:true,current});
+  }));
+
   // PUBLIC CONFIG (Never exposes signing private key or secrets)
   // ==========================================================
   routeGet('/api/licensing/public-config', safe(async (_req: Request, res: Response) => {
@@ -1204,7 +1275,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const outcome = await mutateCommercial({ restaurantId }, ({ store, legacy }, save) => {
+    const accountId='acct_'+authCtx.user.uid;
+    const outcome = await mutateCommercial({ restaurantId, accountId }, ({ store, legacy }, save) => {
+      const session=store.restaurants[accountId]?.accountSession;
+      if(session && (session.deviceId!==deviceId || session.expiresAtMs<=nowMs || session.authTimeSec!==authCtx.user.authTimeSec)){
+        return {ok:false as const,reason:'session_mismatch' as const,maxDevices:1};
+      }
       syncLegacyRecordIntoLicensing(store, legacy, restaurantId, restaurantName);
       const billing = getOrCreateRestaurantBilling(store, restaurantId, {
         name: restaurantName || undefined,
@@ -1255,6 +1331,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
     });
 
     if (!outcome.ok) {
+      if(outcome.reason==='session_mismatch'){
+        res.status(409).json({ok:false,code:'session_mismatch',error:'Valida o transfiere tu sesión antes de autorizar este equipo.'});return;
+      }
       if (outcome.reason === 'device_revoked') {
         res.status(403).json({
           ok: false,
@@ -1476,7 +1555,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const result = await mutateCommercial({ link: rawLink }, ({ store, legacy }, save) => {
+    const accountId='acct_'+authCtx.user.uid;
+    const result = await mutateCommercial({ link: rawLink, accountId }, ({ store, legacy }, save) => {
+      const session=store.restaurants[accountId]?.accountSession;
+      if(session&&(session.deviceId!==deviceId||session.expiresAtMs<=nowMs||session.authTimeSec!==authCtx.user.authTimeSec)){
+        return {ok:false as const,status:409,error:'Valida o transfiere tu sesión antes de vincular este equipo.'};
+      }
       const link = Object.hasOwn(store.deviceLinkCodes, rawLink)
         ? store.deviceLinkCodes[rawLink]
         : undefined;
@@ -1508,7 +1592,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const existingDev = Object.hasOwn(billing.devices, deviceId)
         ? billing.devices[deviceId]
         : undefined;
-      if (existingDev && existingDev.uid !== authCtx.user.uid) {
+      if (existingDev && (existingDev.uid !== authCtx.user.uid || existingDev.status === 'revoked')) {
         return {
           ok: false as const,
           status: 403,

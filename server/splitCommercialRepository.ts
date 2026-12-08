@@ -2,8 +2,8 @@ import { CommercialUnavailable, runtimeTokenProvider, type CommercialState } fro
 import { sha256Hex, normalizeCodeInput, type StoredLicenseCode, type StoredDeviceLinkCode } from './licensingStore.ts';
 
 class TransactionConflict extends Error {}
-export type CommercialScope = { restaurantId?: string; code?: string; codeId?: string; link?: string; overview?: boolean };
-type Doc = { name: string; fields?: { authorizedDevices?: { mapValue: { fields: Record<string,{stringValue:string}> } }; payload?: { stringValue?: string }; sortMs?: { integerValue: string }; expiresAtMs?: { integerValue: string }; proExpiresAtMs?: { integerValue: string }; proRevoked?: { booleanValue: boolean } }; updateTime?: string };
+export type CommercialScope = { restaurantId?: string; accountId?: string; code?: string; codeId?: string; link?: string; overview?: boolean };
+type Doc = { name: string; fields?: { generation?: { integerValue: string }; authTimeSec?: { integerValue: string }; sessionAuthTimeSec?: { integerValue: string }; sessionExpiresAtMs?: { integerValue: string }; authorizedDevices?: { mapValue: { fields: Record<string,{stringValue:string}> } }; payload?: { stringValue?: string }; sortMs?: { integerValue: string }; expiresAtMs?: { integerValue: string }; proExpiresAtMs?: { integerValue: string }; proRevoked?: { booleanValue: boolean } }; updateTime?: string };
 type Write = { update?: Doc; delete?: string; currentDocument?: { exists: boolean } };
 type State = CommercialState;
 type Records = Map<string, string>;
@@ -120,6 +120,13 @@ export class SplitCommercialRepository {
     if (scope.link) {
       const raw = await read(entry('links', linkId(scope.link)));
       if (raw) restaurantId = (parse(raw) as StoredDeviceLinkCode).restaurantId;
+    }
+    if (scope.accountId) {
+      const raw = await read(entry('restaurants', scope.accountId));
+      const previousRestaurant = raw ? (parse(raw).accountSession?.restaurantId as string | undefined) : undefined;
+      if (previousRestaurant && previousRestaurant !== restaurantId && previousRestaurant !== scope.accountId) {
+        await read(entry('restaurants', previousRestaurant));
+      }
     }
     if (restaurantId) {
       await read(entry('restaurants', restaurantId));
@@ -267,9 +274,21 @@ export function splitFirestoreTransport(project: string, database: string, token
     },
     async commit(tx, changes) {
       const writes: Write[] = changes.map(c => c.payload === null ? { delete: prefix + '/' + c.path } : {
-        update: { name: prefix + '/' + c.path, fields: { payload: { stringValue: c.payload }, ...(c.path.includes('/links/') ? { expiresAtMs: { integerValue: String(Math.trunc(parse(c.payload).expiresAtMs)) } } : {}), ...(c.path.startsWith(ROOT + '/config/restaurants/') ? { proExpiresAtMs: { integerValue: String(Math.max(0, Math.trunc(parse(c.payload).proExpiresAtMs || 0))) }, proRevoked: { booleanValue: parse(c.payload).proRevoked === true }, authorizedDevices: { mapValue: { fields: Object.fromEntries(Object.entries(parse(c.payload).devices || {}).filter(([,d]:[string,any]) => d.status === 'active').map(([id,d]:[string,any]) => [id,{stringValue:String(d.uid)}])) } } } : {}) } },
+        update: { name: prefix + '/' + c.path, fields: { payload: { stringValue: c.payload }, ...(c.path.includes('/links/') ? { expiresAtMs: { integerValue: String(Math.trunc(parse(c.payload).expiresAtMs)) } } : {}), ...(c.path.startsWith(ROOT + '/config/restaurants/') ? { proExpiresAtMs: { integerValue: String(Math.max(0, Math.trunc(parse(c.payload).proExpiresAtMs || 0))) }, proRevoked: { booleanValue: parse(c.payload).proRevoked === true }, ...(Number.isSafeInteger(parse(c.payload).accountSession?.authTimeSec) ? {sessionAuthTimeSec:{integerValue:String(parse(c.payload).accountSession.authTimeSec)},sessionExpiresAtMs:{integerValue:String(parse(c.payload).accountSession.expiresAtMs)}} : {}), authorizedDevices: { mapValue: { fields: Object.fromEntries(Object.entries(parse(c.payload).devices || {}).filter(([,d]:[string,any]) => d.status === 'active').map(([id,d]:[string,any]) => [id,{stringValue:String(d.uid)}])) } } } : {}) } },
         ...(c.create ? { currentDocument: { exists: false } } : {}),
       });
+      // Minimal owner-only notification projection; committed atomically with the private account record.
+      for (const change of changes) {
+        if (!change.path.startsWith(ROOT + '/config/restaurants/acct_') || change.payload === null) continue;
+        const session = parse(change.payload).accountSession;
+        if (!session || !Number.isSafeInteger(session.authTimeSec)) continue;
+        if (change.path !== entry('restaurants','acct_'+session.uid)) throw new CommercialUnavailable();
+        writes.push({update:{name:prefix+'/accountSessions/'+checked(session.uid),fields:{
+          generation:{integerValue:String(session.generation)},
+          authTimeSec:{integerValue:String(session.authTimeSec)},
+          expiresAtMs:{integerValue:String(session.expiresAtMs)},
+        }}});
+      }
       if (Buffer.byteLength(JSON.stringify(writes)) > 8_000_000) throw new CommercialUnavailable();
       const res = await call(root + ':commit', { writes, ...(tx ? { transaction: tx } : {}) });
       if (res.ok) return true;

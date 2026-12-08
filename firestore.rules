@@ -10,6 +10,12 @@ service cloud.firestore {
     // =========================================================
     // GLOBAL HARDENED PRIMITIVES
     // =========================================================
+    // Minimal notification only: no commercial payload or device identifier is exposed.
+    match /accountSessions/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid && request.auth.token.email_verified == true;
+      allow list, create, update, delete: if false;
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -32,16 +38,28 @@ service cloud.firestore {
 
     // Platform administrator verified exclusively via protected server/admin registry doc
     function isPlatformAdmin() {
-      return isEmailVerified() &&
+      return isEmailVerified() && hasCurrentAccountSession() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'platform_admin' &&
         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'active';
     }
 
+    // During migration, accounts without an enrolled session retain legacy access.
+    // Once enrolled, only the Firebase authentication epoch certified by the server is valid.
+    function hasCurrentAccountSession() {
+      let accountId = 'acct_' + request.auth.uid;
+      let accountPath = /databases/$(database)/documents/_platformCommercialV2/config/restaurants/$(accountId);
+      return !exists(accountPath) ||
+        !('sessionAuthTimeSec' in get(accountPath).data) ||
+        (request.auth.token.auth_time == get(accountPath).data.sessionAuthTimeSec &&
+         get(accountPath).data.sessionExpiresAtMs is int &&
+         get(accountPath).data.sessionExpiresAtMs > request.time.toMillis());
+    }
+
     // Commercial state is written only by the trusted backend. The JSON payload is never readable by clients.
     function hasCurrentPro(restaurantId) {
       let billing = get(/databases/$(database)/documents/_platformCommercialV2/config/restaurants/$(restaurantId));
-      return billing.data.proRevoked == false &&
+      return isEmailVerified() && hasCurrentAccountSession() && billing.data.proRevoked == false &&
         billing.data.proExpiresAtMs is int &&
         billing.data.proExpiresAtMs > request.time.toMillis();
     }
@@ -56,7 +74,7 @@ service cloud.firestore {
     }
 
     function isActiveMember(restaurantId) {
-      return isEmailVerified() &&
+      return isEmailVerified() && hasCurrentAccountSession() &&
         exists(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(request.auth.uid)) &&
         memberDoc(restaurantId).data.status == 'active';
     }

@@ -1,3 +1,4 @@
+import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
@@ -184,6 +185,8 @@ interface ComanderoContextValue {
   deviceLimitError: { activeCount: number; maxDevices: number; message: string } | null;
   syncBlockedByPlanReason: string;
   revocationNotice: string;
+  accountSession: SessionResult;
+  transferAccountSession: () => Promise<void>;
   needsOnboarding: boolean;
 
   dismissRevocationNotice: () => void;
@@ -319,6 +322,11 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     message: string;
   } | null>(null);
   const [revocationNotice, setRevocationNotice] = useState('');
+  const [accountSession, setAccountSession] = useState<SessionResult>({mode:'blocked'});
+  const accountSessionRef = useRef<SessionResult>({mode:'blocked'});
+  const sessionBusyRef = useRef(false);
+  const setSession = useCallback((next:SessionResult) => {accountSessionRef.current=next;setAccountSession(next);},[]);
+  const assertNewOrderSession = useCallback(() => {const s=accountSessionRef.current;if(s.mode!=='active'||!s.expiresAtMs||Date.now()>=s.expiresAtMs)throw new Error('Conéctate a internet para validar tu sesión antes de crear nuevos pedidos.');},[]);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [canDismissOnboarding, setCanDismissOnboarding] = useState(false);
 
@@ -391,7 +399,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return '';
   }, [hasCloudRestaurantRecord, deviceLimitError, entitlement]);
 
-  const effectiveCloudSyncEnabled = Boolean(isCloudLinked && entitlement.proSyncActive && !syncBlockedByPlanReason);
+  const effectiveCloudSyncEnabled = Boolean(isCloudLinked && entitlement.proSyncActive && !syncBlockedByPlanReason && accountSession.mode==='active');
 
   // Strict RBAC: once linked to cloud or signed in to a non-local restaurant, NEVER allow localRole escalation
   const role: UserRole =
@@ -715,6 +723,15 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
           return true;
         }
+        if(verified.reason==='access_unverified'){
+          // A replaced/expired session is not a membership revocation. Preserve IndexedDB and the cloud link.
+          const cachedRole=await getMeta<UserRole|null>(`cachedCloudRole::${user.uid}`,null);
+          setCloudRestaurantId(info.restaurantId);
+          setCloudRole(cachedRole);
+          await switchActiveTenantContext(info.restaurantId);
+          await reloadFromIndexedDb(info.restaurantId,user.uid);
+          return true;
+        }
         await handleAccessRevoked(
           info.restaurantId,
           user.uid,
@@ -773,6 +790,96 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
     return () => unsub();
   }, [hydrateCloudSessionForUser, reloadFromIndexedDb]);
+
+  const refreshAccountSession = useCallback(async (confirmGeneration?:number) => {
+    const user=auth.currentUser;
+    if(!user?.emailVerified||sessionBusyRef.current)return;
+    sessionBusyRef.current=true;
+    try {
+      const dev=await getOrCreateDeviceId();
+      const rest=restaurantIdRef.current;
+      const result=await authorizeSession(user,dev,rest&&!rest.startsWith('local_')?rest:'acct_'+user.uid,confirmGeneration);
+      if(auth.currentUser?.uid!==user.uid)return;
+      // Rehydrate verified membership and license after explicit transfer before enabling sync.
+      if(result.mode==='active'&&confirmGeneration!==undefined){
+        activeSyncScopeRef.current='';
+        setSession({mode:'blocked'});
+        try{
+          await hydrateCloudSessionForUser(user,true);
+        }catch{
+          if(auth.currentUser?.uid===user.uid)setSession({mode:'unavailable'});
+          return;
+        }
+        if(auth.currentUser?.uid!==user.uid)return;
+      }
+      setSession(result);
+      if(result.mode==='replaced'){
+        activeSyncScopeRef.current='';
+        window.sessionStorage.setItem('comandero-session-notice','Tu sesión se cerró porque abriste Comandero en otro dispositivo.');
+        await signOut(auth);
+      }
+    } finally {sessionBusyRef.current=false;}
+  },[setSession,hydrateCloudSessionForUser]);
+  const transferAccountSession=useCallback(async()=>{const generation=accountSessionRef.current.generation;if(generation!==undefined)await refreshAccountSession(generation);},[refreshAccountSession]);
+  // The local expiry timer never reads Firestore. Renew only when a lease is nearly expired.
+  useEffect(()=>{
+    if(!firebaseUser?.emailVerified||!authReady){setSession({mode:'blocked'});return;}
+    const user=firebaseUser;
+    void refreshAccountSession();
+    const reconnect=()=>{const s=accountSessionRef.current;if(!['conflict','limit','reauthenticate','slot_unavailable','replaced'].includes(s.mode))void refreshAccountSession();};
+    const tick=async()=>{
+      if(sessionBusyRef.current||auth.currentUser?.uid!==user.uid)return;
+      const current=accountSessionRef.current;
+      if(current.mode!=='active'&&current.mode!=='finish_only')return;
+      try{
+        const id=await getOrCreateDeviceId();
+        const local=await checkOfflineSession(user.uid,id);
+        if(auth.currentUser?.uid!==user.uid||sessionBusyRef.current||accountSessionRef.current.generation!==current.generation)return;
+        setSession(local);
+        if(navigator.onLine&&local.expiresAtMs!==undefined&&local.expiresAtMs-Date.now()<=15*60000)void refreshAccountSession();
+      }catch{/* preserve verified local state during transient storage failures */}
+    };
+    const timer=window.setInterval(()=>void tick(),30000);
+    window.addEventListener('online',reconnect);
+    const focus=()=>void tick();
+    window.addEventListener('focus',focus);
+    return()=>{window.clearInterval(timer);window.removeEventListener('online',reconnect);window.removeEventListener('focus',focus);};
+  },[firebaseUser,authReady,restaurant.id,refreshAccountSession,setSession]);
+
+  // A single owner-only listener replaces periodic server reads. If unavailable,
+  // use a bounded five-minute status fallback, not a lease renewal.
+  useEffect(()=>{
+    const user=firebaseUser;
+    const generation=accountSession.generation;
+    if(!user?.emailVerified||!authReady||!isOnline||generation===undefined||!['active','finish_only'].includes(accountSession.mode))return;
+    let disposed=false;
+    let fallback:number|undefined;
+    let replacing=false;
+    const replaced=async()=>{
+      if(disposed||replacing||auth.currentUser?.uid!==user.uid||accountSessionRef.current.generation!==generation)return;
+      replacing=true;
+      activeSyncScopeRef.current='';
+      setSession({mode:'replaced'});
+      try{await clearSessionLease(user.uid);}finally{
+        if(auth.currentUser?.uid===user.uid){
+          try{window.sessionStorage.setItem('comandero-session-notice','Tu sesión se cerró porque abriste Comandero en otro dispositivo.');}catch{/* storage unavailable */}
+          await signOut(auth);
+        }
+      }
+    };
+    const check=async()=>{
+      if(disposed||replacing||auth.currentUser?.uid!==user.uid)return;
+      const id=await getOrCreateDeviceId();
+      if(await checkRemoteSession(user,id,generation)==='replaced')await replaced();
+    };
+    const unavailable=()=>{
+      if(disposed||fallback!==undefined)return;
+      void check().catch(()=>{});
+      fallback=window.setInterval(()=>void check().catch(()=>{}),300000);
+    };
+    const stop=observeAccountSession(user.uid,generation,()=>void replaced().catch(()=>{}),unavailable);
+    return()=>{disposed=true;stop();if(fallback!==undefined)window.clearInterval(fallback);};
+  },[firebaseUser,authReady,isOnline,accountSession.generation,accountSession.mode,setSession]);
 
   // Attach role-scoped real-time listeners ONLY when cloud-linked, allowed by plan, & online
   useEffect(() => {
@@ -1559,6 +1666,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           return fallbackActiveOrder;
         }
 
+        assertNewOrderSession();
         const now = Date.now();
         const { orderNumber, nextSeq } = computeNextDistributedOrderNumber();
         const cleanGuests = Math.max(1, Math.min(50, Math.round(guestCount || 2)));
@@ -1657,6 +1765,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (!canRoleEditOrderItems(role)) {
           throw new Error('Tu rol no puede crear pedidos.');
         }
+        assertNewOrderSession();
         const now = Date.now();
         const { orderNumber, nextSeq } = computeNextDistributedOrderNumber();
         const newOrder: OrderRecord = {
@@ -2756,6 +2865,9 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [firebaseUser, isCloudLinked, restaurant.id]);
 
   const signOutCloud = useCallback(async () => {
+    activeSyncScopeRef.current='';
+    if(auth.currentUser) await clearSessionLease(auth.currentUser.uid);
+    setSession({mode:'blocked'});
     await signOut(auth);
     setEmailVerified(false);
     setCloudRestaurantId('');
@@ -3532,6 +3644,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       deviceLimitError,
       syncBlockedByPlanReason,
       revocationNotice,
+      accountSession,
+      transferAccountSession,
       needsOnboarding,
 
       dismissRevocationNotice,
@@ -3636,6 +3750,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       deviceLimitError,
       syncBlockedByPlanReason,
       revocationNotice,
+      accountSession,
+      transferAccountSession,
       needsOnboarding,
       dismissRevocationNotice,
       completeOnboardingFresh,

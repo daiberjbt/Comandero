@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
   CheckCircle2,
@@ -85,6 +85,7 @@ export const AuthScreen: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  useEffect(()=>{try{const notice=sessionStorage.getItem('comandero-session-notice');if(notice){setMessage(notice);sessionStorage.removeItem('comandero-session-notice');}}catch{/* storage unavailable */}},[]);
   const [moreInfoOpen, setMoreInfoOpen] = useState(false);
 
   const handleGoogleSignIn = async () => {

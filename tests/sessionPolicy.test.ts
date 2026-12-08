@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { decideSession, offlineSessionMode, transferDeviceSlot } from '../server/sessionPolicy.ts';
+const H=3600000, now=1700000000000;
+const base={uid:'alice',deviceId:'a',nowMs:now,tier:'free' as const};
+function issued(input:Parameters<typeof decideSession>[0]){const r=decideSession(input);if(!r.ok)throw new Error(r.code);return r.session;}
+test('free and paid expiry',()=>{assert.equal(issued(base).expiresAtMs,now+24*H);for(const tier of ['local_ad_free','pro'] as const)assert.equal(issued({...base,tier}).expiresAtMs,now+72*H);});
+test('transfer needs confirmation and rejects stale confirmation',()=>{const previous=issued(base);const next={...base,deviceId:'b',previous};assert.deepEqual(decideSession(next),{ok:false,code:'session_conflict'});assert.deepEqual(decideSession({...next,confirmGeneration:0}),{ok:false,code:'session_changed'});assert.equal(issued({...next,confirmGeneration:1}).generation,2);});
+test('two transfers in rolling day, renewals not counted',()=>{const a=issued(base);const b=issued({...base,previous:a,deviceId:'b',confirmGeneration:1});const c=issued({...base,previous:b,deviceId:'c',confirmGeneration:2});assert.equal(issued({...base,previous:c,deviceId:'c'}).transfers.length,2);assert.deepEqual(decideSession({...base,previous:c,confirmGeneration:3}),{ok:false,code:'transfer_limit'});assert.equal(issued({...base,previous:c,confirmGeneration:3,nowMs:now+24*H}).transfers.length,1);});
+test('offline identity, expiry and rollback',()=>{const a=issued(base);assert.equal(offlineSessionMode(a,'alice','a',now,now),'active');assert.equal(offlineSessionMode(a,'alice','a',now+24*H,now),'finish_only');assert.equal(offlineSessionMode(a,'alice','b',now,now),'blocked');assert.equal(offlineSessionMode(a,'bob','a',now,now),'blocked');assert.equal(offlineSessionMode(a,'alice','a',now,now+1),'blocked');});
+test('distinct employees have independent sessions',()=>{assert.equal(issued(base).generation,1);assert.equal(issued({...base,uid:'bob',deviceId:'b'}).generation,1);});
+
+test('free device slot moves without increasing quota',()=>{
+ const old={uid:'alice',status:'active'};
+ const next=transferDeviceSlot({a:old},'alice','b',old,1);
+ assert.ok(next);assert.deepEqual(Object.keys(next),['b']);
+});
+test('pro transfer preserves colleagues and administrative revocations',()=>{
+ const a={uid:'alice',status:'active'},b={uid:'bob',status:'active'},rev={uid:'alice',status:'revoked'};
+ const next=transferDeviceSlot({a,b,rev},'alice','c',a,2);
+ assert.ok(next);assert.equal(next.b,b);assert.equal(next.rev,rev);assert.equal(Object.hasOwn(next,'a'),false);
+ assert.equal(transferDeviceSlot({a,b,rev},'alice','rev',a,2),null);
+ assert.equal(transferDeviceSlot({a,b},'alice','b',a,2),null);
+});
+test('failed transfer leaves original quota intact',()=>{
+ const a={uid:'alice',status:'active'},b={uid:'bob',status:'active'};
+ const original={b};assert.equal(transferDeviceSlot(original,'alice','a',a,1),null);assert.deepEqual(original,{b});
+});
+
+test('Firebase authentication epoch is replaced only after confirmation',()=>{
+ const epoch=Math.floor(now/1000)-20;
+ const previous=issued({...base,authTimeSec:epoch});
+ assert.deepEqual(decideSession({...base,previous,deviceId:'b',authTimeSec:epoch+1}),{ok:false,code:'session_conflict'});
+ assert.deepEqual(decideSession({...base,previous,deviceId:'b',authTimeSec:epoch,confirmGeneration:1}),{ok:false,code:'session_reauthenticate'});
+ const next=issued({...base,previous,deviceId:'b',authTimeSec:epoch+1,confirmGeneration:1});
+ assert.equal(next.authTimeSec,epoch+1);assert.equal(next.generation,2);
+ assert.equal(next.transfers.length,1);
+});
