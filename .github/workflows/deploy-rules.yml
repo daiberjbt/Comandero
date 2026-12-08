@@ -29,7 +29,7 @@ jobs:
           java-version: '21'
       - run: bun install --frozen-lockfile
       - run: bun run lint:rules
-      - run: npx --yes firebase-tools emulators:exec --only firestore --project demo-comandero-qa --config firebase.qa.json "bun run test:rules"
+      - run: npx --yes firebase-tools@13.35.1 emulators:exec --only firestore --project demo-comandero-qa --config firebase.qa.json "bun run test:rules"
   deploy:
     if: github.ref == 'refs/heads/main'
     needs: validate
