@@ -723,6 +723,15 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
           return true;
         }
+        if(verified.reason==='access_unverified'){
+          // A replaced/expired session is not a membership revocation. Preserve IndexedDB and the cloud link.
+          const cachedRole=await getMeta<UserRole|null>(`cachedCloudRole::${user.uid}`,null);
+          setCloudRestaurantId(info.restaurantId);
+          setCloudRole(cachedRole);
+          await switchActiveTenantContext(info.restaurantId);
+          await reloadFromIndexedDb(info.restaurantId,user.uid);
+          return true;
+        }
         await handleAccessRevoked(
           info.restaurantId,
           user.uid,
@@ -793,6 +802,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if(auth.currentUser?.uid!==user.uid)return;
       setSession(result);
       if(result.mode==='replaced'){
+        activeSyncScopeRef.current='';
         window.sessionStorage.setItem('comandero-session-notice','Tu sesión se cerró porque abriste Comandero en otro dispositivo.');
         await signOut(auth);
       }
@@ -2843,6 +2853,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [firebaseUser, isCloudLinked, restaurant.id]);
 
   const signOutCloud = useCallback(async () => {
+    activeSyncScopeRef.current='';
     if(auth.currentUser) await clearSessionLease(auth.currentUser.uid);
     setSession({mode:'blocked'});
     await signOut(auth);
