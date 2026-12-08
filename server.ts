@@ -1,3 +1,4 @@
+import { decideSession } from './server/sessionPolicy.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -664,6 +665,45 @@ export function createServerApp(options?: ServerAppOptions): Express {
   }
 
   // ==========================================================
+  // Account-wide session lease, independent of the restaurant's device quota.
+  routePost('/api/session/authorize', safe(async (req: Request, res: Response) => {
+    const ctx = await authenticateCaller(req, res);
+    if (!ctx) return;
+    const { uid } = ctx.user;
+    const limit = checkLimiter('session:' + uid);
+    if (!limit.allowed) { res.status(429).json({ok:false,error:'Demasiadas solicitudes de sesión.'}); return; }
+    const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : '';
+    const accountId = 'acct_' + uid;
+    const restaurantId = typeof req.body?.restaurantId === 'string' ? req.body.restaurantId : accountId;
+    const confirmGeneration = req.body?.confirmGeneration;
+    if (!ID_PATTERN.test(accountId) || !ID_PATTERN.test(deviceId) || !ID_PATTERN.test(restaurantId) ||
+        (confirmGeneration !== undefined && (!Number.isSafeInteger(confirmGeneration) || confirmGeneration < 1))) {
+      res.status(400).json({ok:false,error:'Datos de sesión inválidos.'}); return;
+    }
+    if (restaurantId !== accountId) {
+      const member = await fetchMembershipFn(restaurantId, uid, ctx.idToken);
+      if (!member || member.status !== 'active') {res.status(403).json({ok:false,error:'Membresía inválida.'});return;}
+    }
+    const nowMs = Date.now();
+    const outcome = await mutateCommercial({restaurantId,accountId}, ({store},save) => {
+      const account = getOrCreateRestaurantBilling(store,accountId,{ownerUid:uid});
+      const billing = store.restaurants[restaurantId];
+      const tier = billing && !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs ? 'pro' : billing?.adFreePermanent ? 'local_ad_free' : 'free';
+      const previous = account.accountSession;
+      const decision = decideSession({uid,deviceId,nowMs,tier,previous,confirmGeneration});
+      if (!decision.ok) return {...decision,generation:previous?.generation};
+      account.accountSession=decision.session;
+      account.updatedAtMs=nowMs;
+      save();
+      return decision;
+    });
+    if (!outcome.ok) {res.status(409).json(outcome);return;}
+    const {transfers: _transfers,...lease}=outcome.session;
+    const encoded=Buffer.from(JSON.stringify({...lease,kind:'comandero-session-v1',keyId:signingKeys.keyId}),'utf8').toString('base64url');
+    const signature=crypto.sign('sha256',Buffer.from(encoded,'utf8'),{key:signingKeys.privatePem,dsaEncoding:'ieee-p1363'}).toString('base64url');
+    res.json({ok:true,token:encoded+'.'+signature,serverTimeMs:nowMs,signingPublicKey:{keyId:signingKeys.keyId,publicJwk:signingKeys.publicJwk}});
+  }));
+
   // PUBLIC CONFIG (Never exposes signing private key or secrets)
   // ==========================================================
   routeGet('/api/licensing/public-config', safe(async (_req: Request, res: Response) => {
