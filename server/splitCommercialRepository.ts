@@ -277,6 +277,18 @@ export function splitFirestoreTransport(project: string, database: string, token
         update: { name: prefix + '/' + c.path, fields: { payload: { stringValue: c.payload }, ...(c.path.includes('/links/') ? { expiresAtMs: { integerValue: String(Math.trunc(parse(c.payload).expiresAtMs)) } } : {}), ...(c.path.startsWith(ROOT + '/config/restaurants/') ? { proExpiresAtMs: { integerValue: String(Math.max(0, Math.trunc(parse(c.payload).proExpiresAtMs || 0))) }, proRevoked: { booleanValue: parse(c.payload).proRevoked === true }, ...(Number.isSafeInteger(parse(c.payload).accountSession?.authTimeSec) ? {sessionAuthTimeSec:{integerValue:String(parse(c.payload).accountSession.authTimeSec)},sessionExpiresAtMs:{integerValue:String(parse(c.payload).accountSession.expiresAtMs)}} : {}), authorizedDevices: { mapValue: { fields: Object.fromEntries(Object.entries(parse(c.payload).devices || {}).filter(([,d]:[string,any]) => d.status === 'active').map(([id,d]:[string,any]) => [id,{stringValue:String(d.uid)}])) } } } : {}) } },
         ...(c.create ? { currentDocument: { exists: false } } : {}),
       });
+      // Minimal owner-only notification projection; committed atomically with the private account record.
+      for (const change of changes) {
+        if (!change.path.startsWith(ROOT + '/config/restaurants/acct_') || change.payload === null) continue;
+        const session = parse(change.payload).accountSession;
+        if (!session || !Number.isSafeInteger(session.authTimeSec)) continue;
+        if (change.path !== entry('restaurants','acct_'+session.uid)) throw new CommercialUnavailable();
+        writes.push({update:{name:prefix+'/accountSessions/'+checked(session.uid),fields:{
+          generation:{integerValue:String(session.generation)},
+          authTimeSec:{integerValue:String(session.authTimeSec)},
+          expiresAtMs:{integerValue:String(session.expiresAtMs)},
+        }}});
+      }
       if (Buffer.byteLength(JSON.stringify(writes)) > 8_000_000) throw new CommercialUnavailable();
       const res = await call(root + ':commit', { writes, ...(tx ? { transaction: tx } : {}) });
       if (res.ok) return true;
