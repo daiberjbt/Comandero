@@ -1,4 +1,4 @@
-import { authorizeSession, checkOfflineSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
+import { authorizeSession, checkOfflineSession, checkRemoteSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
@@ -803,7 +803,28 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if(!firebaseUser?.emailVerified||!authReady){setSession({mode:'blocked'});return;}
     void refreshAccountSession();
     const refresh=()=>{if(accountSessionRef.current.mode!=='conflict'&&accountSessionRef.current.mode!=='limit')void refreshAccountSession();};
-    const timer=window.setInterval(()=>{if(!navigator.onLine){void getOrCreateDeviceId().then(id=>checkOfflineSession(firebaseUser.uid,id)).then(result=>{if(auth.currentUser?.uid===firebaseUser.uid)setSession(result);});}},30000);
+    const timer=window.setInterval(async()=>{
+      if(sessionBusyRef.current||auth.currentUser?.uid!==firebaseUser.uid)return;
+      const current=accountSessionRef.current;
+      if(current.mode!=='active'&&current.mode!=='finish_only')return;
+      sessionBusyRef.current=true;
+      try{
+        const id=await getOrCreateDeviceId();
+        const local=await checkOfflineSession(firebaseUser.uid,id);
+        if(auth.currentUser?.uid!==firebaseUser.uid)return;
+        setSession(local);
+        if(navigator.onLine&&current.generation!==undefined){
+          const remote=await checkRemoteSession(firebaseUser,id,current.generation);
+          if(auth.currentUser?.uid!==firebaseUser.uid)return;
+          if(remote==='replaced'){
+            await clearSessionLease(firebaseUser.uid);
+            setSession({mode:'replaced'});
+            window.sessionStorage.setItem('comandero-session-notice','Tu sesión se cerró porque abriste Comandero en otro dispositivo.');
+            await signOut(auth);
+          }
+        }
+      }catch{/* keep last verified lease on transient errors */}finally{sessionBusyRef.current=false;}
+    },30000);
     window.addEventListener('online',refresh);window.addEventListener('focus',refresh);
     return()=>{window.clearInterval(timer);window.removeEventListener('online',refresh);window.removeEventListener('focus',refresh);};
   },[firebaseUser,authReady,restaurant.id,refreshAccountSession,setSession]);
