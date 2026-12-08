@@ -3,7 +3,7 @@ import { sha256Hex, normalizeCodeInput, type StoredLicenseCode, type StoredDevic
 
 class TransactionConflict extends Error {}
 export type CommercialScope = { restaurantId?: string; accountId?: string; code?: string; codeId?: string; link?: string; overview?: boolean };
-type Doc = { name: string; fields?: { authorizedDevices?: { mapValue: { fields: Record<string,{stringValue:string}> } }; payload?: { stringValue?: string }; sortMs?: { integerValue: string }; expiresAtMs?: { integerValue: string }; proExpiresAtMs?: { integerValue: string }; proRevoked?: { booleanValue: boolean } }; updateTime?: string };
+type Doc = { name: string; fields?: { sessionAuthTimeSec?: { integerValue: string }; sessionExpiresAtMs?: { integerValue: string }; authorizedDevices?: { mapValue: { fields: Record<string,{stringValue:string}> } }; payload?: { stringValue?: string }; sortMs?: { integerValue: string }; expiresAtMs?: { integerValue: string }; proExpiresAtMs?: { integerValue: string }; proRevoked?: { booleanValue: boolean } }; updateTime?: string };
 type Write = { update?: Doc; delete?: string; currentDocument?: { exists: boolean } };
 type State = CommercialState;
 type Records = Map<string, string>;
@@ -274,7 +274,7 @@ export function splitFirestoreTransport(project: string, database: string, token
     },
     async commit(tx, changes) {
       const writes: Write[] = changes.map(c => c.payload === null ? { delete: prefix + '/' + c.path } : {
-        update: { name: prefix + '/' + c.path, fields: { payload: { stringValue: c.payload }, ...(c.path.includes('/links/') ? { expiresAtMs: { integerValue: String(Math.trunc(parse(c.payload).expiresAtMs)) } } : {}), ...(c.path.startsWith(ROOT + '/config/restaurants/') ? { proExpiresAtMs: { integerValue: String(Math.max(0, Math.trunc(parse(c.payload).proExpiresAtMs || 0))) }, proRevoked: { booleanValue: parse(c.payload).proRevoked === true }, authorizedDevices: { mapValue: { fields: Object.fromEntries(Object.entries(parse(c.payload).devices || {}).filter(([,d]:[string,any]) => d.status === 'active').map(([id,d]:[string,any]) => [id,{stringValue:String(d.uid)}])) } } } : {}) } },
+        update: { name: prefix + '/' + c.path, fields: { payload: { stringValue: c.payload }, ...(c.path.includes('/links/') ? { expiresAtMs: { integerValue: String(Math.trunc(parse(c.payload).expiresAtMs)) } } : {}), ...(c.path.startsWith(ROOT + '/config/restaurants/') ? { proExpiresAtMs: { integerValue: String(Math.max(0, Math.trunc(parse(c.payload).proExpiresAtMs || 0))) }, proRevoked: { booleanValue: parse(c.payload).proRevoked === true }, ...(Number.isSafeInteger(parse(c.payload).accountSession?.authTimeSec) ? {sessionAuthTimeSec:{integerValue:String(parse(c.payload).accountSession.authTimeSec)},sessionExpiresAtMs:{integerValue:String(parse(c.payload).accountSession.expiresAtMs)}} : {}), authorizedDevices: { mapValue: { fields: Object.fromEntries(Object.entries(parse(c.payload).devices || {}).filter(([,d]:[string,any]) => d.status === 'active').map(([id,d]:[string,any]) => [id,{stringValue:String(d.uid)}])) } } } : {}) } },
         ...(c.create ? { currentDocument: { exists: false } } : {}),
       });
       if (Buffer.byteLength(JSON.stringify(writes)) > 8_000_000) throw new CommercialUnavailable();
