@@ -1271,7 +1271,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const outcome = await mutateCommercial({ restaurantId }, ({ store, legacy }, save) => {
+    const accountId='acct_'+authCtx.user.uid;
+    const outcome = await mutateCommercial({ restaurantId, accountId }, ({ store, legacy }, save) => {
+      const session=store.restaurants[accountId]?.accountSession;
+      if(session && (session.deviceId!==deviceId || session.expiresAtMs<=nowMs)){
+        return {ok:false as const,reason:'session_mismatch' as const,maxDevices:1};
+      }
       syncLegacyRecordIntoLicensing(store, legacy, restaurantId, restaurantName);
       const billing = getOrCreateRestaurantBilling(store, restaurantId, {
         name: restaurantName || undefined,
@@ -1322,6 +1327,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
     });
 
     if (!outcome.ok) {
+      if(outcome.reason==='session_mismatch'){
+        res.status(409).json({ok:false,code:'session_mismatch',error:'Valida o transfiere tu sesión antes de autorizar este equipo.'});return;
+      }
       if (outcome.reason === 'device_revoked') {
         res.status(403).json({
           ok: false,
@@ -1543,7 +1551,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
-    const result = await mutateCommercial({ link: rawLink }, ({ store, legacy }, save) => {
+    const accountId='acct_'+authCtx.user.uid;
+    const result = await mutateCommercial({ link: rawLink, accountId }, ({ store, legacy }, save) => {
+      const session=store.restaurants[accountId]?.accountSession;
+      if(session&&(session.deviceId!==deviceId||session.expiresAtMs<=nowMs)){
+        return {ok:false as const,status:409,error:'Valida o transfiere tu sesión antes de vincular este equipo.'};
+      }
       const link = Object.hasOwn(store.deviceLinkCodes, rawLink)
         ? store.deviceLinkCodes[rawLink]
         : undefined;
@@ -1575,7 +1588,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const existingDev = Object.hasOwn(billing.devices, deviceId)
         ? billing.devices[deviceId]
         : undefined;
-      if (existingDev && existingDev.uid !== authCtx.user.uid) {
+      if (existingDev && (existingDev.uid !== authCtx.user.uid || existingDev.status === 'revoked')) {
         return {
           ok: false as const,
           status: 403,
