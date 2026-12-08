@@ -1,4 +1,4 @@
-import { decideSession } from './server/sessionPolicy.ts';
+import { decideSession, transferDeviceSlot } from './server/sessionPolicy.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -680,10 +680,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
         (confirmGeneration !== undefined && (!Number.isSafeInteger(confirmGeneration) || confirmGeneration < 1))) {
       res.status(400).json({ok:false,error:'Datos de sesión inválidos.'}); return;
     }
-    if (restaurantId !== accountId) {
-      const member = await fetchMembershipFn(restaurantId, uid, ctx.idToken);
-      if (!member || member.status !== 'active') {res.status(403).json({ok:false,error:'Membresía inválida.'});return;}
-    }
+    const member = restaurantId !== accountId ? await fetchMembershipFn(restaurantId, uid, ctx.idToken) : {status:'active',role:'admin'} as const;
+    if (!member || member.status !== 'active') {res.status(403).json({ok:false,error:'Membresía inválida.'});return;}
     const nowMs = Date.now();
     const outcome = await mutateCommercial({restaurantId,accountId}, ({store},save) => {
       const account = getOrCreateRestaurantBilling(store,accountId,{ownerUid:uid});
@@ -693,6 +691,17 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const config=normalizeCommercialConfig(store.commercialConfig);
       const decision = decideSession({uid,deviceId,nowMs,tier,previous,confirmGeneration,policy:{freeOfflineHours:config.sessionFreeOfflineHours??24,paidOfflineHours:config.sessionPaidOfflineHours??72,transfersPerDay:config.sessionTransfersPerDay??2}});
       if (!decision.ok) return {...decision,generation:previous?.generation};
+      if (billing && (restaurantId !== accountId || Object.keys(billing.devices).length > 0)) {
+        const maxDevices=tier==='pro'?Math.min(5,computeRestaurantMaxDevices(billing,store.commercialConfig,nowMs)):1;
+        const next=transferDeviceSlot(billing.devices,uid,deviceId,{id:deviceId,restaurantId,uid,userName:'Usuario',role:member.role,deviceLabel:'Dispositivo web',status:'active',lastSeenAtMs:nowMs,updatedAtMs:nowMs},maxDevices);
+        if(!next)return {ok:false as const,code:'device_slot_unavailable',generation:previous?.generation};
+        billing.devices=next;billing.updatedAtMs=nowMs;
+      }
+      if(previous?.restaurantId&&previous.restaurantId!==restaurantId){
+        const old=store.restaurants[previous.restaurantId];
+        if(old){for(const [id,d] of Object.entries(old.devices))if(d.uid===uid&&d.status==='active')delete old.devices[id];old.updatedAtMs=nowMs;}
+      }
+      decision.session.restaurantId=restaurantId;
       account.accountSession=decision.session;
       account.updatedAtMs=nowMs;
       save();
