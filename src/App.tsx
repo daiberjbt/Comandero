@@ -1,8 +1,9 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout, type NavTab } from './components/Layout';
 import { ComanderoProvider, useComandero } from './context/ComanderoContext';
 import { getAllowedTabsForRole, getDefaultTabForRole } from './utils/rbac';
+import { normalizeNavigation, navigationPath, sameNavigation, type NavigationEntry, type NavigationSection } from './utils/navigationHistory';
 
 const AuthScreen = lazy(() =>
   import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }))
@@ -84,6 +85,8 @@ function ComanderoAppShell() {
       ? 'platform_admin'
       : 'tables'
   );
+  const [settingsSection,setSettingsSection]=useState<NavigationSection>('all');
+  const navRef=useRef<NavigationEntry|null>(null);
   const [sessionTransferBusy,setSessionTransferBusy]=useState(false);
   const [sessionTransferError,setSessionTransferError]=useState('');
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
@@ -114,26 +117,38 @@ function ComanderoAppShell() {
       ? activeTab
       : getDefaultTabForRole(role);
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || !ready || !authReady || !firebaseUser || !emailVerified) return;
-    if (effectiveTab === 'platform_admin' && isPlatformAdmin) {
-      if (window.location.pathname !== '/platform-admin') {
-        window.history.replaceState(null, '', '/platform-admin');
-      }
-    } else if (window.location.pathname === '/platform-admin') {
-      window.history.replaceState(null, '', '/');
-    }
-  }, [ready, authReady, firebaseUser, emailVerified, effectiveTab, isPlatformAdmin]);
+  const navigationReady=ready&&authReady&&Boolean(firebaseUser&&emailVerified);
+  const uid=firebaseUser?.uid||'';
+  const applyNavigation=useCallback((entry:NavigationEntry)=>{
+    navRef.current=entry;
+    setActiveTab(entry.tab);
+    setSettingsSection(entry.section);
+  },[]);
+  useEffect(()=>{
+    if(!navigationReady){navRef.current=null;return;}
+    const initial=normalizeNavigation(window.history.state,uid,role,isPlatformAdmin,window.location.pathname==='/platform-admin'?'platform_admin':undefined);
+    window.history.replaceState(initial,'',navigationPath(initial));
+    applyNavigation(initial);
+    const onPop=(event:PopStateEvent)=>{
+      const entry=normalizeNavigation(event.state,uid,role,isPlatformAdmin);
+      window.history.replaceState(entry,'',navigationPath(entry));
+      setActiveOrderId(null);setCheckoutOrderId(null);setConflictOpen(false);
+      applyNavigation(entry);
+    };
+    window.addEventListener('popstate',onPop);
+    return()=>window.removeEventListener('popstate',onPop);
+  },[navigationReady,uid,role,isPlatformAdmin,applyNavigation]);
 
-  const handleTabChange = useCallback((nextTab: NavTab) => {
-    setActiveTab(nextTab);
-    if (typeof window === 'undefined') return;
-    if (nextTab === 'platform_admin' && isPlatformAdmin) {
-      window.history.replaceState(null, '', '/platform-admin');
-    } else if (window.location.pathname === '/platform-admin') {
-      window.history.replaceState(null, '', '/');
-    }
-  }, [isPlatformAdmin]);
+  const navigate=useCallback((nextTab:NavTab,section:NavigationSection='all')=>{
+    if(!navigationReady)return;
+    const current=navRef.current??normalizeNavigation(window.history.state,uid,role,isPlatformAdmin,effectiveTab);
+    const next=normalizeNavigation({comandero:true,uid,tab:nextTab,section},uid,role,isPlatformAdmin);
+    if(sameNavigation(current,next))return;
+    window.history.pushState(next,'',navigationPath(next));
+    applyNavigation(next);
+  },[navigationReady,uid,role,isPlatformAdmin,effectiveTab,applyNavigation]);
+  const handleTabChange=useCallback((tab:NavTab)=>navigate(tab),[navigate]);
+  const handleSettingsSectionChange=useCallback((section:NavigationSection)=>navigate('settings',section),[navigate]);
 
   if (!ready || !authReady) {
     return (
@@ -221,7 +236,7 @@ function ComanderoAppShell() {
           <ReportsView onNavigate={handleTabChange} onOpenConflicts={openConflicts} />
         )}
         {effectiveTab === 'settings' && (
-          <SettingsView onNavigate={handleTabChange} onOpenConflicts={openConflicts} />
+          <SettingsView onNavigate={handleTabChange} onOpenConflicts={openConflicts} activeSection={settingsSection} onSectionChange={handleSettingsSectionChange} />
         )}
         {effectiveTab === 'platform_admin' && isPlatformAdmin && (
           <PlatformAdminView onNavigate={handleTabChange} onOpenConflicts={openConflicts} />

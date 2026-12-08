@@ -55,7 +55,9 @@ async function compressLogoToDataUrl(file: File): Promise<string> {
 export const SettingsView: React.FC<{
   onNavigate?: (tab: NavTab) => void;
   onOpenConflicts?: () => void;
-}> = ({ onNavigate, onOpenConflicts }) => {
+  activeSection: 'all' | SettingsSectionId;
+  onSectionChange: (section: 'all' | SettingsSectionId) => void;
+}> = ({ onNavigate, onOpenConflicts, activeSection, onSectionChange: setActiveSection }) => {
   const {
     restaurant,
     orders,
@@ -88,7 +90,6 @@ export const SettingsView: React.FC<{
     importBackup,
   } = useComandero();
 
-  const [activeSection, setActiveSection] = useState<'all' | SettingsSectionId>('all');
 
   const [name, setName] = useState(restaurant.name);
   const [nit, setNit] = useState(restaurant.nit || '');

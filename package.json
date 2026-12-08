@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/security.test.ts tests/phase2.test.ts tests/phase3.test.ts tests/phase4.test.ts tests/phase5.test.ts tests/phase6.test.ts tests/commercialRepository.test.ts tests/splitCommercialRepository.test.ts tests/runtimeIdentity.test.ts tests/accountScope.test.ts tests/firestorePayload.test.ts tests/userFeedback.test.ts tests/realtimeSync.test.ts tests/sessionPolicy.test.ts",
+    "test": "tsx --test tests/security.test.ts tests/phase2.test.ts tests/phase3.test.ts tests/phase4.test.ts tests/phase5.test.ts tests/phase6.test.ts tests/commercialRepository.test.ts tests/splitCommercialRepository.test.ts tests/runtimeIdentity.test.ts tests/accountScope.test.ts tests/firestorePayload.test.ts tests/userFeedback.test.ts tests/realtimeSync.test.ts tests/sessionPolicy.test.ts tests/navigationHistory.test.ts",
     "test:rules": "tsx --test firestore.rules.test.ts",
     "lint:rules": "eslint firestore.rules"
   },
