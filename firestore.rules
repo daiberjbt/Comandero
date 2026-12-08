@@ -10,6 +10,12 @@ service cloud.firestore {
     // =========================================================
     // GLOBAL HARDENED PRIMITIVES
     // =========================================================
+    // Minimal notification only: no commercial payload or device identifier is exposed.
+    match /accountSessions/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid && request.auth.token.email_verified == true;
+      allow list, create, update, delete: if false;
+    }
+
     function incoming() {
       return request.resource.data;
     }
