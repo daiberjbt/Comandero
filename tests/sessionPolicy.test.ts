@@ -26,3 +26,13 @@ test('failed transfer leaves original quota intact',()=>{
  const a={uid:'alice',status:'active'},b={uid:'bob',status:'active'};
  const original={b};assert.equal(transferDeviceSlot(original,'alice','a',a,1),null);assert.deepEqual(original,{b});
 });
+
+test('Firebase authentication epoch is replaced only after confirmation',()=>{
+ const epoch=Math.floor(now/1000)-20;
+ const previous=issued({...base,authTimeSec:epoch});
+ assert.deepEqual(decideSession({...base,previous,deviceId:'b',authTimeSec:epoch+1}),{ok:false,code:'session_conflict'});
+ assert.deepEqual(decideSession({...base,previous,deviceId:'b',authTimeSec:epoch,confirmGeneration:1}),{ok:false,code:'session_reauthenticate'});
+ const next=issued({...base,previous,deviceId:'b',authTimeSec:epoch+1,confirmGeneration:1});
+ assert.equal(next.authTimeSec,epoch+1);assert.equal(next.generation,2);
+ assert.equal(next.transfers.length,1);
+});
