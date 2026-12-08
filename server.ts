@@ -690,7 +690,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const billing = store.restaurants[restaurantId];
       const tier = billing && !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs ? 'pro' : billing?.adFreePermanent ? 'local_ad_free' : 'free';
       const previous = account.accountSession;
-      const decision = decideSession({uid,deviceId,nowMs,tier,previous,confirmGeneration});
+      const config=normalizeCommercialConfig(store.commercialConfig);
+      const decision = decideSession({uid,deviceId,nowMs,tier,previous,confirmGeneration,policy:{freeOfflineHours:config.sessionFreeOfflineHours??24,paidOfflineHours:config.sessionPaidOfflineHours??72,transfersPerDay:config.sessionTransfersPerDay??2}});
       if (!decision.ok) return {...decision,generation:previous?.generation};
       account.accountSession=decision.session;
       account.updatedAtMs=nowMs;
