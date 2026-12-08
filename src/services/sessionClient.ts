@@ -1,3 +1,5 @@
+import {doc,onSnapshot} from 'firebase/firestore';
+import {db} from './firebaseClient';
 import {getMeta,setMeta} from '../db/indexedDb';
 import type {User} from 'firebase/auth';
 export type SessionLease={uid:string;deviceId:string;generation:number;issuedAtMs:number;expiresAtMs:number;kind:string;keyId:string};
@@ -56,4 +58,16 @@ export async function checkRemoteSession(user:User,deviceId:string,generation:nu
  const data=await res.json();
  return data.ok===true&&typeof data.current==='boolean'?(data.current?'current':'replaced'):'unavailable';
  }catch{return 'unavailable';}
+}
+
+/** Observe a minimal server-owned signal; never trust cached snapshots for revocation. */
+export function observeAccountSession(uid:string,generation:number,onReplaced:()=>void,onUnavailable:()=>void):()=>void{
+ return onSnapshot(doc(db,'accountSessions',uid),{includeMetadataChanges:true},snap=>{
+   if(snap.metadata.fromCache)return;
+   if(!snap.exists()){onUnavailable();return;}
+   const value=snap.data();
+   if(!Number.isSafeInteger(value.generation)){onUnavailable();return;}
+   if(value.generation>generation)onReplaced();
+   else if(value.generation<generation)onUnavailable();
+ },()=>onUnavailable());
 }
