@@ -65,31 +65,31 @@ service cloud.firestore {
     }
 
     function isWaiterOnly(restaurantId) {
-      return isActiveMember(restaurantId) && memberRole(restaurantId) == 'mesero';
+      return hasCurrentPro(restaurantId) && isActiveMember(restaurantId) && memberRole(restaurantId) == 'mesero';
     }
 
     function isKitchenOnly(restaurantId) {
-      return isActiveMember(restaurantId) && memberRole(restaurantId) == 'cocina';
+      return hasCurrentPro(restaurantId) && isActiveMember(restaurantId) && memberRole(restaurantId) == 'cocina';
     }
 
     function isCashierOnly(restaurantId) {
-      return isActiveMember(restaurantId) && memberRole(restaurantId) == 'cajero';
+      return hasCurrentPro(restaurantId) && isActiveMember(restaurantId) && memberRole(restaurantId) == 'cajero';
     }
 
     function isWaiterOrAdmin(restaurantId) {
-      return isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'mesero'];
+      return hasCurrentPro(restaurantId) && isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'mesero'];
     }
 
     function isCashierOrAdmin(restaurantId) {
-      return isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'cajero'];
+      return hasCurrentPro(restaurantId) && isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'cajero'];
     }
 
     function isWaiterOrCashierOrAdmin(restaurantId) {
-      return isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'mesero', 'cajero'];
+      return hasCurrentPro(restaurantId) && isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'mesero', 'cajero'];
     }
 
     function isOperationalStaff(restaurantId) {
-      return isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'mesero', 'cocina', 'cajero'];
+      return hasCurrentPro(restaurantId) && isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'mesero', 'cocina', 'cajero'];
     }
 
     function isValidOrderStatusTransition(fromStatus, toStatus) {
@@ -465,6 +465,7 @@ service cloud.firestore {
       allow create: if isEmailVerified() &&
         isValidId(restaurantId) &&
         isValidRestaurant(incoming(), restaurantId) &&
+        (!restaurantId.matches('^acct_.*') || restaurantId == 'acct_' + request.auth.uid) &&
         incoming().ownerId == request.auth.uid &&
         incoming().plan == 'free' &&
         (!('adFreePermanent' in incoming()) || incoming().adFreePermanent == false) &&
@@ -652,7 +653,7 @@ service cloud.firestore {
           isValidId(restaurantId) &&
           isValidId(tableId) &&
           isValidTableNode(incoming(), restaurantId, tableId) &&
-          isRestaurantAdmin(restaurantId) &&
+          (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isEmailVerified() &&
@@ -665,7 +666,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (
             (
-              isRestaurantAdmin(restaurantId) &&
+              (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'zoneId', 'name', 'number', 'kind', 'shape', 'x', 'y',
                 'width', 'height', 'rotation', 'capacity', 'status',
@@ -686,7 +687,7 @@ service cloud.firestore {
               ])
             )
           );
-        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(tableId) && isRestaurantAdmin(restaurantId);
+        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(tableId) && (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId));
       }
 
       match /products/{productId} {
@@ -696,7 +697,7 @@ service cloud.firestore {
           isValidId(restaurantId) &&
           isValidId(productId) &&
           isValidProduct(incoming(), restaurantId, productId) &&
-          isRestaurantAdmin(restaurantId) &&
+          (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isEmailVerified() &&
@@ -707,12 +708,12 @@ service cloud.firestore {
           incoming().restaurantId == existing().restaurantId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          isRestaurantAdmin(restaurantId) &&
+          (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'description', 'categoryId', 'price', 'available',
             'favorite', 'variants', 'addons', 'imageUrl', 'deleted', 'version', 'updatedAt'
           ]);
-        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(productId) && isRestaurantAdmin(restaurantId);
+        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(productId) && (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId));
       }
 
       match /orders/{orderId} {
@@ -809,7 +810,7 @@ service cloud.firestore {
             isValidId(restaurantId) &&
             isValidId(orderId) &&
             isValidId(adjustmentId) &&
-            isRestaurantAdmin(restaurantId) &&
+            (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) &&
             exists(/databases/$(database)/documents/restaurants/$(restaurantId)/orders/$(orderId)) &&
             get(/databases/$(database)/documents/restaurants/$(restaurantId)/orders/$(orderId)).data.status in ['paid', 'cancelled'] &&
             isValidOrderAdjustment(incoming(), restaurantId, orderId, adjustmentId) &&
@@ -864,7 +865,7 @@ service cloud.firestore {
             isValidId(restaurantId) &&
             isValidId(sessionId) &&
             isValidId(adjustmentId) &&
-            isRestaurantAdmin(restaurantId) &&
+            (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) &&
             exists(/databases/$(database)/documents/restaurants/$(restaurantId)/cashSessions/$(sessionId)) &&
             get(/databases/$(database)/documents/restaurants/$(restaurantId)/cashSessions/$(sessionId)).data.status == 'closed' &&
             isValidCashSessionAdjustment(incoming(), restaurantId, sessionId, adjustmentId) &&

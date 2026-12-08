@@ -122,6 +122,7 @@ async function seedFixtures() {
     // Trusted commercial projection; client restaurant plan is not authoritative.
     await setDoc(doc(db, '_platformCommercialV2', 'config', 'restaurants', 'rest_1'), { proExpiresAtMs: Date.now() + 86400000, proRevoked: false });
 
+    await setDoc(doc(db, '_platformCommercialV2', 'config', 'restaurants', 'rest_2'), { proExpiresAtMs: Date.now() + 86400000, proRevoked: false });
     // Members of rest_1
     await setDoc(doc(db, 'restaurants', 'rest_1', 'members', 'u_admin'), {
       uid: 'u_admin',
@@ -786,6 +787,7 @@ test('FASE-5: Protege campos comerciales en restaurante y aísla a platform_admi
 
 test('Sin Pro vigente no se pueden crear invitaciones ni modificar la autorización comercial', { skip: SKIP_MSG }, async () => {
   const freeDb = verifiedCtx('u_r2_admin').firestore();
+  await testEnv!.withSecurityRulesDisabled(async ctx => {await setDoc(doc(ctx.firestore(), '_platformCommercialV2', 'config', 'restaurants', 'rest_2'), {proExpiresAtMs:0,proRevoked:false});});
   const billing = doc(freeDb, '_platformCommercialV2', 'config', 'restaurants', 'rest_2');
   await assertFails(setDoc(billing, {proExpiresAtMs:Date.now()+86400000,proRevoked:false}));
   await assertFails(getDoc(billing));

@@ -1873,6 +1873,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         });
 
         if (!hasNewItems) return;
+        if (!Number.isFinite(existing.total) || existing.total <= 0 || nextItems.some(i => i.kitchenStatus === 'pending' && (!Number.isFinite(i.quantity) || i.quantity <= 0 || !Number.isFinite(i.unitPrice) || i.unitPrice < 0))) throw new Error('Agrega productos válidos con un total mayor a $0 antes de enviar a cocina.');
 
         const updated: OrderRecord = {
           ...existing,
