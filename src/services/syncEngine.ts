@@ -2614,7 +2614,7 @@ export function attachActiveRestaurantListeners(params: {
       ),
       {includeMetadataChanges:true},
       async (snap) => {
-        if(disposed || snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+        if(disposed || snap.metadata.fromCache) return;
         const changes = initialOrdersSnapshot ? snap.docs.map(doc=>({type:'added' as const,doc})) : snap.docChanges();
         const first = initialOrdersSnapshot;
         initialOrdersSnapshot = false;
@@ -2733,7 +2733,7 @@ export function attachActiveRestaurantListeners(params: {
         ),
         {includeMetadataChanges:true},
         async (snap) => {
-          if(disposed || snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+          if(disposed || snap.metadata.fromCache) return;
           const changes = initialCashSnapshot ? snap.docs.map(doc=>({type:'added' as const,doc})) : snap.docChanges();
           const first = initialCashSnapshot;
           initialCashSnapshot = false;

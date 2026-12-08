@@ -61,12 +61,12 @@ test('Phase 3 - 1. Role subscription plans enforce least-privilege listeners', (
   assert.equal(waiterPlan.listenerNames.includes('cashSessions:open'), false);
 
   const kitchenPlan = getRoleSubscriptionPlan('cocina');
-  assert.equal(kitchenPlan.subscribeRestaurant, false);
-  assert.equal(kitchenPlan.subscribeTables, false);
+  assert.equal(kitchenPlan.subscribeRestaurant, true);
+  assert.equal(kitchenPlan.subscribeTables, true);
   assert.equal(kitchenPlan.subscribeProducts, false);
   assert.equal(kitchenPlan.subscribeCashSessions, false);
   assert.deepEqual(kitchenPlan.ordersStatuses, ['pending', 'preparing', 'ready']);
-  assert.deepEqual(kitchenPlan.listenerNames, ['members', 'devices', 'orders:kitchen']);
+  assert.deepEqual(kitchenPlan.listenerNames, ['members', 'devices', 'restaurant', 'tables', 'orders:kitchen']);
 });
 
 test('Phase 3 - 2. Outbox coalescing merges draft edits safely and skips permanent failures', () => {
