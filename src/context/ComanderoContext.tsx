@@ -1,4 +1,4 @@
-import { authorizeSession, checkOfflineSession, checkRemoteSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
+import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
@@ -799,35 +799,65 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } finally {sessionBusyRef.current=false;}
   },[setSession]);
   const transferAccountSession=useCallback(async()=>{const generation=accountSessionRef.current.generation;if(generation!==undefined)await refreshAccountSession(generation);},[refreshAccountSession]);
+  // The local expiry timer never reads Firestore. Renew only when a lease is nearly expired.
   useEffect(()=>{
     if(!firebaseUser?.emailVerified||!authReady){setSession({mode:'blocked'});return;}
+    const user=firebaseUser;
     void refreshAccountSession();
-    const refresh=()=>{if(accountSessionRef.current.mode!=='conflict'&&accountSessionRef.current.mode!=='limit')void refreshAccountSession();};
-    const timer=window.setInterval(async()=>{
-      if(sessionBusyRef.current||auth.currentUser?.uid!==firebaseUser.uid)return;
+    const reconnect=()=>{const s=accountSessionRef.current;if(!['conflict','limit','reauthenticate','slot_unavailable','replaced'].includes(s.mode))void refreshAccountSession();};
+    const tick=async()=>{
+      if(sessionBusyRef.current||auth.currentUser?.uid!==user.uid)return;
       const current=accountSessionRef.current;
       if(current.mode!=='active'&&current.mode!=='finish_only')return;
-      sessionBusyRef.current=true;
       try{
         const id=await getOrCreateDeviceId();
-        const local=await checkOfflineSession(firebaseUser.uid,id);
-        if(auth.currentUser?.uid!==firebaseUser.uid)return;
+        const local=await checkOfflineSession(user.uid,id);
+        if(auth.currentUser?.uid!==user.uid||sessionBusyRef.current||accountSessionRef.current.generation!==current.generation)return;
         setSession(local);
-        if(navigator.onLine&&current.generation!==undefined){
-          const remote=await checkRemoteSession(firebaseUser,id,current.generation);
-          if(auth.currentUser?.uid!==firebaseUser.uid)return;
-          if(remote==='replaced'){
-            await clearSessionLease(firebaseUser.uid);
-            setSession({mode:'replaced'});
-            window.sessionStorage.setItem('comandero-session-notice','Tu sesión se cerró porque abriste Comandero en otro dispositivo.');
-            await signOut(auth);
-          }
-        }
-      }catch{/* keep last verified lease on transient errors */}finally{sessionBusyRef.current=false;}
-    },30000);
-    window.addEventListener('online',refresh);window.addEventListener('focus',refresh);
-    return()=>{window.clearInterval(timer);window.removeEventListener('online',refresh);window.removeEventListener('focus',refresh);};
+        if(navigator.onLine&&local.expiresAtMs!==undefined&&local.expiresAtMs-Date.now()<=15*60000)void refreshAccountSession();
+      }catch{/* preserve verified local state during transient storage failures */}
+    };
+    const timer=window.setInterval(()=>void tick(),30000);
+    window.addEventListener('online',reconnect);
+    const focus=()=>void tick();
+    window.addEventListener('focus',focus);
+    return()=>{window.clearInterval(timer);window.removeEventListener('online',reconnect);window.removeEventListener('focus',focus);};
   },[firebaseUser,authReady,restaurant.id,refreshAccountSession,setSession]);
+
+  // A single owner-only listener replaces periodic server reads. If unavailable,
+  // use a bounded five-minute status fallback, not a lease renewal.
+  useEffect(()=>{
+    const user=firebaseUser;
+    const generation=accountSession.generation;
+    if(!user?.emailVerified||!authReady||!isOnline||generation===undefined||!['active','finish_only'].includes(accountSession.mode))return;
+    let disposed=false;
+    let fallback:number|undefined;
+    let replacing=false;
+    const replaced=async()=>{
+      if(disposed||replacing||auth.currentUser?.uid!==user.uid||accountSessionRef.current.generation!==generation)return;
+      replacing=true;
+      activeSyncScopeRef.current='';
+      setSession({mode:'replaced'});
+      try{await clearSessionLease(user.uid);}finally{
+        if(auth.currentUser?.uid===user.uid){
+          try{window.sessionStorage.setItem('comandero-session-notice','Tu sesión se cerró porque abriste Comandero en otro dispositivo.');}catch{/* storage unavailable */}
+          await signOut(auth);
+        }
+      }
+    };
+    const check=async()=>{
+      if(disposed||replacing||auth.currentUser?.uid!==user.uid)return;
+      const id=await getOrCreateDeviceId();
+      if(await checkRemoteSession(user,id,generation)==='replaced')await replaced();
+    };
+    const unavailable=()=>{
+      if(disposed||fallback!==undefined)return;
+      void check().catch(()=>{});
+      fallback=window.setInterval(()=>void check().catch(()=>{}),300000);
+    };
+    const stop=observeAccountSession(user.uid,generation,()=>void replaced().catch(()=>{}),unavailable);
+    return()=>{disposed=true;stop();if(fallback!==undefined)window.clearInterval(fallback);};
+  },[firebaseUser,authReady,isOnline,accountSession.generation,accountSession.mode,setSession]);
 
   // Attach role-scoped real-time listeners ONLY when cloud-linked, allowed by plan, & online
   useEffect(() => {
