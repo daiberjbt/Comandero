@@ -18,6 +18,7 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
+import { omitUndefinedFields } from '../utils/firestorePayload';
 import { APP_CONFIG } from '../config/appConfig';
 import {
   commitLocalMutation,
@@ -265,24 +266,24 @@ function sanitizeRestaurantForCloud(r: RestaurantConfig, isCreate: boolean) {
     incRate: Math.max(0, Math.min(100, Number(r.incRate || 0))),
     suggestedTipRate: Math.max(0, Math.min(100, Number(r.suggestedTipRate || 0))),
     printFormat: r.printFormat,
-    zones: r.zones.slice(0, 20),
-    paymentMethods: r.paymentMethods.slice(0, 15),
-    categories: r.categories.slice(0, 30),
+    zones: omitUndefinedFields(r.zones.slice(0, 20)),
+    paymentMethods: omitUndefinedFields(r.paymentMethods.slice(0, 15)),
+    categories: omitUndefinedFields(r.categories.slice(0, 30)),
     version: Math.max(1, Number(r.version || 1)),
   };
 
   assertNoHeavyBlobPayload(base, 'restaurant');
 
   if (isCreate) {
-    return {
+    return omitUndefinedFields({
       id: r.id,
       ownerId: r.ownerId,
       plan: 'free' as const,
       ...base,
-    };
+    });
   }
 
-  return base;
+  return omitUndefinedFields(base);
 }
 
 function sanitizeTableForCloud(t: TableNode, isCreate: boolean) {
@@ -306,14 +307,14 @@ function sanitizeTableForCloud(t: TableNode, isCreate: boolean) {
   assertNoHeavyBlobPayload(base, 'table');
 
   if (isCreate) {
-    return {
+    return omitUndefinedFields({
       id: t.id,
       restaurantId: t.restaurantId,
       ...base,
       ...(t.currentOrderId ? { currentOrderId: t.currentOrderId.slice(0, 128) } : {}),
       ...(typeof t.guestCount === 'number' ? { guestCount: t.guestCount } : {}),
       ...(typeof t.occupiedAt === 'number' ? { occupiedAt: t.occupiedAt } : {}),
-    };
+    });
   }
 
   return {
@@ -333,8 +334,8 @@ function sanitizeProductForCloud(p: MenuProduct, isCreate: boolean) {
     price: Math.max(0, roundCOP(p.price)),
     available: Boolean(p.available),
     favorite: Boolean(p.favorite),
-    variants: (p.variants || []).slice(0, 20),
-    addons: (p.addons || []).slice(0, 30),
+    variants: omitUndefinedFields((p.variants || []).slice(0, 20)),
+    addons: omitUndefinedFields((p.addons || []).slice(0, 30)),
     ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
     deleted: Boolean(p.deleted),
     version: Math.max(1, Number(p.version || 1)),
@@ -343,14 +344,14 @@ function sanitizeProductForCloud(p: MenuProduct, isCreate: boolean) {
   assertNoHeavyBlobPayload(base, 'product');
 
   if (isCreate) {
-    return {
+    return omitUndefinedFields({
       id: p.id,
       restaurantId: p.restaurantId,
       ...base,
-    };
+    });
   }
 
-  return base;
+  return omitUndefinedFields(base);
 }
 
 function sanitizeOrderForCloud(o: OrderRecord, isCreate: boolean) {
@@ -358,7 +359,7 @@ function sanitizeOrderForCloud(o: OrderRecord, isCreate: boolean) {
     ...(o.tableId ? { tableId: o.tableId.slice(0, 128) } : {}),
     ...(o.tableName ? { tableName: o.tableName.slice(0, 80) } : {}),
     status: o.status,
-    items: (o.items || []).slice(0, 100),
+    items: omitUndefinedFields((o.items || []).slice(0, 100)),
     subtotal: Math.max(0, roundCOP(o.subtotal)),
     discount: Math.max(0, roundCOP(o.discount)),
     ...(typeof o.ivaTax === 'number' ? { ivaTax: Math.max(0, roundCOP(o.ivaTax)) } : {}),
@@ -367,7 +368,7 @@ function sanitizeOrderForCloud(o: OrderRecord, isCreate: boolean) {
     tip: Math.max(0, roundCOP(o.tip)),
     total: Math.max(0, roundCOP(o.total)),
     paidAmount: Math.max(0, roundCOP(o.paidAmount)),
-    payments: (o.payments || []).slice(0, 20),
+    payments: omitUndefinedFields((o.payments || []).slice(0, 20)),
     ...(typeof o.guestCount === 'number' ? { guestCount: o.guestCount } : {}),
     ...(typeof o.closedAtMs === 'number' ? { closedAtMs: o.closedAtMs } : {}),
     version: Math.max(1, Number(o.version || 1)),
@@ -376,7 +377,7 @@ function sanitizeOrderForCloud(o: OrderRecord, isCreate: boolean) {
   assertNoHeavyBlobPayload(base, 'order');
 
   if (isCreate) {
-    return {
+    return omitUndefinedFields({
       id: o.id,
       restaurantId: o.restaurantId,
       orderNumber: Math.max(1, Math.min(999_999_999, Math.round(Number(o.orderNumber)))),
@@ -385,10 +386,10 @@ function sanitizeOrderForCloud(o: OrderRecord, isCreate: boolean) {
       waiterName: o.waiterName.slice(0, 100),
       openedAtMs: Number(o.openedAtMs),
       ...base,
-    };
+    });
   }
 
-  return base;
+  return omitUndefinedFields(base);
 }
 
 function sanitizeCashSessionForCloud(s: CashSession, isCreate: boolean) {
@@ -402,7 +403,7 @@ function sanitizeCashSessionForCloud(s: CashSession, isCreate: boolean) {
 
   const base = {
     status: s.status,
-    movements: (s.movements || []).slice(0, 150),
+    movements: omitUndefinedFields((s.movements || []).slice(0, 150)),
     expectedCash: roundCOP(s.expectedCash),
     ...(typeof s.countedCash === 'number' ? { countedCash: roundCOP(s.countedCash) } : {}),
     ...(typeof s.difference === 'number' ? { difference: roundCOP(s.difference) } : {}),
@@ -420,7 +421,7 @@ function sanitizeCashSessionForCloud(s: CashSession, isCreate: boolean) {
   assertNoHeavyBlobPayload(base, 'cashSession');
 
   if (isCreate) {
-    return {
+    return omitUndefinedFields({
       id: s.id,
       restaurantId: s.restaurantId,
       openedBy: s.openedBy.slice(0, 128),
@@ -428,10 +429,10 @@ function sanitizeCashSessionForCloud(s: CashSession, isCreate: boolean) {
       openedAtMs: Number(s.openedAtMs),
       initialBase: Math.max(0, roundCOP(s.initialBase)),
       ...base,
-    };
+    });
   }
 
-  return base;
+  return omitUndefinedFields(base);
 }
 
 function buildRoleOrderUpdatePayload(finalOrder: OrderRecord, activeRole: UserRole) {
@@ -449,7 +450,7 @@ function buildRoleOrderUpdatePayload(finalOrder: OrderRecord, activeRole: UserRo
       tip: Math.max(0, roundCOP(finalOrder.tip)),
       total: Math.max(0, roundCOP(finalOrder.total)),
       paidAmount: Math.max(0, roundCOP(finalOrder.paidAmount)),
-      payments: (finalOrder.payments || []).slice(0, 20),
+      payments: omitUndefinedFields((finalOrder.payments || []).slice(0, 20)),
       ...(typeof finalOrder.closedAtMs === 'number' ? { closedAtMs: finalOrder.closedAtMs } : {}),
       version: Math.max(1, Number(finalOrder.version || 1)),
       updatedAt: serverTimestamp(),
@@ -462,7 +463,7 @@ function buildRoleOrderUpdatePayload(finalOrder: OrderRecord, activeRole: UserRo
       ...(finalOrder.tableId ? { tableId: finalOrder.tableId.slice(0, 128) } : {}),
       ...(finalOrder.tableName ? { tableName: finalOrder.tableName.slice(0, 80) } : {}),
       status: finalOrder.status,
-      items: (finalOrder.items || []).slice(0, 100),
+      items: omitUndefinedFields((finalOrder.items || []).slice(0, 100)),
       subtotal: Math.max(0, roundCOP(finalOrder.subtotal)),
       ...(typeof finalOrder.ivaTax === 'number'
         ? { ivaTax: Math.max(0, roundCOP(finalOrder.ivaTax)) }
