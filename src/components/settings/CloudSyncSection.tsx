@@ -6,8 +6,6 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
-  Cloud,
-  CloudOff,
   Copy,
   Info,
   KeyRound,

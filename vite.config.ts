@@ -4,8 +4,10 @@ import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import { generateAppIcons } from './scripts/generate-app-icons';
 
 export default defineConfig(() => {
+  generateAppIcons(path.resolve(import.meta.dirname, 'public'));
   return {
     plugins: [
       react(),
@@ -14,11 +16,11 @@ export default defineConfig(() => {
         registerType: 'prompt',
         manifestFilename: 'manifest.webmanifest',
         includeAssets: [
-          'icon.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
+          'comandero-favicon-v2.png',
+          'comandero-apple-v2.png',
+          'comandero-pwa-192-v2.png',
+          'comandero-pwa-512-v2.png',
+          'comandero-maskable-512-v2.png',
         ],
         manifest: {
           id: '/',
@@ -33,19 +35,19 @@ export default defineConfig(() => {
           scope: '/',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: '/comandero-pwa-192-v2.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: '/comandero-pwa-512-v2.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: '/comandero-maskable-512-v2.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
