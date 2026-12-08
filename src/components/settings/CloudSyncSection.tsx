@@ -701,6 +701,12 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
             </div>
           )}
 
+          {showAdvancedTech && failedOutboxOps.length > 0 && (
+            <div className="rounded-xl border p-3 text-xs space-y-2">
+              <strong>Diagnóstico de cambios pendientes</strong>
+              {failedOutboxOps.map(op => <div key={op.id} className="break-words">{op.entityType} · {op.meta?.kind || op.action} · {op.diagnosticStage || 'sin diagnóstico previo'} · {op.diagnosticCode || 'pendiente de reintento'} · {op.entityId}</div>)}
+            </div>
+          )}
           {/* Collapsible Advanced Technical Details */}
           <div className="pt-1 border-t border-[#EFE9DF] dark:border-[#35302A]">
             <button

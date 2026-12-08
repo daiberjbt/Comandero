@@ -910,11 +910,11 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   useEffect(() => {
     if (!effectiveCloudSyncEnabled || !isOnline || isSyncing) return;
-    const delay = nextOutboxDelayMs(activePendingOutbox, Date.now());
+    const delay = nextOutboxDelayMs(outbox, Date.now());
     if (delay === null) return;
     const timer = window.setTimeout(() => { void syncNow(); }, delay);
     return () => window.clearTimeout(timer);
-  }, [effectiveCloudSyncEnabled, isOnline, isSyncing, activePendingOutbox, syncNow]);
+  }, [effectiveCloudSyncEnabled, isOnline, isSyncing, outbox, syncNow]);
 
   const syncStatus: SyncStatus = useMemo(() => {
     if (conflicts.length > 0) return 'conflict';

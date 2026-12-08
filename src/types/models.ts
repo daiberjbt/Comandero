@@ -509,6 +509,8 @@ export interface OutboxOp {
   lastError?: string;
   failedPermanent?: boolean;
   permanentReason?: string;
+  diagnosticStage?: string;
+  diagnosticCode?: string;
 }
 
 export interface CloudSyncTelemetry {

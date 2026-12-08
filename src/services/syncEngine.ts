@@ -1393,6 +1393,8 @@ export async function processOutboxQueue(
       } catch (err) {
         failed++;
         const classification = classifySyncError(err);
+        const diagnosticStage = err && typeof err === 'object' && 'syncStage' in err ? String(err.syncStage) : (freshOp.meta?.kind || freshOp.entityType);
+        const diagnosticCode = classification.code;
         console.warn('[Comandero sync]', {entityType:freshOp.entityType, action:freshOp.action, operation:freshOp.meta?.kind || 'normal', role:activeRole, code:classification.code});
         const retryCount = freshOp.retryCount + 1;
         const reachedCap = retryCount >= APP_CONFIG.sync.maxOutboxRetries;
@@ -1404,6 +1406,8 @@ export async function processOutboxQueue(
             retryCount,
             failedPermanent: true,
             permanentReason: classification.reason,
+            diagnosticStage,
+            diagnosticCode,
             lastError: classification.reason,
           });
         } else {
@@ -1564,9 +1568,13 @@ async function syncSingleOutboxOp(
       const tableRef = doc(db, 'restaurants', restaurantId, 'tables', local.tableId);
       const localOrderRef = doc(db, 'restaurants', restaurantId, 'orders', local.id);
 
+      let syncStage = 'open_table_order:read_table';
       const lockOutcome = await runTransaction(db, async (tx) => {
+        syncStage = 'open_table_order:read_table';
         const tableSnap = await tx.get(tableRef);
+        syncStage = 'open_table_order:read_order';
         const localOrderSnap = await tx.get(localOrderRef);
+        syncStage = 'open_table_order:commit';
         recordQueryExecuted((tableSnap.exists() ? 1 : 0) + (localOrderSnap.exists() ? 1 : 0));
 
         if (tableSnap.exists()) {
@@ -1621,7 +1629,7 @@ async function syncSingleOutboxOp(
           });
         }
         return { reusedRemote: false as const };
-      });
+      }).catch(err => { if(err && typeof err === 'object') Object.assign(err,{syncStage}); throw err; });
       recordWriteExecuted(2);
 
       if (lockOutcome.reusedRemote) {
