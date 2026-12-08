@@ -19,9 +19,12 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { omitUndefinedFields } from '../utils/firestorePayload';
+import { selectReadyOutboxOps, shouldApplyRemoteRecord } from '../utils/realtimeSync';
 import { APP_CONFIG } from '../config/appConfig';
 import {
   commitLocalMutation,
+  claimOutboxOp,
+  finishClaimedOutboxOp,
   getDb,
   makeTenantKey,
   removeOutboxOp,
@@ -1332,7 +1335,8 @@ export async function processOutboxQueue(
   incRate: number,
   cashMethodIds: Set<string>,
   activeRole: UserRole,
-  onLocalDelta: (delta: LocalDeltaPayload) => Promise<void>
+  onLocalDelta: (delta: LocalDeltaPayload) => Promise<void>,
+  canContinue: () => boolean = () => true
 ): Promise<{ processed: number; conflicts: number; failed: number }> {
   if (!auth.currentUser || !auth.currentUser.emailVerified || !navigator.onLine) {
     return { processed: 0, conflicts: 0, failed: 0 };
@@ -1356,20 +1360,16 @@ export async function processOutboxQueue(
     let failed = 0;
     const accumulatedDelta: LocalDeltaPayload = {};
 
-    const readyOps = ops
-      .filter((o) => !o.failedPermanent && o.nextRetryAt <= now)
-      .sort((a, b) => {
-        const pDiff = (a.priority === 'high' ? 0 : 1) - (b.priority === 'high' ? 0 : 1);
-        return pDiff !== 0 ? pDiff : a.createdAtMs - b.createdAtMs;
-      });
+    const readyOps = selectReadyOutboxOps(ops, now);
 
     if (readyOps.length === 0) {
       return { processed: 0, conflicts: 0, failed: 0 };
     }
 
     for (const op of readyOps) {
-      const freshOp = (await idb.get('outbox', op.id)) || op;
-      if (freshOp.failedPermanent) continue;
+      if (!canContinue() || !navigator.onLine || auth.currentUser?.uid !== uid) break;
+      const freshOp = await claimOutboxOp(op.id, generateLocalId('claim'));
+      if (!freshOp) continue;
       try {
         const res = await syncSingleOutboxOp(
           freshOp,
@@ -1387,7 +1387,7 @@ export async function processOutboxQueue(
           processed++;
         }
         mergeDelta(accumulatedDelta, res.delta);
-        await removeOutboxOp(freshOp.id);
+        await finishClaimedOutboxOp(freshOp);
       } catch (err) {
         failed++;
         const classification = classifySyncError(err);
@@ -1396,7 +1396,7 @@ export async function processOutboxQueue(
 
         if (classification.permanent || reachedCap) {
           recordPermanentError();
-          await updateOutboxOp({
+          await finishClaimedOutboxOp(freshOp, {
             ...freshOp,
             retryCount,
             failedPermanent: true,
@@ -1409,7 +1409,7 @@ export async function processOutboxQueue(
             APP_CONFIG.sync.maxBackoffMs,
             APP_CONFIG.sync.initialBackoffMs * Math.pow(2, retryCount - 1)
           );
-          await updateOutboxOp({
+          await finishClaimedOutboxOp(freshOp, {
             ...freshOp,
             retryCount,
             nextRetryAt: Date.now() + delay,
@@ -1478,27 +1478,6 @@ async function syncSingleOutboxOp(
     const local = op.payload as TableNode;
     const ref = doc(db, 'restaurants', restaurantId, 'tables', local.id);
 
-    // Non-transactional fast path for admin layout edits with no active order lock
-    if (
-      activeRole === 'admin' &&
-      op.baseVersion >= 1 &&
-      !op.meta?.kind &&
-      !local.currentOrderId &&
-      local.status === 'available'
-    ) {
-      recordSkippedPreRead(1);
-      try {
-        await updateDoc(ref, {
-          ...sanitizeTableForCloud(local, false),
-          updatedAt: serverTimestamp(),
-        });
-        recordWriteExecuted(1);
-        return { outcome: 'ok' };
-      } catch (err) {
-        if (!isNotFoundError(err)) throw err;
-      }
-    }
-
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(ref);
       recordQueryExecuted(snap.exists() ? 1 : 0);
@@ -1513,6 +1492,13 @@ async function syncSingleOutboxOp(
       const remoteVersion = Number(snap.data().version || 1);
       const remote = mapFirestoreTable(snap.data());
       const nextVersion = Math.max(remoteVersion + 1, Number(local.version || 1));
+      if (remote.currentOrderId && remote.currentOrderId !== local.currentOrderId) {
+        if (activeRole === 'admin' && !local.currentOrderId && local.status === 'available') {
+          const {status,currentOrderId,guestCount,occupiedAt,...layout} = sanitizeTableForCloud({...local,version:nextVersion},false) as Record<string,unknown>;
+          tx.update(ref,{...layout,updatedAt:serverTimestamp()});
+        }
+        return;
+      }
       // A stale kitchen or layout change must not undo the customer's request for a bill.
       if (remote.status === 'pending_payment' && ['preparing','ready','occupied'].includes(local.status) && remote.currentOrderId === local.currentOrderId) return;
       if (activeRole === 'cocina' && remote.status === 'pending_payment') return;
@@ -1620,7 +1606,7 @@ async function syncSingleOutboxOp(
             updatedAt: serverTimestamp(),
           });
         }
-        if (tableSnap.exists() && activeRole !== 'cocina') {
+        if (tableSnap.exists() && activeRole !== 'cocina' && local.status !== 'cancelled' && local.status !== 'paid') {
           const remoteVer = Number(tableSnap.data().version || 1);
           tx.update(tableRef, {
             status: 'occupied',
@@ -2071,7 +2057,7 @@ async function syncSingleOutboxOp(
               updatedAtMs: Date.now(),
             };
           }
-        } else if (kitchenTableId && remoteTable.status !== 'pending_payment') {
+        } else if (kitchenTableId && remoteTable.currentOrderId === finalOrder.id && remoteTable.status !== 'pending_payment') {
           const targetTblStatus: TableStatus | null =
             finalOrder.status === 'preparing'
               ? 'preparing'
@@ -2313,6 +2299,8 @@ export function attachActiveRestaurantListeners(params: {
   activeRole: UserRole;
   onLocalDelta: (delta: LocalDeltaPayload) => Promise<void>;
   onMembershipRoleChanged: (nextRole: UserRole) => void;
+  onMembersChanged?: (members: RestaurantMember[]) => void;
+  onOperationalAccessDenied?: () => void;
   onAccessRevoked: (reason: string) => void;
 }): Unsubscribe {
   const {
@@ -2322,6 +2310,8 @@ export function attachActiveRestaurantListeners(params: {
     activeRole,
     onLocalDelta,
     onMembershipRoleChanged,
+    onMembersChanged,
+    onOperationalAccessDenied,
     onAccessRevoked,
   } = params;
   if (!auth.currentUser || !auth.currentUser.emailVerified || restaurantId.startsWith('local_')) {
@@ -2335,6 +2325,8 @@ export function attachActiveRestaurantListeners(params: {
   const tenantKey = makeTenantKey(restaurantId, uid);
   const unsubs: Unsubscribe[] = [];
   let revokedTriggered = false;
+  let disposed = false;
+  const operationalDenied = () => { if (!disposed) onOperationalAccessDenied?.(); };
 
   const triggerRevoked = (msg: string) => {
     if (revokedTriggered) return;
@@ -2346,8 +2338,10 @@ export function attachActiveRestaurantListeners(params: {
   unsubs.push(
     onSnapshot(
       doc(db, 'restaurants', restaurantId, 'members', uid),
+      {includeMetadataChanges:true},
       (snap) => {
         recordQueryExecuted(snap.exists() ? 1 : 0);
+        if (disposed || snap.metadata.fromCache) return;
         if (!snap.exists()) {
           triggerRevoked('Tu membresía en este restaurante fue removida.');
           return;
@@ -2377,9 +2371,10 @@ export function attachActiveRestaurantListeners(params: {
     unsubs.push(
       onSnapshot(
         doc(db, 'restaurants', restaurantId, 'devices', deviceId),
+        {includeMetadataChanges:true},
         (snap) => {
           recordQueryExecuted(snap.exists() ? 1 : 0);
-          if (snap.exists() && snap.data().status === 'revoked') {
+          if (!disposed && !snap.metadata.fromCache && snap.exists() && snap.data().status === 'revoked') {
             triggerRevoked('Este dispositivo fue revocado por un administrador.');
           }
         },
@@ -2390,6 +2385,22 @@ export function attachActiveRestaurantListeners(params: {
         }
       )
     );
+  }
+
+  if (activeRole === 'admin' && onMembersChanged) {
+    unsubs.push(onSnapshot(
+      query(collection(db,'restaurants',restaurantId,'members'),where('restaurantId','==',restaurantId)),
+      snap => {
+        if(disposed || snap.metadata.fromCache) return;
+        const list = snap.docs.map(d => {
+          const data=d.data();
+          return {uid:String(data.uid),restaurantId:String(data.restaurantId),displayName:String(data.displayName),role:data.role as UserRole,status:data.status as 'active'|'revoked',inviteCode:data.inviteCode?String(data.inviteCode):undefined,updatedAtMs:toMillis(data.updatedAt)};
+        });
+        recordQueryExecuted(snap.docChanges().length);
+        onMembersChanged(list);
+      },
+      err => { if(isPermissionDeniedError(err)) operationalDenied(); }
+    ));
   }
 
   // 1. Restaurant settings (subscribed for admin, mesero, cajero; 1-time check for cocina if uncached)
@@ -2420,7 +2431,7 @@ export function attachActiveRestaurantListeners(params: {
         },
         (err) => {
           if (isPermissionDeniedError(err)) {
-            triggerRevoked('Acceso denegado a la configuración del restaurante.');
+            operationalDenied();
             return;
           }
           handleFirestoreError(err, OperationType.GET, `restaurants/${restaurantId}`);
@@ -2501,7 +2512,7 @@ export function attachActiveRestaurantListeners(params: {
         },
         (err) => {
           if (isPermissionDeniedError(err)) {
-            triggerRevoked('Acceso denegado al plano de mesas.');
+            operationalDenied();
             return;
           }
           handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/tables`);
@@ -2582,7 +2593,7 @@ export function attachActiveRestaurantListeners(params: {
         },
         (err) => {
           if (isPermissionDeniedError(err)) {
-            triggerRevoked('Acceso denegado al catálogo de productos.');
+            operationalDenied();
             return;
           }
           handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/products`);
@@ -2591,6 +2602,8 @@ export function attachActiveRestaurantListeners(params: {
     );
   }
 
+  let initialOrdersSnapshot = true;
+  let initialCashSnapshot = true;
   // 4. Role-scoped active orders — docChanges() + targeted terminal lookup on 'removed'
   unsubs.push(
     onSnapshot(
@@ -2599,10 +2612,12 @@ export function attachActiveRestaurantListeners(params: {
         where('restaurantId', '==', restaurantId),
         where('status', 'in', plan.ordersStatuses)
       ),
+      {includeMetadataChanges:true},
       async (snap) => {
-        const changes = snap.docChanges();
-        if (changes.length === 0) return;
-
+        if(disposed || snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+        const changes = initialOrdersSnapshot ? snap.docs.map(doc=>({type:'added' as const,doc})) : snap.docChanges();
+        const first = initialOrdersSnapshot;
+        initialOrdersSnapshot = false;
         const idb = await getDb();
         const pendingOps = await idb.getAllFromIndex('outbox', 'by-tenant', tenantKey);
         const pendingOrderIds = new Set(
@@ -2614,6 +2629,14 @@ export function attachActiveRestaurantListeners(params: {
 
         const ordersToSave: OrderRecord[] = [];
         const tablesToRelease: TableNode[] = [];
+        if (first) {
+          const visibleIds = new Set(snap.docs.map(d => d.id));
+          const locals = await idb.getAllFromIndex('orders','by-restaurant',restaurantId);
+          for(const local of locals) {
+            if(!plan.ordersStatuses.includes(local.status) || visibleIds.has(local.id) || pendingOrderIds.has(local.id)) continue;
+            try {const actual=await getDoc(doc(db,'restaurants',restaurantId,'orders',local.id));recordQueryExecuted(actual.exists()?1:0);if(actual.exists()) ordersToSave.push(mapFirestoreOrder(actual.data()));} catch { /* preserve local data; next reconnect retries */ }
+          }
+        }
         let skippedCount = 0;
 
         for (const change of changes) {
@@ -2669,7 +2692,7 @@ export function attachActiveRestaurantListeners(params: {
             continue;
           }
           const existingLocal = await idb.get('orders', remoteOrder.id);
-          if (isSameEntityVersion(existingLocal, remoteOrder)) {
+          if (!shouldApplyRemoteRecord(existingLocal, remoteOrder)) {
             skippedCount++;
             continue;
           }
@@ -2691,7 +2714,7 @@ export function attachActiveRestaurantListeners(params: {
       },
       (err) => {
         if (isPermissionDeniedError(err)) {
-          triggerRevoked('Acceso denegado a pedidos del restaurante.');
+          operationalDenied();
           return;
         }
         handleFirestoreError(err, OperationType.LIST, `restaurants/${restaurantId}/orders`);
@@ -2708,10 +2731,12 @@ export function attachActiveRestaurantListeners(params: {
           where('restaurantId', '==', restaurantId),
           where('status', '==', 'open')
         ),
+        {includeMetadataChanges:true},
         async (snap) => {
-          const changes = snap.docChanges();
-          if (changes.length === 0) return;
-
+          if(disposed || snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+          const changes = initialCashSnapshot ? snap.docs.map(doc=>({type:'added' as const,doc})) : snap.docChanges();
+          const first = initialCashSnapshot;
+          initialCashSnapshot = false;
           const idb = await getDb();
           const pendingOps = await idb.getAllFromIndex('outbox', 'by-tenant', tenantKey);
           const pendingCashIds = new Set(
@@ -2719,6 +2744,14 @@ export function attachActiveRestaurantListeners(params: {
           );
 
           const sessionsToSave: CashSession[] = [];
+          if(first) {
+            const visibleIds=new Set(snap.docs.map(d=>d.id));
+            const locals=await idb.getAllFromIndex('cashSessions','by-restaurant',restaurantId);
+            for(const local of locals) {
+              if(local.status!=='open'||visibleIds.has(local.id)||pendingCashIds.has(local.id)) continue;
+              try { const actual=await getDoc(doc(db,'restaurants',restaurantId,'cashSessions',local.id));recordQueryExecuted(actual.exists()?1:0);if(actual.exists())sessionsToSave.push(mapFirestoreCashSession(actual.data())); } catch { /* retain until next reconnect */ }
+            }
+          }
           let skippedCount = 0;
 
           for (const change of changes) {
@@ -2751,7 +2784,7 @@ export function attachActiveRestaurantListeners(params: {
               continue;
             }
             const existingLocal = await idb.get('cashSessions', remoteSess.id);
-            if (isSameEntityVersion(existingLocal, remoteSess)) {
+            if (!shouldApplyRemoteRecord(existingLocal, remoteSess)) {
               skippedCount++;
               continue;
             }
@@ -2776,6 +2809,7 @@ export function attachActiveRestaurantListeners(params: {
   }
 
   return () => {
+    disposed = true;
     unsubs.forEach((u) => u());
     setActiveListenerSummary(false, null, []);
   };

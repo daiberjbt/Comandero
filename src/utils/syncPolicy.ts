@@ -22,6 +22,7 @@ export function getRoleSubscriptionPlan(role: UserRole): RoleSubscriptionPlan {
         subscribeCashSessions: true,
         listenerNames: [
           'members',
+          'team',
           'devices',
           'restaurant',
           'tables',
@@ -68,12 +69,12 @@ export function getRoleSubscriptionPlan(role: UserRole): RoleSubscriptionPlan {
     case 'cocina':
       return {
         role: 'cocina',
-        subscribeRestaurant: false,
-        subscribeTables: false,
+        subscribeRestaurant: true,
+        subscribeTables: true,
         subscribeProducts: false,
         ordersStatuses: ['pending', 'preparing', 'ready'],
         subscribeCashSessions: false,
-        listenerNames: ['members', 'devices', 'orders:kitchen'],
+        listenerNames: ['members', 'devices', 'restaurant', 'tables', 'orders:kitchen'],
       };
   }
 }

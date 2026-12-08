@@ -503,6 +503,8 @@ export interface OutboxOp {
   priority: 'high' | 'normal';
   retryCount: number;
   nextRetryAt: number;
+  claimId?: string;
+  claimedUntilMs?: number;
   createdAtMs: number;
   lastError?: string;
   failedPermanent?: boolean;

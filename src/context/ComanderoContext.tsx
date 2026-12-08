@@ -11,6 +11,7 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
+import { nextOutboxDelayMs } from '../utils/realtimeSync';
 import { APP_CONFIG } from '../config/appConfig';
 import {
   cloudKnownUnlinkedMetaKey,
@@ -331,6 +332,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [outbox, setOutbox] = useState<OutboxOp[]>([]);
   const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
+  const syncingRef = useRef(false);
+  const activeSyncScopeRef = useRef('');
 
   const nextOrderNumberRef = useRef<number>(1);
   const configDebounceRef = useRef<number | null>(null);
@@ -398,6 +401,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const activeUid = firebaseUser?.uid || 'local';
   activeUidRef.current = activeUid;
   const activeTenantKey = makeTenantKey(restaurant.id, activeUid);
+  activeSyncScopeRef.current = effectiveCloudSyncEnabled && isOnline ? `${activeTenantKey}:${role}` : '';
 
   const activePendingOutbox = useMemo(
     () => outbox.filter((op) => !op.failedPermanent),
@@ -779,6 +783,13 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       deviceId,
       activeRole,
       onLocalDelta: applyLocalDelta,
+      onMembersChanged: (list) => setMembers(list),
+      onOperationalAccessDenied: () => {
+        lastServerLicenseCheckRef.current = {key:'',atMs:0};
+        void firebaseUser.getIdToken().then(idToken => refreshEntitlementStatusFromServer({restaurantId:restaurant.id,restaurantName:restaurantNameRef.current,deviceId,idToken})).then(result => {
+          if(restaurantIdRef.current === restaurant.id && activeUidRef.current === firebaseUser.uid) {setEntitlement(result.entitlement);setAdFreeVerified(result.entitlement.adFreeActive);}
+        }).catch(() => {});
+      },
       onMembershipRoleChanged: (nextRole) => {
         setCloudRole(nextRole);
         void setMeta(`cachedCloudRole::${firebaseUser.uid}`, nextRole);
@@ -861,7 +872,9 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   // Automatic Outbox sync when online, linked, & permitted by active license
   const syncNow = useCallback(async () => {
-    if (!effectiveCloudSyncEnabled || !isOnline || !firebaseUser || isSyncing) return;
+    if (!effectiveCloudSyncEnabled || !isOnline || !firebaseUser || syncingRef.current) return;
+    syncingRef.current = true;
+    const scope = activeSyncScopeRef.current;
     setIsSyncing(true);
     try {
       await processOutboxQueue(
@@ -871,9 +884,11 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         restaurant.incRate,
         cashMethodIds,
         role,
-        applyLocalDelta
+        applyLocalDelta,
+        () => activeSyncScopeRef.current === scope
       );
     } finally {
+      syncingRef.current = false;
       setIsSyncing(false);
     }
   }, [
@@ -890,13 +905,12 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   ]);
 
   useEffect(() => {
-    if (effectiveCloudSyncEnabled && isOnline && activePendingOutbox.length > 0) {
-      const timer = window.setTimeout(() => {
-        void syncNow();
-      }, 450);
-      return () => window.clearTimeout(timer);
-    }
-  }, [effectiveCloudSyncEnabled, isOnline, activePendingOutbox.length, syncNow]);
+    if (!effectiveCloudSyncEnabled || !isOnline || isSyncing) return;
+    const delay = nextOutboxDelayMs(activePendingOutbox, Date.now());
+    if (delay === null) return;
+    const timer = window.setTimeout(() => { void syncNow(); }, delay);
+    return () => window.clearTimeout(timer);
+  }, [effectiveCloudSyncEnabled, isOnline, isSyncing, activePendingOutbox, syncNow]);
 
   const syncStatus: SyncStatus = useMemo(() => {
     if (conflicts.length > 0) return 'conflict';
@@ -1036,36 +1050,15 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         version: restaurant.version + 1,
         updatedAtMs: Date.now(),
       };
-      await commitLocalMutation({ restaurant: updated });
-      await applyLocalDelta({ restaurant: updated });
-
-      if (isCloudLinked) {
-        if (configDebounceRef.current) {
-          window.clearTimeout(configDebounceRef.current);
-        }
-        const restId = updated.id;
-        const uidSnap = activeUid;
-        const tKeySnap = activeTenantKey;
-        const baseVer = restaurant.version;
-        configDebounceRef.current = window.setTimeout(async () => {
-          const res = await commitLocalMutation({
-            outboxOps: [
-              {
-                restaurantId: restId,
-                uid: uidSnap,
-                tenantKey: tKeySnap,
-                entityType: 'restaurant',
-                entityId: restId,
-                action: 'upsert',
-                baseVersion: baseVer,
-                payload: updated,
-                priority: 'normal',
-              },
-            ],
-          });
-          await applyLocalDelta({ outbox: res.tenantOutbox });
-        }, APP_CONFIG.sync.configDebounceMs);
-      }
+      const res = await commitLocalMutation({
+        restaurant: updated,
+        ...(isCloudLinked ? {outboxOps:[{
+          restaurantId:updated.id, uid:activeUid, tenantKey:activeTenantKey,
+          entityType:'restaurant' as const, entityId:updated.id, action:'upsert' as const,
+          baseVersion:restaurant.version, payload:updated, priority:'normal' as const,
+        }]} : {}),
+      });
+      await applyLocalDelta({restaurant:updated, ...(res.tenantOutbox ? {outbox:res.tenantOutbox} : {})});
     },
     [role, restaurant, isCloudLinked, activeUid, activeTenantKey, applyLocalDelta]
   );
@@ -1774,46 +1767,17 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         updatedAtMs: Date.now(),
       };
 
-      await commitLocalMutation({ orders: [updated] });
-      await applyLocalDelta({ orders: [updated] });
-
-      if (isCloudLinked) {
-        if (!draftBaseVersionRef.current.has(orderId)) {
-          draftBaseVersionRef.current.set(orderId, existing.version);
-        }
-        const existingTimer = draftDebounceTimersRef.current.get(orderId);
-        if (existingTimer !== undefined) {
-          window.clearTimeout(existingTimer);
-        }
-
-        const restId = restaurant.id;
-        const uidSnap = activeUid;
-        const tKeySnap = activeTenantKey;
-        const timerId = window.setTimeout(async () => {
-          draftDebounceTimersRef.current.delete(orderId);
-          const baseVer = draftBaseVersionRef.current.get(orderId) ?? existing.version;
-          draftBaseVersionRef.current.delete(orderId);
-          const latestOrder = ordersRef.current.find((o) => o.id === orderId) || updated;
-          if (isTerminalOrderStatus(latestOrder.status)) return;
-          const res = await commitLocalMutation({
-            outboxOps: [
-              {
-                restaurantId: restId,
-                uid: uidSnap,
-                tenantKey: tKeySnap,
-                entityType: 'order',
-                entityId: latestOrder.id,
-                action: 'upsert',
-                baseVersion: baseVer,
-                payload: latestOrder,
-                priority: 'normal',
-              },
-            ],
-          });
-          await applyLocalDelta({ outbox: res.tenantOutbox });
-        }, APP_CONFIG.sync.draftDebounceMs);
-        draftDebounceTimersRef.current.set(orderId, timerId);
-      }
+      const baseVer = draftBaseVersionRef.current.get(orderId) ?? existing.version;
+      cancelPendingDraftTimer(orderId);
+      const res = await commitLocalMutation({
+        orders: [updated],
+        ...(isCloudLinked ? {outboxOps:[{
+          restaurantId:restaurant.id, uid:activeUid, tenantKey:activeTenantKey,
+          entityType:'order' as const, entityId:updated.id, action:'upsert' as const,
+          baseVersion:baseVer, payload:updated, priority:'normal' as const,
+        }]} : {}),
+      });
+      await applyLocalDelta({orders:[updated], ...(res.tenantOutbox ? {outbox:res.tenantOutbox} : {})});
     },
     [
       role,

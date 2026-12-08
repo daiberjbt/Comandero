@@ -100,7 +100,7 @@ export function onboardingCompletedMetaKey(uid: string): string {
 }
 
 export function canCoalesceOutboxOp(existing: OutboxOp, incoming: OutboxOp): boolean {
-  if (existing.failedPermanent || incoming.failedPermanent) return false;
+  if (existing.failedPermanent || incoming.failedPermanent || existing.claimId) return false;
   if (existing.entityType !== incoming.entityType || existing.entityId !== incoming.entityId) {
     return false;
   }
@@ -115,6 +115,7 @@ export function canCoalesceOutboxOp(existing: OutboxOp, incoming: OutboxOp): boo
   if (
     existing.entityType === 'order' &&
     existing.meta?.kind === 'open_table_order' &&
+    !['cancelled','paid'].includes((incoming.payload as {status?:string})?.status || '') &&
     incoming.action === 'upsert' &&
     !incoming.meta?.kind
   ) {
@@ -591,6 +592,30 @@ export async function putInvitationLocal(i: RestaurantInvitation): Promise<void>
 
 export async function enqueueOutboxOp(op: OutboxOp): Promise<void> {
   await commitLocalMutation({ outboxOps: [op] });
+}
+
+export async function claimOutboxOp(id: string, claimId: string, now = Date.now()): Promise<OutboxOp | undefined> {
+  const db = await getDb();
+  const tx = db.transaction('outbox', 'readwrite');
+  const op = await tx.store.get(id);
+  if (!op || op.failedPermanent || op.nextRetryAt > now || (op.claimedUntilMs || 0) > now) {
+    await tx.done; return undefined;
+  }
+  const claimed = {...op, claimId, claimedUntilMs:now+120000};
+  await tx.store.put(claimed); await tx.done; return claimed;
+}
+
+export async function finishClaimedOutboxOp(op: OutboxOp, replacement?: OutboxOp): Promise<boolean> {
+  const db = await getDb();
+  const tx = db.transaction('outbox','readwrite');
+  const current = await tx.store.get(op.id);
+  if (!current || current.claimId !== op.claimId) { await tx.done; return false; }
+  if (replacement) {
+    await tx.store.put({...replacement,claimId:undefined,claimedUntilMs:undefined});
+  } else {
+    await tx.store.delete(op.id);
+  }
+  await tx.done; return true;
 }
 
 export async function removeOutboxOp(id: string): Promise<void> {
