@@ -1,3 +1,4 @@
+import type { UserSession } from './sessionPolicy.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -82,6 +83,7 @@ export interface StoredRestaurantBilling {
   revocationEpoch: number;
   maxDevicesOverride: number | null;
   devices: Record<string, DeviceSession>;
+  accountSession?: UserSession;
   trialAssigned: boolean;
   legacyMigrated: boolean;
   updatedAtMs: number;
@@ -254,6 +256,7 @@ export function readLicensingStore(storePath: string): LicensingStoreData {
             maxDevicesOverride:
               typeof v.maxDevicesOverride === 'number' ? v.maxDevicesOverride : null,
             devices: v.devices && typeof v.devices === 'object' ? v.devices : Object.create(null),
+            accountSession: v.accountSession,
             trialAssigned: Boolean(v.trialAssigned),
             legacyMigrated: Boolean(v.legacyMigrated),
             updatedAtMs: Number(v.updatedAtMs || Date.now()),
