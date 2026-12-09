@@ -9,6 +9,7 @@ import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
 import type { NequiConfigState } from './NequiQrCard';
 import { CloudSyncSection } from './settings/CloudSyncSection';
+import { InteractiveHelp } from './settings/InteractiveHelp';
 import {
   BackupConfirmModal,
   RemoveAdsModal,
@@ -338,7 +339,7 @@ export const SettingsView: React.FC<{
           {id:'preferencias',title:'Preferencias',description:'Apariencia y tema visual',art:'bell'},
           {id:'pagos_comprobantes',title:'Pagos y comprobantes',description:'Impuestos e impresión',art:'payments'},
           {id:'copias_seguridad',title:'Copias de seguridad',description:'Protege tus datos',art:'backup'},
-          {id:'ayuda',title:'Ayuda',description:'Guía rápida de Comandero',art:'help'},
+          {id:'ayuda',title:'Ayuda',description:'Manual interactivo de Comandero',art:'help'},
         ] as const).filter(item=>(item.id!=='plan_publicidad'||isOwner)&&(item.id!=='dispositivos_equipo'||role==='admin')).map(item=>(
           <button key={item.id} type="button" onClick={()=>setActiveSection(item.id)} className="comandero-setting-card text-left rounded-2xl border border-[#E7DFD1] dark:border-[#35302A] bg-white dark:bg-[#201D1A] p-3 sm:p-4">
             <SettingsIllustration kind={item.art}/>
@@ -1012,47 +1013,14 @@ export const SettingsView: React.FC<{
           <div className="flex items-start gap-3">
             
             <div>
-              <h2 className="text-base font-bold comandero-section-heading"><BrandIcon kind="help" active/>Ayuda y guía rápida</h2>
+              <h2 className="text-base font-bold comandero-section-heading"><BrandIcon kind="help" active/>Ayuda y manual de uso</h2>
               <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
-                Pasos esenciales para atender mesas y trabajar tranquilo incluso sin internet.
+                Consulta las funciones de Comandero con instrucciones prácticas según tu perfil.
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-            <div className="rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#EBE6DC] dark:border-[#35302A] p-3.5 space-y-1">
-              <div className="font-bold text-[#1C1917] dark:text-[#F4EFE6]">
-                1. Configura tu carta y mesas
-              </div>
-              <p className="text-[#6E675F] dark:text-[#A8A095]">
-                Organiza tu plano de mesas en modo edición y agrega tus platos y precios en Carta.
-              </p>
-            </div>
-            <div className="rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#EBE6DC] dark:border-[#35302A] p-3.5 space-y-1">
-              <div className="font-bold text-[#1C1917] dark:text-[#F4EFE6]">
-                2. Toma comandas y envía a cocina
-              </div>
-              <p className="text-[#6E675F] dark:text-[#A8A095]">
-                Toca cualquier mesa para agregar productos, notas o pedidos para llevar sin demoras.
-              </p>
-            </div>
-            <div className="rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#EBE6DC] dark:border-[#35302A] p-3.5 space-y-1">
-              <div className="font-bold text-[#1C1917] dark:text-[#F4EFE6]">
-                3. Cobra y controla tu caja
-              </div>
-              <p className="text-[#6E675F] dark:text-[#A8A095]">
-                Cobra con efectivo, tarjeta o QR en segundos y revisa tu arqueo al finalizar el turno.
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#EBE6DC] dark:border-[#35302A] p-3.5 flex items-start gap-2.5 text-xs">
-            <WifiOff className="w-4 h-4 text-[#9A6B06] dark:text-amber-300 shrink-0 mt-0.5" />
-            <div className="text-[#575049] dark:text-[#BFB7AC]">
-              <strong className="text-[#1C1917] dark:text-[#F4EFE6]">Protección sin internet:</strong>{' '}
-              Todos los pedidos y pagos se guardan primero en este dispositivo. Cuando vuelva la conexión y tengas la nube activa, se subirán automáticamente.
-            </div>
-          </div>
+          <InteractiveHelp role={role} isOwner={isOwner} onNavigate={onNavigate} onSectionChange={setActiveSection} />
 
           <article className="space-y-3 text-sm text-[#575049] dark:text-[#BFB7AC]">
             <h3 className="font-bold text-base text-[#1C1917] dark:text-[#F4EFE6]">Recursos para gestionar tu restaurante</h3>
