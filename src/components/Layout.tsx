@@ -116,7 +116,7 @@ export const Layout: React.FC<{
       return base;
     }, [role, isPlatformAdmin]);
 
-    const hasMobileOverflow = visibleItems.length > 5;
+    const hasMobileOverflow = visibleItems.length > 4;
     const mobilePrimaryItems = useMemo(
       () => (hasMobileOverflow ? visibleItems.slice(0, 4) : visibleItems),
       [hasMobileOverflow, visibleItems]
@@ -329,22 +329,11 @@ export const Layout: React.FC<{
             </div>
           )}
 
-          {!hasActiveOperation && <div className="md:hidden no-print max-w-[1440px] mx-auto px-4 pt-3">
-            <div className="flex items-center justify-between gap-3 min-w-0">
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold truncate">{userName}</p>
-                <p className="text-[11px] text-[#625B53] dark:text-[#A8A095]">{ROLE_LABELS[role]}</p>
-              </div>
-              <button type="button" onClick={()=>setSignOutOpen(true)} className="inline-flex shrink-0 items-center justify-center gap-2 min-h-[44px] px-3 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] bg-white dark:bg-[#292521] text-[#991B1B] dark:text-rose-300 text-xs font-semibold">
-                <LogOut className="w-4 h-4 shrink-0"/> Cerrar sesión
-              </button>
-            </div>
-          </div>}
           <div className="max-w-[1440px] mx-auto px-4 pt-5 pb-4 sm:px-6 sm:pt-6">{children}</div>
         </main>
 
         {/* Mobile Bottom Overflow Drawer ("Más") */}
-        {mobileMoreOpen && hasMobileOverflow && (
+        {mobileMoreOpen && (
           <div
             role="dialog"
             aria-modal="true"
@@ -454,7 +443,7 @@ export const Layout: React.FC<{
             );
           })}
 
-          {hasMobileOverflow && (
+          {(
             <button
               type="button"
               onClick={() => setMobileMoreOpen((prev) => !prev)}
