@@ -901,3 +901,10 @@ test('Owner assigns one delegate atomically; delegate manages ordinary employees
  const second=writeBatch(owner);second.set(slot,{uid:'u_cashier'});second.update(doc(owner,'restaurants','rest_1','members','u_cashier'),{role:'admin',updatedAt:serverTimestamp()});await assertFails(second.commit());
  const delegate=verifiedCtx('u_waiter').firestore();await assertSucceeds(updateDoc(doc(delegate,'restaurants','rest_1','members','u_cashier'),{role:'mesero',updatedAt:serverTimestamp()}));await assertFails(updateDoc(doc(delegate,'restaurants','rest_1','members','u_cashier'),{role:'admin',updatedAt:serverTimestamp()}));await assertFails(updateDoc(doc(delegate,'restaurants','rest_1','members','u_admin'),{status:'revoked',updatedAt:serverTimestamp()}));
 });
+
+test('Legacy delegated admin may be demoted or confirmed by the owner without a prior slot',{skip:SKIP_MSG},async()=>{
+ await testEnv!.withSecurityRulesDisabled(async ctx=>{await updateDoc(doc(ctx.firestore(),'restaurants','rest_1','members','u_waiter'),{role:'admin'});});
+ const owner=verifiedCtx('u_admin').firestore();
+ await assertSucceeds(updateDoc(doc(owner,'restaurants','rest_1','members','u_waiter'),{role:'mesero',updatedAt:serverTimestamp()}));
+ const batch=writeBatch(owner);batch.set(doc(owner,'restaurants','rest_1','teamPolicy','delegate'),{uid:'u_waiter'});batch.update(doc(owner,'restaurants','rest_1','members','u_waiter'),{role:'admin',updatedAt:serverTimestamp()});await assertSucceeds(batch.commit());
+});

@@ -98,7 +98,8 @@ service cloud.firestore {
     }
 
     function delegateSlotMatches(restaurantId, uid) {
-      return getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/teamPolicy/delegate).data.uid == uid;
+      return existsAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/teamPolicy/delegate) &&
+        getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/teamPolicy/delegate).data.uid == uid;
     }
 
     function isPaidBootstrapOwner(restaurantId) {

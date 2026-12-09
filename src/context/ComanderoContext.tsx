@@ -3121,6 +3121,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!isCloudLinked || (role!=='admin'||!firebaseUser)) return;
       if (!firebaseUser || memberId === firebaseUser.uid || memberId === restaurant.ownerId) throw new Error('No puedes revocar o cambiar el perfil del propietario desde este apartado.');
       if(restaurant.ownerId!==firebaseUser.uid&&(nextRole==='admin'||members.some(m=>m.uid===memberId&&m.role==='admin')))throw new Error('Solo el propietario puede gestionar al administrador delegado.');
+      if(nextRole==='admin'&&members.some(m=>m.uid!==restaurant.ownerId&&m.uid!==memberId&&m.role==='admin'))throw new Error('Primero cambia el rol de los demás administradores delegados. Solo puede quedar uno.');
       await updateCloudMemberRole(restaurant.id, memberId, nextRole, status);
       if(status === 'revoked') {
         const idToken = await firebaseUser.getIdToken();

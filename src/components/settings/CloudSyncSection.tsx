@@ -431,6 +431,9 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                     </div>
                   )}
 
+                  {isOwner&&members.some(m=>m.uid!==restaurant.ownerId&&m.role==='admin')&&(
+                    <p className="text-xs text-[#6E675F] dark:text-[#BFB7AC]">Si tenías administradores antes de esta actualización, conserva solo uno y confirma su asignación. No se eliminan sus cuentas ni sus datos.</p>
+                  )}
                   {members.length > 0 && (
                     <div className="divide-y divide-[#F1ECE2] dark:divide-[#2F2A25] text-xs">
                       {members.map((m) => (
@@ -455,8 +458,10 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                                 <option value="cocina">Cocina</option>
                                 <option value="cajero">Cajero</option>
                                 {isOwner&&(m.role==='admin'||!members.some(other=>other.uid!==restaurant.ownerId&&other.uid!==m.uid&&other.role==='admin'))&&<option value="admin">Administrador delegado</option>}
-                                <option value="admin">Administrador delegado</option>
                               </select>
+                              {isOwner&&m.role==='admin'&&m.status==='active'&&!members.some(other=>other.uid!==restaurant.ownerId&&other.uid!==m.uid&&other.role==='admin')&&(
+                                <button type="button" className="px-2.5 py-1 rounded-lg bg-[#FAF7F2] dark:bg-[#35302A] font-medium" onClick={async()=>{setDeviceActionError('');try{await updateMemberRole(m.uid,'admin','active');}catch(err){setDeviceActionError(friendlyError(err,'No pudimos confirmar la asignación.'));}}}>Confirmar delegado</button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() =>
@@ -549,7 +554,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                                 {formatDateTimeCO(dev.lastSeenAtMs)}
                               </div>
                             </div>
-                            <button
+                            {(isOwner||(dev.uid!==restaurant.ownerId&&dev.uid!==firebaseUser.uid&&dev.role!=='admin'&&!members.some(m=>m.uid===dev.uid&&m.role==='admin')))&&<button
                               type="button"
                               onClick={async () => {
                                 setDeviceActionError('');
@@ -567,7 +572,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                               className="px-2.5 py-1 rounded-lg bg-[#FDECEC] text-[#991B1B] font-medium shrink-0"
                             >
                               {dev.status === 'active' ? 'Revocar dispositivo' : 'Reactivar'}
-                            </button>
+                            </button>}
                           </div>
                         ))}
                       </div>
