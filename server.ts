@@ -1,5 +1,6 @@
 import { decideSession, transferDeviceSlot, hasLivePro, staffLeaseEnd, ownerOnlyDevices } from './server/sessionPolicy.ts';
 import crypto from 'node:crypto';
+import { createSlidingWindowRateLimiter } from './server/requestLimits.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
@@ -107,6 +108,7 @@ function loadFirebaseAppletConfig(): { projectId: string; firestoreDatabaseId: s
 }
 
 let cachedCerts: { certs: Record<string, string>; expiresAtMs: number } | null = null;
+let pendingCerts:Promise<Record<string,string>>|null=null;
 
 async function fetchGooglePublicCerts(): Promise<Record<string, string>> {
   const now = Date.now();
@@ -114,7 +116,9 @@ async function fetchGooglePublicCerts(): Promise<Record<string, string>> {
     return cachedCerts.certs;
   }
 
-  const res = await fetch(GOOGLE_CERTS_URL);
+  if(pendingCerts)return pendingCerts;
+  pendingCerts=(async()=>{
+  const res = await fetch(GOOGLE_CERTS_URL,{signal:AbortSignal.timeout(10000),redirect:'error'});
   if (!res.ok) {
     throw new Error('No se pudieron obtener certificados de autenticación.');
   }
@@ -127,6 +131,8 @@ async function fetchGooglePublicCerts(): Promise<Record<string, string>> {
     expiresAtMs: now + maxAgeSec * 1000,
   };
   return certs;
+  })();
+  try{return await pendingCerts;}finally{pendingCerts=null;}
 }
 
 export async function verifyFirebaseIdToken(
@@ -157,7 +163,7 @@ export async function verifyFirebaseIdToken(
     return null;
   }
 
-  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+  if (!header || !payload || typeof header!=='object' || typeof payload!=='object' || header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
     return null;
   }
 
@@ -168,10 +174,10 @@ export async function verifyFirebaseIdToken(
     payload.iss !== expectedIssuer ||
     typeof payload.sub !== 'string' ||
     !ID_PATTERN.test(payload.sub) ||
-    typeof payload.exp !== 'number' ||
+    typeof payload.exp !== 'number' || !Number.isSafeInteger(payload.exp) ||
     payload.exp <= nowSec ||
-    typeof payload.iat !== 'number' ||
-    payload.iat > nowSec + 300 ||
+    typeof payload.iat !== 'number' || !Number.isSafeInteger(payload.iat) ||
+    payload.iat > nowSec + 300 || payload.iat<=0 || payload.exp<=payload.iat ||
     typeof payload.auth_time !== 'number' || !Number.isSafeInteger(payload.auth_time) || payload.auth_time <= 0 || payload.auth_time > nowSec + 300 ||
     payload.email_verified !== true
   ) {
@@ -219,6 +225,8 @@ async function fetchMembershipFromFirestore(
 
   const res = await fetch(url, {
     method: 'GET',
+    signal:AbortSignal.timeout(15000),
+    redirect:'error',
     headers: {
       Authorization: `Bearer ${idToken}`,
     },
@@ -273,6 +281,8 @@ async function fetchPlatformAdminFromFirestore(
   try {
     const res = await fetch(url, {
       method: 'GET',
+      signal:AbortSignal.timeout(15000),
+      redirect:'error',
       headers: {
         Authorization: `Bearer ${idToken}`,
       },
@@ -501,50 +511,12 @@ function syncLegacyRecordIntoLicensing(
   return false;
 }
 
-function createSlidingWindowRateLimiter(maxRequests: number, windowMs: number) {
-  const buckets = new Map<string, number[]>();
-
-  return (key: string): { allowed: boolean; retryAfterSec: number } => {
-    const now = Date.now();
-    const cutoff = now - windowMs;
-    const prev = buckets.get(key) || [];
-    const active = prev.filter((ts) => ts > cutoff);
-
-    if (active.length >= maxRequests) {
-      const oldest = active[0] || now;
-      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
-      buckets.set(key, active);
-      return { allowed: false, retryAfterSec };
-    }
-
-    active.push(now);
-    buckets.set(key, active);
-
-    if (buckets.size > 5000) {
-      for (const [k, list] of buckets.entries()) {
-        if (list.every((ts) => ts <= cutoff)) {
-          buckets.delete(k);
-        }
-      }
-    }
-
-    return { allowed: true, retryAfterSec: 0 };
-  };
-}
-
 function extractBearerToken(req: Request): string {
   const authHeader = req.headers.authorization;
   if (typeof authHeader !== 'string') return '';
+  if(authHeader.length>8200)return '';
   const match = /^Bearer\s+([^\s]+)$/i.exec(authHeader.trim());
   return match ? match[1] : '';
-}
-
-function getClientIp(req: Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) {
-    return fwd.split(',')[0].trim().slice(0, 64);
-  }
-  return (req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 64);
 }
 
 function issueSignedToken(
@@ -581,6 +553,17 @@ export function createServerApp(options?: ServerAppOptions): Express {
   const safe = (handler: (req: Request, res: Response) => unknown) => (req: Request, res: Response, next: NextFunction) => {
     Promise.resolve().then(() => handler(req, res)).catch(next);
   };
+  // Global concurrency ceiling protects expensive authentication and external calls without trusting proxy headers.
+  let activeApiRequests=0;
+  app.use('/api',(req,res,next)=>{
+    res.setHeader('Cache-Control','no-store');
+    if(activeApiRequests>=128){res.setHeader('Retry-After','2');res.status(503).json({ok:false,error:'Servicio ocupado. Intenta nuevamente.'});return;}
+    activeApiRequests++;
+    let released=false;
+    const release=()=>{if(!released){released=true;activeApiRequests--;}};
+    res.once('finish',release);res.once('close',release);
+    next();
+  });
   app.use(express.json({ limit: '32kb' }));
 
   const firebaseCfg = loadFirebaseAppletConfig();
@@ -638,7 +621,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     ((restId: string, uid: string, token: string) =>
       fetchMembershipFromFirestore(projectId, databaseId, restId, uid, token));
   const fetchUserRestaurantFn = options?.fetchUserRestaurantFn ?? (options?.fetchMembershipFn ? async()=>'' : async(uid:string,token:string)=>{
-    const response=await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(uid)}`,{headers:{Authorization:'Bearer '+token}});
+    const response=await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(uid)}`,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(15000),redirect:'error'});
     if(response.status===404)return '';
     if(!response.ok)throw new CommercialUnavailable();
     const data=await response.json();const linked=data.fields?.restaurantId?.stringValue||'';
@@ -647,7 +630,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
   const fetchRestaurantOwnerFn=options?.fetchRestaurantOwnerFn??(async(restaurantId:string,token:string)=>{
     if(!ID_PATTERN.test(restaurantId))return '';
     if(restaurantId.startsWith('acct_'))return restaurantId.slice(5);
-    const response=await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/restaurants/${encodeURIComponent(restaurantId)}`,{headers:{Authorization:'Bearer '+token}});
+    const response=await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/restaurants/${encodeURIComponent(restaurantId)}`,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(15000),redirect:'error'});
     if(!response.ok)return '';
     const data=await response.json();return String(data.fields?.ownerId?.stringValue||'');
   });
@@ -656,7 +639,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if(await isOwner(restaurantId,uid,token))return true;
     if(options?.fetchDelegateUidFn)return (await options.fetchDelegateUidFn(restaurantId,token))===uid;
     if(options?.fetchMembershipFn)return false;
-    const response=await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/restaurants/${encodeURIComponent(restaurantId)}/teamPolicy/delegate`,{headers:{Authorization:'Bearer '+token}});
+    const response=await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/restaurants/${encodeURIComponent(restaurantId)}/teamPolicy/delegate`,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(15000),redirect:'error'});
     if(!response.ok)return false;
     const data=await response.json();return data.fields?.uid?.stringValue===uid;
   };
@@ -672,10 +655,6 @@ export function createServerApp(options?: ServerAppOptions): Express {
     60 * 1000
   );
 
-  app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('Cache-Control', 'no-store');
-    next();
-  });
 
   async function authenticateCaller(req: Request, res: Response): Promise<{
     user: VerifiedAuthUser;
@@ -858,11 +837,10 @@ export function createServerApp(options?: ServerAppOptions): Express {
   // LEGACY ENDPOINTS (Maintained for existing tests + migrated seamlessly)
   // ==========================================================
   routePost('/api/payments/remove-ads/verify-code', safe(async (req: Request, res: Response) => {
-    const ip = getClientIp(req);
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
 
-    const limitStatus = verifyLimiter(`${ip}:${authCtx.user.uid}`);
+    const limitStatus = verifyLimiter(authCtx.user.uid);
     if (!limitStatus.allowed) {
       res.setHeader('Retry-After', String(limitStatus.retryAfterSec));
       res.status(429).json({
@@ -999,11 +977,10 @@ export function createServerApp(options?: ServerAppOptions): Express {
   }));
 
   routePost('/api/payments/remove-ads/check-entitlement', safe(async (req: Request, res: Response) => {
-    const ip = getClientIp(req);
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
 
-    const limitStatus = checkLimiter(`${ip}:${authCtx.user.uid}`);
+    const limitStatus = checkLimiter(authCtx.user.uid);
     if (!limitStatus.allowed) {
       res.setHeader('Retry-After', String(limitStatus.retryAfterSec));
       res.status(429).json({ valid: false, error: 'Límite de consultas excedido.' });
@@ -1058,11 +1035,10 @@ export function createServerApp(options?: ServerAppOptions): Express {
   // PHASE 5 LICENSING, ASYMMETRIC TOKENS & DEVICE QUOTA
   // ==========================================================
   routePost('/api/licensing/check-status', safe(async (req: Request, res: Response) => {
-    const ip = getClientIp(req);
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
 
-    const limitStatus = checkLimiter(`${ip}:${authCtx.user.uid}`);
+    const limitStatus = checkLimiter(authCtx.user.uid);
     if (!limitStatus.allowed) {
       res.setHeader('Retry-After', String(limitStatus.retryAfterSec));
       res.status(429).json({ ok: false, error: 'Demasiadas consultas de licencia.' });
@@ -1137,11 +1113,10 @@ export function createServerApp(options?: ServerAppOptions): Express {
   }));
 
   routePost('/api/licensing/redeem-code', safe(async (req: Request, res: Response) => {
-    const ip = getClientIp(req);
     const authCtx = await authenticateCaller(req, res);
     if (!authCtx) return;
 
-    const limitStatus = verifyLimiter(`${ip}:${authCtx.user.uid}`);
+    const limitStatus = verifyLimiter(authCtx.user.uid);
     if (!limitStatus.allowed) {
       res.setHeader('Retry-After', String(limitStatus.retryAfterSec));
       res.status(429).json({ ok: false, error: 'Demasiados intentos de activación. Espera unos minutos.' });
@@ -2122,6 +2097,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
 
   app.use((error: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (res.headersSent) return next(error);
+    const status=(error as {status?:number}|null)?.status;
+    if(status===400||status===413||status===415){res.status(status).json({ok:false,error:status===413?'Solicitud demasiado grande.':'Solicitud inválida.'});return;}
     console.error('Error interno en API de Comandero.');
     res.status(503).json({ ok: false, error: 'Servicio temporalmente no disponible. Los datos locales se conservan.' });
   });

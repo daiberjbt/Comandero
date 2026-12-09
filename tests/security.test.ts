@@ -1,3 +1,4 @@
+import {createSlidingWindowRateLimiter} from '../server/requestLimits.ts';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -471,4 +472,21 @@ test('historical backup preserves original tax totals and does not truncate cata
  const result=parseAndSanitizeBackup(JSON.stringify({schemaVersion:1,restaurant,orders:[order],products}),restaurant);
  assert.equal(result.products.length,501);assert.equal(result.orders[0].total,10800);assert.equal(result.orders[0].incTax,800);
  assert.throws(()=>parseAndSanitizeBackup(JSON.stringify({schemaVersion:1,restaurant,orders:[{...order,total:1}]}),restaurant),/inconsistentes/);
+});
+
+
+test('request limiter is bounded and does not evict active quotas',()=>{
+ let now=0;
+ const limit=createSlidingWindowRateLimiter(2,1000,2,()=>now);
+ assert.equal(limit('a').allowed,true);assert.equal(limit('a').allowed,true);
+ assert.equal(limit('a').allowed,false);assert.equal(limit('b').allowed,true);
+ assert.equal(limit('c').allowed,false);assert.equal(limit('a').allowed,false);
+ now=1001;assert.equal(limit('c').allowed,true);
+});
+test('security headers apply to non-API responses and malformed bodies are client errors',async()=>{
+ const response=await fetch(srv.baseUrl+'/missing');
+ assert.equal(response.headers.get('x-frame-options'),'DENY');
+ assert.match(response.headers.get('content-security-policy')||'',/frame-ancestors/);
+ const bad=await fetch(srv.baseUrl+'/api/session/authorize',{method:'POST',headers:{'Content-Type':'application/json'},body:'{'});
+ assert.equal(bad.status,400);assert.equal(bad.headers.get('cache-control'),'no-store');
 });
