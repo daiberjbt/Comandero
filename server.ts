@@ -25,7 +25,7 @@ import {
   type LicensingStoreData,
   type StoredSigningKeyPair,
 } from './server/licensingStore.ts';
-import { CommercialRepository, firestoreTransport, CommercialUnavailable, type CommercialState } from './server/commercialRepository.ts';
+import { CommercialRepository, firestoreTransport, runtimeTokenProvider, CommercialUnavailable, type CommercialState } from './server/commercialRepository.ts';
 import { SplitCommercialRepository, splitFirestoreTransport, type CommercialScope } from './server/splitCommercialRepository.ts';
 import { normalizeCommercialConfig } from './src/config/pricingConfig.ts';
 import type { CommercialConfig, LicenseCycle, UserRole } from './src/types/models.ts';
@@ -1438,6 +1438,49 @@ export function createServerApp(options?: ServerAppOptions): Express {
         publicJwk: signingKeys.publicJwk,
       },
     });
+  }));
+
+  // Lazy, trusted migration: never infer the existing count from a client.
+  let membershipToken: (()=>Promise<string>)|undefined;
+  routePost('/api/licensing/members/init-quota', safe(async(req,res)=>{
+    const ctx=await authenticateCaller(req,res);
+    if(!ctx)return;
+    const restaurantId=String(req.body?.restaurantId||'');
+    const inviteCode=String(req.body?.inviteCode||'');
+    if(!ID_PATTERN.test(restaurantId)){res.status(400).json({ok:false,error:'Restaurante inválido.'});return;}
+    const caller=await fetchMembershipFn(restaurantId,ctx.user.uid,ctx.idToken);
+    const manager=caller?.status==='active'&&caller.role==='admin'&&await canManageTeam(restaurantId,ctx.user.uid,ctx.idToken);
+    const root='https://firestore.googleapis.com/v1/projects/'+encodeURIComponent(projectId)+'/databases/'+encodeURIComponent(databaseId)+'/documents';
+    const tenant=root+'/restaurants/'+encodeURIComponent(restaurantId);
+    if(!manager){
+      if(!ID_PATTERN.test(inviteCode)){res.status(403).json({ok:false,error:'Solicita al propietario configurar los cupos.'});return;}
+      const invite=await fetch(tenant+'/invitations/'+encodeURIComponent(inviteCode),{headers:{Authorization:'Bearer '+ctx.idToken},signal:AbortSignal.timeout(15000)});
+      if(!invite.ok){res.status(403).json({ok:false,error:'Invitación inválida.'});return;}
+      const fields=(await invite.json()).fields;
+      if(fields?.status?.stringValue!=='pending'||fields?.role?.stringValue==='admin'||Date.parse(fields?.expiresAt?.timestampValue||'')<=Date.now()||!Number.isFinite(Date.parse(fields?.expiresAt?.timestampValue||''))){res.status(403).json({ok:false,error:'Invitación inválida.'});return;}
+    }
+    membershipToken??=runtimeTokenProvider(projectId,databaseId);
+    const token=await membershipToken();
+    const headers={Authorization:'Bearer '+token,'Content-Type':'application/json'};
+    const quota=tenant+'/teamPolicy/quota';
+    const existing=await fetch(quota,{headers,signal:AbortSignal.timeout(15000)});
+    if(existing.ok){res.json({ok:true});return;}
+    if(existing.status!==404)throw new CommercialUnavailable();
+    // Rules prevent any activation or revocation until this document exists.
+    // A create-only precondition protects concurrent migration requests.
+    const active=await fetch(tenant+':runQuery',{method:'POST',headers,signal:AbortSignal.timeout(15000),body:JSON.stringify({structuredQuery:{from:[{collectionId:'members'}],where:{fieldFilter:{field:{fieldPath:'status'},op:'EQUAL',value:{stringValue:'active'}}}}})});
+    if(!active.ok)throw new CommercialUnavailable();
+    const rows=await active.json();
+    if(!Array.isArray(rows))throw new CommercialUnavailable();
+    const count=rows.filter((r:any)=>r.document).length;
+    if(count<1)throw new CommercialUnavailable();
+    const name='projects/'+projectId+'/databases/'+databaseId+'/documents/restaurants/'+restaurantId+'/teamPolicy/quota';
+    const write=await fetch(root+':commit',{method:'POST',headers,signal:AbortSignal.timeout(15000),body:JSON.stringify({writes:[{update:{name,fields:{count:{integerValue:String(count)},changedUid:{stringValue:''}}},currentDocument:{exists:false}}]})});
+    if(!write.ok){
+      const retry=await fetch(quota,{headers,signal:AbortSignal.timeout(15000)});
+      if(!retry.ok)throw new CommercialUnavailable();
+    }
+    res.json({ok:true});
   }));
 
   routePost('/api/licensing/members/release-devices', safe(async (req: Request, res: Response) => {

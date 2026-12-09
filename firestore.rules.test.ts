@@ -124,6 +124,8 @@ async function seedFixtures() {
     await setDoc(doc(db, '_platformCommercialV2', 'config', 'restaurants', 'rest_1'), { proExpiresAtMs: Date.now() + 86400000, proRevoked: false });
 
     await setDoc(doc(db, '_platformCommercialV2', 'config', 'restaurants', 'rest_2'), { proExpiresAtMs: Date.now() + 86400000, proRevoked: false });
+    await setDoc(doc(db,'restaurants','rest_1','teamPolicy','quota'),{count:4,changedUid:''});
+    await setDoc(doc(db,'restaurants','rest_2','teamPolicy','quota'),{count:1,changedUid:''});
     // Members of rest_1
     await setDoc(doc(db, 'restaurants', 'rest_1', 'members', 'u_admin'), {
       uid: 'u_admin',
@@ -664,6 +666,7 @@ test('DD-12 & REQ-07/08: Invitaciones de un solo uso con vencimiento y revocaciÃ
 
   // Valid pending invitation atomic accept with matching role succeeds ONCE
   const okBatch = writeBatch(joinerDb);
+  okBatch.update(doc(joinerDb,'restaurants','rest_1','teamPolicy','quota'),{count:5,changedUid:'u_new_waiter'});
   okBatch.set(doc(joinerDb, 'restaurants', 'rest_1', 'members', 'u_new_waiter'), {
     uid: 'u_new_waiter',
     restaurantId: 'rest_1',
@@ -907,4 +910,19 @@ test('Legacy delegated admin may be demoted or confirmed by the owner without a 
  const owner=verifiedCtx('u_admin').firestore();
  await assertSucceeds(updateDoc(doc(owner,'restaurants','rest_1','members','u_waiter'),{role:'mesero',updatedAt:serverTimestamp()}));
  const batch=writeBatch(owner);batch.set(doc(owner,'restaurants','rest_1','teamPolicy','delegate'),{uid:'u_waiter'});batch.update(doc(owner,'restaurants','rest_1','members','u_waiter'),{role:'admin',updatedAt:serverTimestamp()});await assertSucceeds(batch.commit());
+});
+
+test('Shared membership cap: fifth allowed, sixth and count tampering rejected, revocation frees one slot',{skip:SKIP_MSG},async()=>{
+ const db=verifiedCtx('u_admin').firestore();
+ const quota=doc(db,'restaurants','rest_1','teamPolicy','quota');
+ const revoked=doc(db,'restaurants','rest_1','members','u_revoked');
+ const first=writeBatch(db);first.update(quota,{count:5,changedUid:'u_revoked'});first.update(revoked,{status:'active',updatedAt:serverTimestamp()});await assertSucceeds(first.commit());
+ const extra=doc(db,'restaurants','rest_1','members','u_extra');
+ const data={uid:'u_extra',restaurantId:'rest_1',displayName:'Extra',role:'mesero',status:'active',createdAt:serverTimestamp(),updatedAt:serverTimestamp()};
+ await assertFails(setDoc(extra,data));
+ const sixth=writeBatch(db);sixth.update(quota,{count:6,changedUid:'u_extra'});sixth.set(extra,data);await assertFails(sixth.commit());
+ await assertFails(updateDoc(quota,{count:4,changedUid:'u_waiter'}));
+ const release=writeBatch(db);release.update(quota,{count:4,changedUid:'u_revoked'});release.update(revoked,{status:'revoked',updatedAt:serverTimestamp()});await assertSucceeds(release.commit());
+ const next=writeBatch(db);next.update(quota,{count:5,changedUid:'u_extra'});next.set(extra,data);await assertSucceeds(next.commit());
+ await assertFails(deleteDoc(extra));
 });

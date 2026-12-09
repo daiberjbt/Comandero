@@ -434,6 +434,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                   {isOwner&&members.some(m=>m.uid!==restaurant.ownerId&&m.role==='admin')&&(
                     <p className="text-xs text-[#6E675F] dark:text-[#BFB7AC]">Si tenías administradores antes de esta actualización, conserva solo uno y confirma su asignación. No se eliminan sus cuentas ni sus datos.</p>
                   )}
+                  {members.length>0&&<p className="text-xs font-semibold">Cuentas activas: {members.filter(m=>m.status==='active').length} / 5 (incluye al propietario)</p>}
                   {members.length > 0 && (
                     <div className="divide-y divide-[#F1ECE2] dark:divide-[#2F2A25] text-xs">
                       {members.map((m) => (

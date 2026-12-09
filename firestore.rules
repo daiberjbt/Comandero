@@ -102,6 +102,37 @@ service cloud.firestore {
         getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/teamPolicy/delegate).data.uid == uid;
     }
 
+    function memberQuotaPath(restaurantId) {
+      return /databases/$(database)/documents/restaurants/$(restaurantId)/teamPolicy/quota;
+    }
+
+    function memberQuotaChange(restaurantId, uid, delta) {
+      let p = memberQuotaPath(restaurantId);
+      return exists(p) && existsAfter(p) &&
+        getAfter(p).data.changedUid == uid &&
+        getAfter(p).data.count == get(p).data.count + delta;
+    }
+
+    function validMemberQuotaUpdate(restaurantId) {
+      let uid = incoming().changedUid;
+      let member = /databases/$(database)/documents/restaurants/$(restaurantId)/members/$(uid);
+      return isEmailVerified() && hasCurrentAccountSession() &&
+        incoming().keys().hasOnly(['count','changedUid']) &&
+        incoming().count is int && incoming().count >= 1 &&
+        isValidId(uid) && existsAfter(member) &&
+        getAfter(member).data.updatedAt == request.time &&
+        (
+          (incoming().count == existing().count + 1 && incoming().count <= 5 &&
+           hasCurrentPro(restaurantId) &&
+           (!exists(member) || get(member).data.status == 'revoked') &&
+           getAfter(member).data.status == 'active' &&
+           (request.auth.uid == uid || canManageTeam(restaurantId))) ||
+          (incoming().count == existing().count - 1 &&
+           canManageTeam(restaurantId) && exists(member) &&
+           get(member).data.status == 'active' && getAfter(member).data.status == 'revoked')
+        );
+    }
+
     function isPaidBootstrapOwner(restaurantId) {
       return isEmailVerified() && restaurantId == 'acct_' + request.auth.uid &&
         hasCurrentPro(restaurantId) &&
@@ -552,6 +583,9 @@ service cloud.firestore {
       allow delete: if false;
 
       match /teamPolicy/{policyId} {
+        // Count-only projection. Only the trusted backend may initialize it from existing memberships.
+        allow get: if policyId == 'quota' && isEmailVerified();
+        allow update: if policyId == 'quota' && validMemberQuotaUpdate(restaurantId);
         allow get: if policyId == 'delegate' && isActiveMember(restaurantId);
         allow create, update: if policyId == 'delegate' && isRestaurantOwner(restaurantId) &&
           incoming().keys().hasOnly(['uid']) && incoming().uid is string &&
@@ -591,9 +625,11 @@ service cloud.firestore {
               get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.role == incoming().role &&
               getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.status == 'accepted' &&
               getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.acceptedBy == request.auth.uid &&
-              incoming().status == 'active'
+              incoming().status == 'active' &&
+              memberQuotaChange(restaurantId, memberId, 1)
             ) ||
-            (canManageTeam(restaurantId) && hasCurrentPro(restaurantId) && incoming().role != 'admin')
+            (canManageTeam(restaurantId) && hasCurrentPro(restaurantId) && incoming().role != 'admin' &&
+             (incoming().status == 'revoked' || memberQuotaChange(restaurantId, memberId, 1)))
           );
         allow update: if isEmailVerified() &&
           isValidId(restaurantId) &&
@@ -603,6 +639,9 @@ service cloud.firestore {
           incoming().restaurantId == existing().restaurantId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
+          (incoming().status == existing().status ||
+           (incoming().status == 'active' && memberQuotaChange(restaurantId,memberId,1)) ||
+           (incoming().status == 'revoked' && memberQuotaChange(restaurantId,memberId,-1))) &&
           (
             (
               canManageTeam(restaurantId) &&
@@ -631,7 +670,7 @@ service cloud.firestore {
               getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.acceptedBy == request.auth.uid
             )
           );
-        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(memberId) && memberId != request.auth.uid && memberId != get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId && isRestaurantOwner(restaurantId) && existing().role != 'admin';
+        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(memberId) && memberId != request.auth.uid && memberId != get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId && isRestaurantOwner(restaurantId) && existing().role != 'admin' && existing().status == 'revoked';
       }
 
       match /invitations/{inviteCode} {

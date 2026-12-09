@@ -857,6 +857,18 @@ export async function createCloudRestaurantAndMigrate(params: {
   return newRestId;
 }
 
+async function ensureMembershipQuota(restaurantId:string,inviteCode?:string) {
+  const ref=doc(db,'restaurants',restaurantId,'teamPolicy','quota');
+  const snap=await getDoc(ref);
+  if(snap.exists())return ref;
+  const token=await auth.currentUser?.getIdToken();
+  if(!token)throw new Error('Inicia sesión para gestionar el equipo.');
+  const response=await fetch('/api/licensing/members/init-quota',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId,inviteCode})});
+  const data=await response.json();
+  if(!response.ok||!data.ok)throw new Error(data.error||'No pudimos preparar los cupos del restaurante.');
+  return ref;
+}
+
 export async function createCloudInvitation(params: {
   restaurantId: string;
   restaurantName: string;
@@ -864,6 +876,7 @@ export async function createCloudInvitation(params: {
   createdBy: string;
   ttlMs?: number;
 }): Promise<RestaurantInvitation> {
+  await ensureMembershipQuota(params.restaurantId);
   const code = generateSecureCode('INV', 12);
   const now = Date.now();
   const ttl = Math.min(14 * 24 * 60 * 60 * 1000, Math.max(60 * 60 * 1000, params.ttlMs ?? DEFAULT_INVITE_TTL_MS));
@@ -987,33 +1000,26 @@ export async function acceptCloudInvitation(params: {
 
   const role = invData.role as UserRole;
   const memberRef = doc(db,'restaurants',cleanRestId,'members',params.uid);
-  const previous = await getDoc(memberRef);
-  if(previous.exists() && previous.data().status === 'active') throw new Error('Ya perteneces a este restaurante. Usa Buscar mi negocio.');
-  const batch = writeBatch(db);
-  batch.set(memberRef, {
-    uid: params.uid,
-    restaurantId: cleanRestId,
-    displayName: (params.displayName || 'Empleado').slice(0, 100),
-    role,
-    status: 'active',
-    inviteCode: cleanCode,
-    createdAt: previous.exists() ? previous.data().createdAt : serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-  batch.update(invRef, {
-    status: 'accepted',
-    acceptedBy: params.uid,
-    updatedAt: serverTimestamp(),
-  });
-  batch.update(doc(db, 'users', params.uid), {
-    restaurantId: cleanRestId,
-    role,
-    updatedAt: serverTimestamp(),
-  });
-
+  const quotaRef=await ensureMembershipQuota(cleanRestId,cleanCode);
   try {
-    await batch.commit();
-    recordWriteExecuted(3);
+    await runTransaction(db,async tx=>{
+      const previous=await tx.get(memberRef);
+      const quota=await tx.get(quotaRef);
+      const invitation=await tx.get(invRef);
+      if(previous.exists()&&previous.data().status==='active')throw new Error('Ya perteneces a este restaurante. Usa Buscar mi negocio.');
+      if(!invitation.exists()||invitation.data().status!=='pending')throw new Error('La invitación ya no está disponible.');
+      const count=Number(quota.data()?.count);
+      if(!Number.isInteger(count)||count<1)throw new Error('No pudimos verificar los cupos.');
+      if(count>=5)throw new Error('El restaurante alcanzó el límite de 5 cuentas activas. Solicita liberar un cupo.');
+      tx.update(quotaRef,{count:count+1,changedUid:params.uid});
+      tx.set(memberRef,{
+        uid:params.uid,restaurantId:cleanRestId,displayName:(params.displayName||'Empleado').slice(0,100),
+        role,status:'active',inviteCode:cleanCode,createdAt:previous.exists()?previous.data().createdAt:serverTimestamp(),updatedAt:serverTimestamp(),
+      });
+      tx.update(invRef,{status:'accepted',acceptedBy:params.uid,updatedAt:serverTimestamp()});
+      tx.update(doc(db,'users',params.uid),{restaurantId:cleanRestId,role,updatedAt:serverTimestamp()});
+    });
+    recordWriteExecuted(4);
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       throw new Error('No fue posible aceptar esta invitación (puede haber vencido o haber sido revocada).');
@@ -1057,9 +1063,12 @@ export async function updateCloudMemberRole(
   try {
     const memberRef=doc(db,'restaurants',restaurantId,'members',memberId);
     const slotRef=doc(db,'restaurants',restaurantId,'teamPolicy','delegate');
+    const quotaRef=await ensureMembershipQuota(restaurantId);
     await runTransaction(db,async tx=>{
       const member=await tx.get(memberRef);
       if(!member.exists())throw new Error('El empleado no existe.');
+      const changesStatus=member.data().status!==status;
+      const quota=changesStatus?await tx.get(quotaRef):null;
       if(role==='admin'||member.data().role==='admin'){
         const slot=await tx.get(slotRef);
         const uid=String(slot.data()?.uid||'');
@@ -1067,6 +1076,12 @@ export async function updateCloudMemberRole(
           if(uid&&uid!==memberId)throw new Error('Solo puedes tener un administrador delegado.');
           tx.set(slotRef,{uid:memberId});
         }else if(uid===memberId)tx.set(slotRef,{uid:''});
+      }
+      if(changesStatus){
+        const count=Number(quota?.data()?.count);
+        if(!Number.isInteger(count)||count<1)throw new Error('No pudimos verificar los cupos.');
+        if(status==='active'&&count>=5)throw new Error('El restaurante alcanzó el límite de 5 cuentas activas.');
+        tx.update(quotaRef,{count:count+(status==='active'?1:-1),changedUid:memberId});
       }
       tx.update(memberRef,{role,status,updatedAt:serverTimestamp()});
     });
