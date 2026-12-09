@@ -499,12 +499,13 @@ export const RemoveAdsModal: React.FC<RemoveAdsModalProps> = ({
 
 interface BackupConfirmModalProps {
   open: boolean;
+  busy?:boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }
 
 export const BackupConfirmModal: React.FC<BackupConfirmModalProps> = ({
-  open,
+  open,busy=false,
   onCancel,
   onConfirm,
 }) => {
@@ -533,20 +534,22 @@ export const BackupConfirmModal: React.FC<BackupConfirmModalProps> = ({
           </h3>
         </div>
         <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
-          Se actualizará la configuración, mesas y catálogo local. Los pedidos y cierres ya existentes no se duplicarán.
+          Se recuperarán la configuración, las mesas y los platos activos del respaldo, sin eliminar registros nuevos ni alterar pedidos activos. Los pedidos históricos y cierres faltantes se recuperan localmente, sin duplicarlos ni reenviar sus pagos a la nube.
         </p>
         <div className="flex gap-2 justify-end">
           <button
             onClick={onCancel}
-            className="px-4 py-2 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] text-xs font-medium"
+            disabled={busy}
+            className="px-4 py-2 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] text-xs font-medium disabled:opacity-50"
           >
             Cancelar
           </button>
           <button
             onClick={onConfirm}
-            className="px-4 py-2 rounded-xl bg-[#F5B82E] text-[#1E1B18] text-xs font-semibold"
+            disabled={busy}
+            className="px-4 py-2 rounded-xl bg-[#F5B82E] text-[#1E1B18] text-xs font-semibold disabled:opacity-50"
           >
-            Restaurar respaldo
+            {busy?'Restaurando…':'Restaurar respaldo'}
           </button>
         </div>
       </div>

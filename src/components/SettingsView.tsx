@@ -103,6 +103,7 @@ export const SettingsView: React.FC<{
   const [newMethodName, setNewMethodName] = useState('');
 
   const [pendingImportJson, setPendingImportJson] = useState<string | null>(null);
+  const [restoringBackup,setRestoringBackup]=useState(false);
   const [backupFeedback, setBackupFeedback] = useState('');
 
   const [supportModalOpen, setSupportModalOpen] = useState(false);
@@ -181,17 +182,18 @@ export const SettingsView: React.FC<{
   };
 
   const handleConfirmImport = async () => {
-    if (!pendingImportJson) return;
+    if (!pendingImportJson||restoringBackup) return;
+    setRestoringBackup(true);
     try {
       const summary = await importBackup(pendingImportJson);
       setBackupFeedback(
-        `Respaldo restaurado: ${summary.tables} mesas, ${summary.products} productos, ${summary.orders} pedidos nuevos y ${summary.cashSessions} turnos de caja.`
+        `Respaldo restaurado: ${summary.tables} mesas, ${summary.products} productos activos, ${summary.orders} pedidos históricos y ${summary.cashSessions} cierres recuperados localmente.${isCloudLinked?' La carta y el plano se sincronizarán con la nube.':''}`
       );
       setPendingImportJson(null);
     } catch (err) {
       setBackupFeedback(friendlyError(err, 'No pudimos restaurar el respaldo. Verifica que el archivo sea válido.'));
       setPendingImportJson(null);
-    }
+    }finally{setRestoringBackup(false);}
   };
 
   const adsRemoved = entitlement.adFreeActive || adFreeVerified;
@@ -805,6 +807,7 @@ export const SettingsView: React.FC<{
                     }
                     const reader = new FileReader();
                     reader.onload = () => setPendingImportJson(String(reader.result || ''));
+                    reader.onerror=()=>setBackupFeedback('No se pudo leer el archivo de respaldo. Inténtalo nuevamente.');
                     reader.readAsText(file);
                     e.target.value = '';
                   }}
@@ -1095,7 +1098,8 @@ export const SettingsView: React.FC<{
 
       <BackupConfirmModal
         open={Boolean(pendingImportJson)}
-        onCancel={() => setPendingImportJson(null)}
+        busy={restoringBackup}
+        onCancel={() => {if(!restoringBackup)setPendingImportJson(null);}}
         onConfirm={handleConfirmImport}
       />
 

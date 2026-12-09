@@ -476,6 +476,7 @@ export type OutboxEntityType =
   | 'cashSession';
 
 export interface OutboxOpMeta {
+  backupRestore?:boolean;
   kind?:
     | 'open_table_order'
     | 'payment_atomic'

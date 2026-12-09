@@ -115,6 +115,7 @@ import type {
 } from '../types/models';
 import { buildDefaultFreeEntitlementState } from '../utils/licenseCrypto';
 import { parseAndSanitizeBackup } from '../utils/backupSanitizer';
+import { restoreCatalog,restoreTableLayout } from '../utils/backupRestore';
 import {
   allocateUniqueOrderNumber,
   calculateOrderTotals,
@@ -3590,35 +3591,49 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         throw new Error('Solo un administrador puede importar respaldos.');
       }
       const cleanBackup = parseAndSanitizeBackup(jsonString, restaurant);
-
-      const existingOrders = new Set(ordersRef.current.map((o) => o.id));
-      const ordersToImport = cleanBackup.orders.filter((o) => !existingOrders.has(o.id));
-      const existingSessions = new Set(cashSessions.map((s) => s.id));
-      const sessionsToImport = cleanBackup.cashSessions.filter((s) => !existingSessions.has(s.id));
-
-      await commitLocalMutation({
-        restaurant: cleanBackup.restaurant,
-        tables: cleanBackup.tables,
-        products: cleanBackup.products,
-        orders: ordersToImport,
-        cashSessions: sessionsToImport,
-      });
-
-      await applyLocalDelta({
-        restaurant: cleanBackup.restaurant,
-        tables: cleanBackup.tables,
-        products: cleanBackup.products,
-        orders: ordersToImport,
-        cashSessions: sessionsToImport,
-      });
-      return {
-        tables: cleanBackup.tables.length,
-        products: cleanBackup.products.length,
-        orders: ordersToImport.length,
-        cashSessions: sessionsToImport.length,
+      const idb=await getDb();
+      const [storedRestaurant,storedTables,storedProducts,storedOrders,storedSessions]=await Promise.all([
+        idb.get('restaurant',restaurant.id),
+        idb.getAllFromIndex('tables','by-restaurant',restaurant.id),
+        idb.getAllFromIndex('products','by-restaurant',restaurant.id),
+        idb.getAllFromIndex('orders','by-restaurant',restaurant.id),
+        idb.getAllFromIndex('cashSessions','by-restaurant',restaurant.id),
+      ]);
+      if(restaurantIdRef.current!==restaurant.id||activeUidRef.current!==activeUid)throw new Error('La cuenta cambió durante la restauración.');
+      const now=Date.now();
+      const restoredProducts=restoreCatalog(cleanBackup.products,storedProducts,restaurant.id,now);
+      const restoredTables=restoreTableLayout(cleanBackup.tables,storedTables,restaurant.id,now);
+      // Keep categories and zones created since the backup, so retained records remain valid.
+      const mergeDefinitions=<T extends {id:string}>(old:readonly T[],restored:readonly T[])=>Array.from(new Map([...old,...restored].map(item=>[item.id,item])).values());
+      const current=storedRestaurant||restaurant;
+      const restoredRestaurant={...cleanBackup.restaurant,
+        ownerId:current.ownerId,plan:current.plan,version:current.version+1,updatedAtMs:now,
+        categories:mergeDefinitions(current.categories,cleanBackup.restaurant.categories),
+        zones:mergeDefinitions(current.zones,cleanBackup.restaurant.zones),
+        paymentMethods:mergeDefinitions(current.paymentMethods,cleanBackup.restaurant.paymentMethods),
       };
+      if(restoredRestaurant.categories.length>30||restoredRestaurant.zones.length>20||restoredRestaurant.paymentMethods.length>15)throw new Error('El respaldo y la configuración actual superan los límites de categorías, espacios o medios de pago.');
+      const existingOrders=new Set(storedOrders.map(o=>o.id));
+      const existingSessions=new Set(storedSessions.map(s=>s.id));
+      // Do not reopen stale shifts or orders, or replay historical payments into current cloud cash.
+      const ordersToImport=cleanBackup.orders.filter(o=>!existingOrders.has(o.id)&&['paid','cancelled'].includes(o.status));
+      const sessionsToImport=cleanBackup.cashSessions.filter(s=>!existingSessions.has(s.id)&&s.status==='closed');
+      const nextOrderNumber=Math.max(nextOrderNumberRef.current,...storedOrders.map(o=>o.orderNumber+1),...ordersToImport.map(o=>o.orderNumber+1),1);
+      const outboxOps:NonNullable<Parameters<typeof commitLocalMutation>[0]['outboxOps']>=[];
+      if(isCloudLinked){
+        const queue=(entityType:'restaurant'|'product'|'table',payload:RestaurantConfig|MenuProduct|TableNode,baseVersion:number)=>outboxOps.push({restaurantId:restaurant.id,uid:activeUid,tenantKey:activeTenantKey,entityType,entityId:payload.id,action:'upsert',baseVersion,payload,priority:'normal',meta:{backupRestore:true}});
+        queue('restaurant',restoredRestaurant,current.version);
+        const productVersions=new Map(storedProducts.map(p=>[p.id,p.version]));
+        const tableVersions=new Map(storedTables.map(t=>[t.id,t.version]));
+        for(const p of restoredProducts)queue('product',p,productVersions.get(p.id)||0);
+        for(const t of restoredTables)queue('table',t,tableVersions.get(t.id)||0);
+      }
+      const delta={restaurant:restoredRestaurant,tables:restoredTables,products:restoredProducts,orders:ordersToImport,cashSessions:sessionsToImport};
+      const result=await commitLocalMutation({...delta,outboxOps,meta:[{key:orderSeqMetaKey(activeTenantKey),value:nextOrderNumber}]});
+      await applyLocalDelta({...delta,nextOrderNumber,...(result.tenantOutbox?{outbox:result.tenantOutbox}:{})});
+      return {tables:restoredTables.length,products:restoredProducts.length,orders:ordersToImport.length,cashSessions:sessionsToImport.length};
     },
-    [role, restaurant, cashSessions, applyLocalDelta]
+    [role,restaurant,activeUid,activeTenantKey,isCloudLinked,applyLocalDelta]
   );
 
   const value = useMemo<ComanderoContextValue>(

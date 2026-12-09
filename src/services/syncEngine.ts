@@ -1488,6 +1488,14 @@ async function syncSingleOutboxOp(
   if (op.entityType === 'restaurant') {
     const local = op.payload as RestaurantConfig;
     const ref = doc(db, 'restaurants', restaurantId);
+    if(op.meta?.backupRestore){
+      await runTransaction(db,async tx=>{
+        const snap=await tx.get(ref);recordQueryExecuted(snap.exists()?1:0);
+        if(!snap.exists())throw new Error('El restaurante debe existir antes de restaurar su configuración.');
+        tx.update(ref,{...sanitizeRestaurantForCloud({...local,version:Math.max(local.version,Number(snap.data().version||0)+1)},false),updatedAt:serverTimestamp()});
+      });
+      recordWriteExecuted(1);return {outcome:'ok'};
+    }
     if (op.baseVersion >= 1) {
       recordSkippedPreRead(1);
       try {
@@ -1528,6 +1536,12 @@ async function syncSingleOutboxOp(
       const remoteVersion = Number(snap.data().version || 1);
       const remote = mapFirestoreTable(snap.data());
       const nextVersion = Math.max(remoteVersion + 1, Number(local.version || 1));
+      if(op.meta?.backupRestore&&activeRole==='admin'){
+        const {status,currentOrderId,guestCount,occupiedAt,...layout}=sanitizeTableForCloud({...local,deleted:false,version:nextVersion},false) as Record<string,unknown>;
+        if(remote.deleted&&!remote.currentOrderId)tx.update(ref,{...layout,status:local.status,currentOrderId:deleteField(),guestCount:deleteField(),occupiedAt:deleteField(),updatedAt:serverTimestamp()});
+        else tx.update(ref,{...layout,updatedAt:serverTimestamp()});
+        return;
+      }
       if (remote.currentOrderId && remote.currentOrderId !== local.currentOrderId) {
         if (activeRole === 'admin' && !local.currentOrderId && local.status === 'available') {
           const {status,currentOrderId,guestCount,occupiedAt,...layout} = sanitizeTableForCloud({...local,version:nextVersion},false) as Record<string,unknown>;
@@ -1567,6 +1581,23 @@ async function syncSingleOutboxOp(
   if (op.entityType === 'product') {
     const local = op.payload as MenuProduct;
     const ref = doc(db, 'restaurants', restaurantId, 'products', local.id);
+    if(op.meta?.backupRestore){
+      const restored=await runTransaction(db,async tx=>{
+        const snap=await tx.get(ref);
+        recordQueryExecuted(snap.exists()?1:0);
+        const value={...local,deleted:false,version:Math.max(local.version,Number(snap.data()?.version||0)+1),updatedAtMs:Date.now()};
+        if(snap.exists())tx.update(ref,{...sanitizeProductForCloud(value,false),description:value.description||deleteField(),imageUrl:value.imageUrl||deleteField(),updatedAt:serverTimestamp()});
+        else tx.set(ref,{...sanitizeProductForCloud(value,true),createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+        return value;
+      });
+      recordWriteExecuted(1);
+      // Acknowledge the restored version only if a newer local edit has not superseded it.
+      const idb=await getDb();const latest=await idb.get('products',local.id);
+      if(latest&&latest.version===local.version&&latest.updatedAtMs===local.updatedAtMs){
+        await commitLocalMutation({products:[restored]});return {outcome:'ok',delta:{products:[restored]}};
+      }
+      return {outcome:'ok'};
+    }
     if (op.baseVersion >= 1) {
       recordSkippedPreRead(1);
       try {
@@ -2458,6 +2489,8 @@ export function attachActiveRestaurantListeners(params: {
           if (!snap.exists()) return;
           const data = snap.data();
           const idb = await getDb();
+          const pending=await idb.getAllFromIndex('outbox','by-tenant',tenantKey);
+          if(pending.some(o=>o.entityType==='restaurant'&&o.entityId===restaurantId&&!o.failedPermanent)){recordQueryExecuted(1,1);return;}
           const existingLocal = await idb.get('restaurant', restaurantId);
           const merged = mapFirestoreRestaurant(data, existingLocal?.logoDataUrl);
 
