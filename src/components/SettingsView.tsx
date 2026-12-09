@@ -1007,7 +1007,7 @@ export const SettingsView: React.FC<{
             )}
           </div>
 
-          <AdBanner slotIndex={0} />
+
         </div>
       )}
 
@@ -1058,6 +1058,24 @@ export const SettingsView: React.FC<{
               Todos los pedidos y pagos se guardan primero en este dispositivo. Cuando vuelva la conexión y tengas la nube activa, se subirán automáticamente.
             </div>
           </div>
+
+          <article className="space-y-3 text-sm text-[#575049] dark:text-[#BFB7AC]">
+            <h3 className="font-bold text-base text-[#1C1917] dark:text-[#F4EFE6]">Recursos para gestionar tu restaurante</h3>
+            <section className="space-y-1">
+              <h4 className="font-semibold">Organiza el servicio antes de abrir</h4>
+              <p>Revisa la disponibilidad de ingredientes y actualiza la carta antes de recibir clientes. Asigna nombres claros a las mesas y acuerda con el equipo quién registra pedidos, quién confirma su preparación y quién recibe los pagos. Al ingresar una comanda, anota las modificaciones solicitadas y confirma cualquier restricción alimentaria directamente con cocina.</p>
+            </section>
+            <section className="space-y-1">
+              <h4 className="font-semibold">Controla las diferencias de caja</h4>
+              <p>Registra el saldo inicial y separa las ventas en efectivo de los pagos electrónicos. Al cerrar el turno, compara el efectivo contado con el saldo esperado, incluyendo entradas, retiros y devoluciones. Si hay diferencias, registra el motivo y revisa los comprobantes antes de cerrar el arqueo. Conserva los respaldos de manera segura.</p>
+            </section>
+            <section className="space-y-1">
+              <h4 className="font-semibold">Prepara un respaldo del trabajo</h4>
+              <p>Si se interrumpe internet, continúa registrando los pedidos en el dispositivo autorizado. Antes de borrar datos del navegador, cambiar de teléfono o reinstalar la aplicación, exporta una copia de seguridad desde Ajustes. Si utilizas sincronización, comprueba que las operaciones pendientes se hayan enviado al recuperar la conexión.</p>
+            </section>
+            <a href="/recursos.html" className="underline font-semibold">Consultar más guías y buenas prácticas</a>
+          </article>
+          <AdBanner section="ayuda" />
 
           <div className="flex flex-wrap items-center gap-2">
             <button

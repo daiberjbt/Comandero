@@ -1,55 +1,55 @@
-import React, { useState } from 'react';
-import { ChefHat, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useComandero } from '../context/ComanderoContext';
+import { ADSENSE_CLIENT, ADSENSE_SLOT, canDisplayAds } from '../utils/adsPolicy';
 
-interface AdBannerProps {
-  slotIndex?: number;
-  onUpgradeClick?: () => void;
+type AdsWindow=Window & {adsbygoogle?:Record<string,unknown>[]};
+const SCRIPT_ID='comandero-adsense';
+const requested=new WeakSet<HTMLElement>();
+
+function GoogleDisplayAd(){
+  const slot=useRef<HTMLModElement>(null);
+  const [unavailable,setUnavailable]=useState(false);
+  useEffect(()=>{
+    const element=slot.current;
+    if(!element)return;
+    let cancelled=false;
+    const request=()=>{
+      if(cancelled||!element.isConnected||requested.has(element))return;
+      try{
+        requested.add(element);
+        const target=window as AdsWindow;
+        (target.adsbygoogle=target.adsbygoogle||[]).push({});
+      }catch{setUnavailable(true);}
+    };
+    const failed=()=>{if(!cancelled)setUnavailable(true);};
+    let script=document.getElementById(SCRIPT_ID) as HTMLScriptElement|null;
+    if(script?.dataset.loaded==='true'){request();return;}
+    if(!script){
+      script=document.createElement('script');
+      script.id=SCRIPT_ID;
+      script.async=true;
+      script.crossOrigin='anonymous';
+      script.src='https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client='+ADSENSE_CLIENT;
+      script.addEventListener('load',()=>{if(script)script.dataset.loaded='true';},{once:true});
+      document.head.appendChild(script);
+    }
+    script.addEventListener('load',request);
+    script.addEventListener('error',failed);
+    return()=>{cancelled=true;script?.removeEventListener('load',request);script?.removeEventListener('error',failed);};
+  },[]);
+  if(unavailable)return null;
+  return <aside aria-label="Publicidad" className="my-6 min-w-0 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] p-3">
+    <p className="text-[10px] uppercase tracking-wider text-[#78716C] dark:text-[#A8A095] mb-2">Publicidad</p>
+    <ins ref={slot} className="adsbygoogle" style={{display:'block'}} data-ad-client={ADSENSE_CLIENT} data-ad-slot={ADSENSE_SLOT} data-ad-format="auto" data-full-width-responsive="true"/>
+  </aside>;
 }
 
-/**
- * Discrete, non-invasive sponsor banner matching the exact MagicPath card design.
- * Shown ONLY on non-critical screens until permanently unlocked via the 30.000 COP payment.
- */
-export const AdBanner: React.FC<AdBannerProps> = ({ slotIndex = 0 }) => {
-  const { adFreeVerified, entitlement } = useComandero();
-  const [dismissed, setDismissed] = useState(false);
-
-  if (entitlement.adFreeActive || adFreeVerified || dismissed) return null;
-
-  const copy =
-    slotIndex % 2 === 0
-      ? 'Pequeños negocios, grandes ideas.'
-      : 'Rollos térmicos 80mm y 58mm para tu punto de venta.';
-
-  return (
-    <div className="space-y-4 pt-1">
-      <div className="rounded-[22px] bg-[#ECE7DD] dark:bg-[#23201C] px-4 py-3.5 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3.5 min-w-0">
-          <div className="w-11 h-11 rounded-2xl bg-[#F6F2EA] dark:bg-[#2E2A25] flex items-center justify-center text-[#1C1917] dark:text-[#F4EFE6] shrink-0">
-            <ChefHat className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-[10px] font-semibold tracking-wider text-[#78716C] dark:text-[#9D958B] uppercase">
-              ESPACIO PATROCINADO · EJEMPLO
-            </div>
-            <p className="text-sm font-semibold text-[#1C1917] dark:text-[#F4EFE6] truncate">
-              {copy}
-            </p>
-          </div>
-        </div>
-        <button
-          onClick={() => setDismissed(true)}
-          aria-label="Cerrar espacio patrocinado"
-          className="p-1.5 rounded-full text-[#78716C] hover:bg-[#E1DBD0] dark:hover:bg-[#322D27] shrink-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-
-      <p className="text-center text-xs text-[#8C847B] dark:text-[#8E867D]">
-        Comandero · Hecho para restaurantes independientes
-      </p>
-    </div>
-  );
+/** Only the editorial help section may request ads. No network requests before activation. */
+export const AdBanner:React.FC<{section?:string;slotIndex?:number;onUpgradeClick?:()=>void}>=({section=''})=>{
+  const { entitlement, adFreeVerified, isOnline, firebaseUser, authReady, accountSession }=useComandero();
+  const enabled=import.meta.env.VITE_ADSENSE_ENABLED==='true';
+  if(!canDisplayAds({enabled,online:isOnline,authenticated:authReady&&Boolean(firebaseUser)&&accountSession.mode==='active',section,
+    planTier:entitlement.planTier,adFreeActive:entitlement.adFreeActive,adFreeVerified,
+    adFreePermanent:entitlement.adFreePermanent,inGracePeriod:entitlement.inGracePeriod}))return null;
+  return <GoogleDisplayAd/>;
 };

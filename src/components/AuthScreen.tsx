@@ -465,6 +465,7 @@ export const AuthScreen: React.FC = () => {
         Comandero · Hecho para restaurantes independientes
       </p>
 
+      <a href="/recursos.html" className="block text-center text-xs underline my-4">Recursos gratuitos para restaurantes</a>
       <LegalFooter />
 
       {/* "Más información" Expanded Details Modal */}
