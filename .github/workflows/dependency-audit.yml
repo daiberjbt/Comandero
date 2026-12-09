@@ -1,0 +1,19 @@
+name: Dependency audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['package.json', 'bun.lock', '.github/workflows/dependency-audit.yml']
+  schedule:
+    - cron: '0 13 * * 1'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun audit

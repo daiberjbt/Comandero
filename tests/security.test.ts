@@ -483,10 +483,15 @@ test('request limiter is bounded and does not evict active quotas',()=>{
  assert.equal(limit('c').allowed,false);assert.equal(limit('a').allowed,false);
  now=1001;assert.equal(limit('c').allowed,true);
 });
-test('security headers apply to non-API responses and malformed bodies are client errors',async()=>{
- const response=await fetch(srv.baseUrl+'/missing');
+test('security headers protect valid responses and 404 pages; malformed bodies are client errors',async()=>{
+ const response=await fetch(srv.baseUrl+'/api/legal/profile');
+ assert.equal(response.status,200);
  assert.equal(response.headers.get('x-frame-options'),'DENY');
  assert.match(response.headers.get('content-security-policy')||'',/frame-ancestors/);
+ const missing=await fetch(srv.baseUrl+'/missing');
+ assert.equal(missing.status,404);
+ assert.equal(missing.headers.get('x-frame-options'),'DENY');
+ assert.match(missing.headers.get('content-security-policy')||'',/default-src 'none'|frame-ancestors 'none'/);
  const bad=await fetch(srv.baseUrl+'/api/session/authorize',{method:'POST',headers:{'Content-Type':'application/json'},body:'{'});
  assert.equal(bad.status,400);assert.equal(bad.headers.get('cache-control'),'no-store');
 });
