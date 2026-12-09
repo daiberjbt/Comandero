@@ -44,7 +44,7 @@ export const ReportsView: React.FC<{
       return { startMs: start.getTime(), endMs: end.getTime() };
     }
     const s = new Date(`${customStart}T00:00:00`);
-    const e = new Date(`${customEnd}T23:59:59`);
+    const e = new Date(`${customEnd}T23:59:59.999`);
     return {
       startMs: Number.isNaN(s.getTime()) ? 0 : s.getTime(),
       endMs: Number.isNaN(e.getTime()) ? Date.now() : e.getTime(),
@@ -63,11 +63,11 @@ export const ReportsView: React.FC<{
     const avgTicket = paidOrders.length > 0 ? Math.round(totalRevenue / paidOrders.length) : 0;
 
     let cancelledItemsCount = 0;
-    const productStats: Record<string, { name: string; qty: number; revenue: number }> = {};
-    const catStats: Record<string, number> = {};
-    const waiterStats: Record<string, { orders: number; total: number }> = {};
-    const paymentStats: Record<string, number> = {};
-    const dailyStats: Record<string, number> = {};
+    const productStats: Record<string, { name: string; qty: number; revenue: number }> = Object.create(null);
+    const catStats: Record<string, number> = Object.create(null);
+    const waiterStats: Record<string, { name:string;orders: number; total: number }> = Object.create(null);
+    const paymentStats: Record<string, number> = Object.create(null);
+    const dailyStats: Record<string, number> = Object.create(null);
 
     const prodCatMap = new Map(products.map((p) => [p.id, p.categoryId]));
     const catNameMap = new Map(restaurant.categories.map((c) => [c.id, c.name]));
@@ -79,16 +79,14 @@ export const ReportsView: React.FC<{
     }
 
     for (const ord of paidOrders) {
-      const dayKey = new Date(ord.closedAtMs || ord.openedAtMs).toLocaleDateString('es-CO', {
-        month: 'short',
-        day: 'numeric',
-      });
+      const date=new Date(ord.closedAtMs || ord.openedAtMs);
+      const dayKey=[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
       dailyStats[dayKey] = (dailyStats[dayKey] || 0) + ord.total;
 
-      const w = waiterStats[ord.waiterName] || { orders: 0, total: 0 };
+      const w = waiterStats[ord.waiterId] || { name:ord.waiterName,orders: 0, total: 0 };
       w.orders += 1;
       w.total += ord.total;
-      waiterStats[ord.waiterName] = w;
+      waiterStats[ord.waiterId] = w;
 
       for (const p of ord.payments) {
         paymentStats[p.methodName] = (paymentStats[p.methodName] || 0) + p.amount;
@@ -121,7 +119,7 @@ export const ReportsView: React.FC<{
       catStats: Object.entries(catStats).sort((a, b) => b[1] - a[1]),
       waiterStats: Object.entries(waiterStats).sort((a, b) => b[1].total - a[1].total),
       paymentStats: Object.entries(paymentStats).sort((a, b) => b[1] - a[1]),
-      dailyEntries: Object.entries(dailyStats),
+      dailyEntries: Object.entries(dailyStats).sort(([a],[b])=>a.localeCompare(b)),
     };
   }, [orders, products, restaurant.categories, startMs, endMs]);
 
@@ -294,7 +292,7 @@ export const ReportsView: React.FC<{
               {analytics.dailyEntries.map(([day, val]) => (
                 <div key={day} className="space-y-1">
                   <div className="flex justify-between text-xs">
-                    <span className="font-medium">{day}</span>
+                    <span className="font-medium">{new Date(day+'T12:00:00').toLocaleDateString('es-CO',{day:'numeric',month:'short',year:'numeric'})}</span>
                     <span className="tabular-nums font-semibold">{formatCOP(val)}</span>
                   </div>
                   <div className="h-2.5 w-full rounded-full bg-[#F4EFE6] dark:bg-[#292521] overflow-hidden">
@@ -389,7 +387,7 @@ export const ReportsView: React.FC<{
               {analytics.waiterStats.map(([w, st]) => (
                 <div key={w} className="flex justify-between">
                   <span className="truncate pr-2">
-                    {w} ({st.orders})
+                    {st.name} ({st.orders})
                   </span>
                   <span className="tabular-nums font-semibold">{formatCOP(st.total)}</span>
                 </div>

@@ -3618,7 +3618,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       // Do not reopen stale shifts or orders, or replay historical payments into current cloud cash.
       const ordersToImport=cleanBackup.orders.filter(o=>!existingOrders.has(o.id)&&['paid','cancelled'].includes(o.status));
       const sessionsToImport=cleanBackup.cashSessions.filter(s=>!existingSessions.has(s.id)&&s.status==='closed');
-      const nextOrderNumber=Math.max(nextOrderNumberRef.current,...storedOrders.map(o=>o.orderNumber+1),...ordersToImport.map(o=>o.orderNumber+1),1);
+      const nextOrderNumber=[...storedOrders,...ordersToImport].reduce((next,o)=>Math.max(next,Math.floor(o.orderNumber/100)+1),Math.max(1,nextOrderNumberRef.current));
       const outboxOps:NonNullable<Parameters<typeof commitLocalMutation>[0]['outboxOps']>=[];
       if(isCloudLinked){
         const queue=(entityType:'restaurant'|'product'|'table',payload:RestaurantConfig|MenuProduct|TableNode,baseVersion:number)=>outboxOps.push({restaurantId:restaurant.id,uid:activeUid,tenantKey:activeTenantKey,entityType,entityId:payload.id,action:'upsert',baseVersion,payload,priority:'normal',meta:{backupRestore:true}});

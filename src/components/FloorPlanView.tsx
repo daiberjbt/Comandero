@@ -599,7 +599,7 @@ export const FloorPlanView: React.FC<{
             18,
             LOGICAL_HEIGHT - t.height - 18
           );
-          return { ...t, x: nextX, y: nextY };
+          return t.x===nextX&&t.y===nextY?t:{ ...t, x: nextX, y: nextY };
         })
       );
       return;
@@ -621,7 +621,7 @@ export const FloorPlanView: React.FC<{
             minH,
             Math.min(360, LOGICAL_HEIGHT - t.y - 18)
           );
-          return { ...t, width: nextW, height: nextH };
+          return t.width===nextW&&t.height===nextH?t:{ ...t, width: nextW, height: nextH };
         })
       );
     }
@@ -765,6 +765,7 @@ export const FloorPlanView: React.FC<{
     return map;
   }, [orders]);
 
+  const ordersById=useMemo(()=>new Map(orders.map(o=>[o.id,o])),[orders]);
   const searchLower = searchQuery.trim().toLowerCase();
 
   return (
@@ -1336,7 +1337,7 @@ export const FloorPlanView: React.FC<{
               filteredZoneTablesList.map((node) => {
                 const meta = STATUS_META[node.status];
                 const linkedOrder = node.currentOrderId
-                  ? orders.find((o) => o.id === node.currentOrderId)
+                  ? ordersById.get(node.currentOrderId)
                   : undefined;
                 const elapsed = node.occupiedAt ? formatDuration(nowTick - node.occupiedAt) : null;
                 return (

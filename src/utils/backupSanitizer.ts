@@ -22,15 +22,15 @@ import {
   sanitizeText,
 } from './currency';
 
-const MAX_BACKUP_BYTES = 5 * 1024 * 1024;
+export const MAX_BACKUP_BYTES = 25 * 1024 * 1024;
 const VALID_ID = /^[a-zA-Z0-9_-]{1,128}$/;
 
 function safeParseJsonNoProto(jsonString: string): unknown {
   if (typeof jsonString !== 'string' || jsonString.length === 0) {
     throw new Error('El respaldo está vacío.');
   }
-  if (jsonString.length > MAX_BACKUP_BYTES) {
-    throw new Error('El archivo de respaldo supera el límite máximo permitido (5 MB).');
+  if (new TextEncoder().encode(jsonString).byteLength > MAX_BACKUP_BYTES) {
+    throw new Error('El archivo de respaldo supera el límite máximo permitido (25 MB).');
   }
 
   return JSON.parse(jsonString, (key, value) => {
@@ -68,7 +68,15 @@ export function parseAndSanitizeBackup(
     throw new Error('El archivo de respaldo no tiene una estructura válida de Comandero (v1).');
   }
 
+  // Reject unsupported nested limits rather than silently losing data.
+  const check=(value:unknown,max:number,label:string)=>{
+    if(Array.isArray(value)&&value.length>max)throw new Error('El respaldo supera el límite de '+label+'; no se importó ningún dato.');
+  };
   const r = raw.restaurant as Record<string, unknown>;
+  check(r.zones,20,'espacios');check(r.categories,30,'categorías');check(r.paymentMethods,15,'medios de pago');
+  for(const p of Array.isArray(raw.products)?raw.products:[]){check(p?.variants,20,'variantes');check(p?.addons,30,'adiciones');}
+  for(const o of Array.isArray(raw.orders)?raw.orders:[]){check(o?.items,100,'productos por pedido');check(o?.payments,20,'pagos por pedido');for(const i of Array.isArray(o?.items)?o.items:[])check(i?.addons,20,'adiciones por producto');}
+  for(const c of Array.isArray(raw.cashSessions)?raw.cashSessions:[]){check(c?.movements,150,'movimientos de caja');check(c?.appliedPaymentIds,300,'pagos de caja');if(c?.salesByMethod&&typeof c.salesByMethod==='object')check(Object.keys(c.salesByMethod),20,'medios de caja');}
   const targetRestId = currentRestaurant.id;
   const printFormat: PrintFormat =
     r.printFormat === '58mm' || r.printFormat === '80mm' || r.printFormat === 'letter'
@@ -148,7 +156,6 @@ export function parseAndSanitizeBackup(
 
   const tables: TableNode[] = Array.isArray(raw.tables)
     ? raw.tables
-        .slice(0, 300)
         .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
         .map((t, idx) => ({
           id: safeId(t.id, 'tbl', idx),
@@ -184,7 +191,6 @@ export function parseAndSanitizeBackup(
 
   const products: MenuProduct[] = Array.isArray(raw.products)
     ? raw.products
-        .slice(0, 500)
         .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
         .map((p, idx) => ({
           id: safeId(p.id, 'prod', idx),
@@ -240,7 +246,6 @@ export function parseAndSanitizeBackup(
 
   const orders: OrderRecord[] = Array.isArray(raw.orders)
     ? raw.orders
-        .slice(0, 2000)
         .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
         .map((o, idx) => {
           const items: OrderItem[] = Array.isArray(o.items)
@@ -301,6 +306,16 @@ export function parseAndSanitizeBackup(
             tipAmount: asFiniteNum(o.tip, 0),
           });
           const paidAmount = payments.reduce((s, p) => s + p.amount, 0);
+          // Preserve recorded historical amounts rather than applying today's tax configuration.
+          const terminal=o.status==='paid'||o.status==='cancelled';
+          const monetary=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
+          const original=[o.subtotal,o.discount,o.tax,o.tip,o.total];
+          if(terminal&&original.every(monetary)){
+            const [subtotal,discount,tax,tip,total]=original as number[];
+            if(discount>subtotal||subtotal-discount+tax+tip!==total)throw new Error('Un pedido histórico tiene totales inconsistentes. No se importó el respaldo.');
+            const hasTaxSplit=monetary(o.ivaTax)&&monetary(o.incTax)&&Number(o.ivaTax)+Number(o.incTax)===tax;
+            Object.assign(totals,{subtotal,discount,tax,tip,total,ivaTax:hasTaxSplit?o.ivaTax:undefined,incTax:hasTaxSplit?o.incTax:undefined});
+          }
 
           return {
             id: safeId(o.id, 'ord', idx),
@@ -334,7 +349,6 @@ export function parseAndSanitizeBackup(
 
   const cashSessions: CashSession[] = Array.isArray(raw.cashSessions)
     ? raw.cashSessions
-        .slice(0, 500)
         .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
         .map((s, idx) => {
           const movements: CashMovement[] = Array.isArray(s.movements)

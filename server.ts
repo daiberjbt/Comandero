@@ -568,6 +568,14 @@ function issueSignedToken(
 export function createServerApp(options?: ServerAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
+  // Protect HTML as well as API responses; avoid restrictive popup policies that break Firebase Auth.
+  app.use((_req,res,next)=>{
+    res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('X-Frame-Options','DENY');
+    res.setHeader('Referrer-Policy','strict-origin-when-cross-origin');
+    res.setHeader('Content-Security-Policy',"frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
+    next();
+  });
   const routePost = app.post.bind(app);
   const routeGet = app.get.bind(app);
   const safe = (handler: (req: Request, res: Response) => unknown) => (req: Request, res: Response, next: NextFunction) => {
@@ -665,8 +673,6 @@ export function createServerApp(options?: ServerAppOptions): Express {
   );
 
   app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Cache-Control', 'no-store');
     next();
   });

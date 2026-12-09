@@ -698,13 +698,16 @@ export async function deactivateRevokedTenant(revokedRestaurantId: string): Prom
 
 export async function exportFullBackupJson(restaurantId: string): Promise<string> {
   const db = await getDb();
-  const [restaurant, tables, products, orders, cashSessions] = await Promise.all([
-    db.get('restaurant', restaurantId),
-    db.getAllFromIndex('tables', 'by-restaurant', restaurantId),
-    db.getAllFromIndex('products', 'by-restaurant', restaurantId),
-    db.getAllFromIndex('orders', 'by-restaurant', restaurantId),
-    db.getAllFromIndex('cashSessions', 'by-restaurant', restaurantId),
+  const tx=db.transaction(['restaurant','tables','products','orders','cashSessions'],'readonly');
+  const [restaurant,tables,products,orders,cashSessions]=await Promise.all([
+    tx.objectStore('restaurant').get(restaurantId),
+    tx.objectStore('tables').index('by-restaurant').getAll(restaurantId),
+    tx.objectStore('products').index('by-restaurant').getAll(restaurantId),
+    tx.objectStore('orders').index('by-restaurant').getAll(restaurantId),
+    tx.objectStore('cashSessions').index('by-restaurant').getAll(restaurantId),
   ]);
+  await tx.done;
+  if(!restaurant)throw new Error('No se encontró la configuración del restaurante.');
 
   return JSON.stringify(
     {
@@ -717,7 +720,5 @@ export async function exportFullBackupJson(restaurantId: string): Promise<string
       orders,
       cashSessions,
     },
-    null,
-    2
   );
 }

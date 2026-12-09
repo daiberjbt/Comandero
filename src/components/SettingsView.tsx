@@ -1,5 +1,5 @@
 import { LegalFooter } from './LegalFooter';
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { Check, AlertTriangle, BookOpen, ChevronDown, Download, Heart, HelpCircle, Plus, QrCode, Share2, ShieldAlert, ShieldCheck, Sparkles, Upload, WifiOff, X } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
 import type { PrintFormat, UserRole } from '../types/models';
@@ -9,7 +9,7 @@ import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
 import type { NequiConfigState } from './NequiQrCard';
 import { CloudSyncSection } from './settings/CloudSyncSection';
-import { InteractiveHelp } from './settings/InteractiveHelp';
+const InteractiveHelp=lazy(()=>import('./settings/InteractiveHelp').then(m=>({default:m.InteractiveHelp})));
 import {
   BackupConfirmModal,
   RemoveAdsModal,
@@ -21,6 +21,7 @@ import { SettingsIllustration } from './settings/SettingsIllustration';
 import { SETTINGS_SECTIONS, type SettingsSectionId } from './settings/settingsSections';
 
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
+import { MAX_BACKUP_BYTES } from '../utils/backupSanitizer';
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 async function compressLogoToDataUrl(file: File): Promise<string> {
@@ -113,6 +114,7 @@ export const SettingsView: React.FC<{
   const [supportMessageSent, setSupportMessageSent] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
   const [manualOpen,setManualOpen]=useState(false);
+  const [manualVisited,setManualVisited]=useState(false);
   const [resourcesOpen,setResourcesOpen]=useState(false);
 
   const [nequiConfig, setNequiConfig] = useState<NequiConfigState | null>(null);
@@ -169,7 +171,8 @@ export const SettingsView: React.FC<{
   };
 
   const handleExportBackup = async () => {
-    const json = await exportBackup();
+    let json:string;
+    try{json=await exportBackup();}catch(err){setBackupFeedback(friendlyError(err,'No se pudo descargar el respaldo.'));return;}
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -178,7 +181,7 @@ export const SettingsView: React.FC<{
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    window.setTimeout(()=>URL.revokeObjectURL(url),1000);
   };
 
   const handleConfirmImport = async () => {
@@ -800,8 +803,8 @@ export const SettingsView: React.FC<{
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     if (!file) return;
-                    if (file.size > MAX_UPLOAD_BYTES) {
-                      setBackupFeedback('El archivo de respaldo supera el límite máximo de 5 MB.');
+                    if (file.size > MAX_BACKUP_BYTES) {
+                      setBackupFeedback('El archivo de respaldo supera el límite máximo de 25 MB.');
                       e.target.value = '';
                       return;
                     }
@@ -1026,13 +1029,13 @@ export const SettingsView: React.FC<{
           </div>
 
           <div className="min-w-0 rounded-2xl border border-[#EADBC4] dark:border-[#493C2E] bg-[#FDF6E7] dark:bg-[#30271B]">
-            <button type="button" aria-expanded={manualOpen} aria-controls="comandero-manual-content" onClick={()=>setManualOpen(v=>!v)} className="w-full min-h-[56px] flex items-center gap-3 text-left p-4 rounded-2xl">
+            <button type="button" aria-expanded={manualOpen} aria-controls="comandero-manual-content" onClick={()=>{setManualVisited(true);setManualOpen(v=>!v);}} className="w-full min-h-[56px] flex items-center gap-3 text-left p-4 rounded-2xl">
               <BookOpen className="w-5 h-5 shrink-0 text-[#9A6B06] dark:text-[#FFD768]"/>
               <span className="flex-1 min-w-0 break-words"><span className="block text-sm font-bold">{manualOpen?'Ocultar manual de uso':'Desplegar manual de uso'}</span><span className="block text-xs mt-1 text-[#625B53] dark:text-[#BFB7AC]">27 guías · Buscador · Instrucciones por perfil</span></span>
               <ChevronDown className={'w-5 h-5 shrink-0 transition-transform '+(manualOpen?'rotate-180':'')}/>
             </button>
             <div id="comandero-manual-content" hidden={!manualOpen} className="px-3 pb-4 sm:px-4">
-              <InteractiveHelp role={role} isOwner={isOwner} onNavigate={onNavigate} onSectionChange={setActiveSection} />
+              {manualVisited&&<Suspense fallback={<p role="status" className="text-xs p-3">Cargando manual…</p>}><InteractiveHelp role={role} isOwner={isOwner} onNavigate={onNavigate} onSectionChange={setActiveSection} /></Suspense>}
             </div>
           </div>
 

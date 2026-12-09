@@ -433,8 +433,8 @@ test('Backup Sanitizer: previene prototype pollution, escalamiento de plan y URL
 
   // Oversized backup rejected
   assert.throws(
-    () => parseAndSanitizeBackup('x'.repeat(5 * 1024 * 1024 + 1), currentRest),
-    /5 MB/
+    () => parseAndSanitizeBackup('x'.repeat(25 * 1024 * 1024 + 1), currentRest),
+    /25 MB/
   );
 
   // Currency order totals clamp negative discount & huge discount
@@ -461,4 +461,14 @@ test('Backup Sanitizer: previene prototype pollution, escalamiento de plan y URL
   assert.equal(totals.discount, 10000);
   assert.equal(totals.tip, 0);
   assert.equal(totals.total, 0);
+});
+
+
+test('historical backup preserves original tax totals and does not truncate catalog',()=>{
+ const restaurant={id:'rest_1',ownerId:'owner',name:'Test',currency:'COP',taxRate:19,incRate:0,suggestedTipRate:0,printFormat:'80mm',plan:'free',zones:[{id:'z',name:'Salón'}],categories:[{id:'c',name:'Carta'}],paymentMethods:[{id:'m',name:'Efectivo',enabled:true,isCash:true}],version:1,updatedAtMs:1} as RestaurantConfig;
+ const order={id:'o',status:'paid',subtotal:10000,discount:0,ivaTax:0,incTax:800,tax:800,tip:0,total:10800,items:[{unitPrice:10000,quantity:1,productName:'Plato'}],payments:[{amount:10800}]};
+ const products=Array.from({length:501},(_,i)=>({id:'p'+i,name:'Plato',price:10000,categoryId:'c'}));
+ const result=parseAndSanitizeBackup(JSON.stringify({schemaVersion:1,restaurant,orders:[order],products}),restaurant);
+ assert.equal(result.products.length,501);assert.equal(result.orders[0].total,10800);assert.equal(result.orders[0].incTax,800);
+ assert.throws(()=>parseAndSanitizeBackup(JSON.stringify({schemaVersion:1,restaurant,orders:[{...order,total:1}]}),restaurant),/inconsistentes/);
 });

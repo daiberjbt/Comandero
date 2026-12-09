@@ -162,6 +162,7 @@ export const MenuManagerView: React.FC<{
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [editingProduct]);
 
+  const categoryNames=useMemo(()=>new Map(restaurant.categories.map(c=>[c.id,c.name])),[restaurant.categories]);
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
@@ -375,7 +376,7 @@ export const MenuManagerView: React.FC<{
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
           {filtered.map((prod) => {
             const catName =
-              restaurant.categories.find((c) => c.id === prod.categoryId)?.name || 'Platos';
+              categoryNames.get(prod.categoryId) || 'Platos';
             const thumb = prod.localImageDataUrl || (isSafeHttpUrl(prod.imageUrl) ? prod.imageUrl : '');
 
             return (
