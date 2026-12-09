@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {nextOutboxDelayMs,selectReadyOutboxOps,shouldApplyRemoteRecord} from '../src/utils/realtimeSync';
+import {nextOutboxDelayMs,selectReadyOutboxOps,shouldApplyRemoteRecord,sameSessionState,createScopedRequestGate} from '../src/utils/realtimeSync';
 import {canCoalesceOutboxOp} from '../src/db/indexedDb';
 import type {OutboxOp} from '../src/types/models';
 const op=(id:string,override:Partial<OutboxOp>={}):OutboxOp=>({id,restaurantId:'r',uid:'u',tenantKey:'r:u',entityType:'order',entityId:'o',action:'upsert',baseVersion:1,payload:{status:'open'},priority:'normal',retryCount:0,nextRetryAt:0,createdAtMs:1,...override});
@@ -31,4 +31,22 @@ test('failed opening blocks later edits for the same order until retried',()=> {
  assert.deepEqual(selectReadyOutboxOps([failed,newer],100),[]);
  assert.equal(nextOutboxDelayMs([failed,newer],100),null);
  assert.equal(selectReadyOutboxOps([{...failed,failedPermanent:false},newer],100)[0].id,'a');
+});
+
+test('queue heads handle unsorted records without overtaking older operations',()=>{
+ const newer=op('new',{createdAtMs:9,priority:'high'});
+ const older=op('old',{createdAtMs:2,nextRetryAt:500});
+ assert.deepEqual(selectReadyOutboxOps([newer,older],100),[]);
+ assert.equal(nextOutboxDelayMs([newer,older],100),400);
+});
+test('equivalent session checks do not require rendering and expiry still changes state',()=>{
+ assert.equal(sameSessionState({mode:'active',generation:1,expiresAtMs:10},{mode:'active',generation:1,expiresAtMs:10}),true);
+ assert.equal(sameSessionState({mode:'active',generation:1,expiresAtMs:10},{mode:'finish_only',generation:1,expiresAtMs:10}),false);
+});
+test('permission error refreshes are coalesced and scoped',()=>{
+ const gate=createScopedRequestGate(60000);
+ const release=gate.enter('a',100);assert.ok(release);
+ assert.equal(gate.enter('a',101),null);
+ const other=gate.enter('b',102);assert.ok(other);other();
+ release();assert.equal(gate.enter('a',200),null);assert.ok(gate.enter('a',60100));
 });

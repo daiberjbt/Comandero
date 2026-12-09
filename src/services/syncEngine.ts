@@ -2486,7 +2486,7 @@ export function attachActiveRestaurantListeners(params: {
       onSnapshot(
         doc(db, 'restaurants', restaurantId),
         async (snap) => {
-          if (!snap.exists()) return;
+          if (disposed || !snap.exists()) return;
           const data = snap.data();
           const idb = await getDb();
           const pending=await idb.getAllFromIndex('outbox','by-tenant',tenantKey);
@@ -2505,8 +2505,9 @@ export function attachActiveRestaurantListeners(params: {
           }
 
           recordQueryExecuted(1, 0);
+          if(disposed||auth.currentUser?.uid!==uid)return;
           await commitLocalMutation({ restaurant: merged });
-          await onLocalDelta({ restaurant: merged });
+          if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ restaurant: merged });
         },
         (err) => {
           if (isPermissionDeniedError(err)) {
@@ -2584,9 +2585,9 @@ export function attachActiveRestaurantListeners(params: {
           }
 
           recordQueryExecuted(changes.length, skippedCount);
-          if (changedTables.length > 0) {
+          if (!disposed && auth.currentUser?.uid===uid && changedTables.length > 0) {
             await commitLocalMutation({ tables: changedTables });
-            await onLocalDelta({ tables: changedTables });
+            if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ tables: changedTables });
           }
         },
         (err) => {
@@ -2665,9 +2666,9 @@ export function attachActiveRestaurantListeners(params: {
           }
 
           recordQueryExecuted(changes.length, skippedCount);
-          if (productsBatch.length > 0) {
+          if (!disposed && auth.currentUser?.uid===uid && productsBatch.length > 0) {
             await commitLocalMutation({ products: productsBatch });
-            await onLocalDelta({ products: productsBatch });
+            if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ products: productsBatch });
           }
         },
         (err) => {

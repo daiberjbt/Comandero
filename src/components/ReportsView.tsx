@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import { CloudDownload, Download, Printer } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
 import { calcItemLineTotal, downloadCsv, formatCOP, formatDateTimeCO } from '../utils/currency';
-import { AdBanner } from './AdBanner';
 import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
 
@@ -397,8 +396,6 @@ export const ReportsView: React.FC<{
         </div>
       </div>
 
-      {/* Discrete Free Plan Ad Banner */}
-      <AdBanner slotIndex={1} onUpgradeClick={() => onNavigate('settings')} />
     </div>
   );
 };

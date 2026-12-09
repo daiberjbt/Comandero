@@ -3,7 +3,6 @@ import { ChevronRight, ClipboardList, Clock, Plus, ShoppingBag } from 'lucide-re
 import { useComandero } from '../context/ComanderoContext';
 import type { OrderRecord, TableStatus } from '../types/models';
 import { formatCOP } from '../utils/currency';
-import { AdBanner } from './AdBanner';
 import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
 
@@ -124,7 +123,6 @@ export const OrdersView: React.FC<{
         )}
       </div>
 
-      <AdBanner slotIndex={0} onUpgradeClick={() => onNavigate('settings')} />
     </div>
   );
 };

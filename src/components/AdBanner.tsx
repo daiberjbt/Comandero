@@ -45,7 +45,7 @@ function GoogleDisplayAd(){
 }
 
 /** Only the editorial help section may request ads. No network requests before activation. */
-export const AdBanner:React.FC<{section?:string;slotIndex?:number;onUpgradeClick?:()=>void}>=({section=''})=>{
+export const AdBanner:React.FC<{section:string}>=({section})=>{
   const { entitlement, adFreeVerified, isOnline, firebaseUser, authReady, accountSession }=useComandero();
   const enabled=import.meta.env.VITE_ADSENSE_ENABLED==='true';
   if(!canDisplayAds({enabled,online:isOnline,authenticated:authReady&&Boolean(firebaseUser)&&accountSession.mode==='active',section,

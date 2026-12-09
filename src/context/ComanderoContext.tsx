@@ -12,7 +12,7 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
-import { nextOutboxDelayMs } from '../utils/realtimeSync';
+import { nextOutboxDelayMs, sameSessionState, createScopedRequestGate } from '../utils/realtimeSync';
 import { APP_CONFIG } from '../config/appConfig';
 import {
   cloudKnownUnlinkedMetaKey,
@@ -323,7 +323,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [accountSession, setAccountSession] = useState<SessionResult>({mode:'blocked'});
   const accountSessionRef = useRef<SessionResult>({mode:'blocked'});
   const sessionBusyRef = useRef(false);
-  const setSession = useCallback((next:SessionResult) => {accountSessionRef.current=next;setAccountSession(next);},[]);
+  const setSession = useCallback((next:SessionResult) => {if(sameSessionState(accountSessionRef.current,next))return;accountSessionRef.current=next;setAccountSession(next);},[]);
   const assertNewOrderSession = useCallback(() => {const s=accountSessionRef.current;if(s.mode!=='active'||!s.expiresAtMs||Date.now()>=s.expiresAtMs)throw new Error('Conéctate a internet para validar tu sesión antes de crear nuevos pedidos.');},[]);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [canDismissOnboarding, setCanDismissOnboarding] = useState(false);
@@ -358,6 +358,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const restaurantNameRef = useRef<string>(restaurant.name);
   restaurantNameRef.current = restaurant.name;
   const lastServerLicenseCheckRef = useRef<{ key: string; atMs: number }>({ key: '', atMs: 0 });
+  const deniedLicenseGate=useRef(createScopedRequestGate(60_000));
 
   const runWithOpLock = useCallback(async <T,>(lockKey: string, fn: () => Promise<T>): Promise<T> => {
     if (inFlightOpsRef.current.has(lockKey)) {
@@ -908,10 +909,13 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       onLocalDelta: applyLocalDelta,
       onMembersChanged: (list) => setMembers(list),
       onOperationalAccessDenied: () => {
-        lastServerLicenseCheckRef.current = {key:'',atMs:0};
+        const key=firebaseUser.uid+':'+restaurant.id+':'+deviceId;
+        const release=deniedLicenseGate.current.enter(key,Date.now());
+        if(!release)return;
+        lastServerLicenseCheckRef.current = {key:firebaseUser.uid+':'+restaurant.id,atMs:Date.now()};
         void firebaseUser.getIdToken().then(idToken => refreshEntitlementStatusFromServer({restaurantId:restaurant.id,restaurantName:restaurantNameRef.current,deviceId,idToken})).then(result => {
           if(restaurantIdRef.current === restaurant.id && activeUidRef.current === firebaseUser.uid) {setEntitlement(result.entitlement);setAdFreeVerified(result.entitlement.adFreeActive);}
-        }).catch(() => {});
+        }).catch(() => {}).finally(release);
       },
       onMembershipRoleChanged: (nextRole) => {
         setCloudRole(nextRole);
@@ -1018,7 +1022,6 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     effectiveCloudSyncEnabled,
     isOnline,
     firebaseUser,
-    isSyncing,
     restaurant.id,
     restaurant.taxRate,
     restaurant.incRate,

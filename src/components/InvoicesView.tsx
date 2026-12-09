@@ -3,7 +3,6 @@ import { BarChart3, ChevronRight, Clock, Coins, FileDown, Plus, Printer, Receipt
 import { useComandero } from '../context/ComanderoContext';
 import type { OrderAdjustment, OrderAdjustmentType, OrderRecord, PrintFormat } from '../types/models';
 import { calcItemLineTotal, formatCOP, formatDateTimeCO, roundCOP } from '../utils/currency';
-import { AdBanner } from './AdBanner';
 import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
 
@@ -181,8 +180,6 @@ export const InvoicesView: React.FC<{
           </div>
         )}
       </div>
-
-      <AdBanner slotIndex={1} onUpgradeClick={() => onNavigate('settings')} />
 
       {selectedOrder && (
         <div

@@ -80,6 +80,8 @@ export const FloorPlanView: React.FC<{
 
   // Draft state during Edit Mode (local only until "Guardar distribución")
   const [draftTables, setDraftTables] = useState<TableNode[]>([]);
+  const draftTablesRef=useRef(draftTables);
+  draftTablesRef.current=draftTables;
   const [draftZones, setDraftZones] = useState<ZoneDefinition[]>([]);
   const [undoStack, setUndoStack] = useState<TableNode[][]>([]);
   const [selectedEditId, setSelectedEditId] = useState<string | null>(null);
@@ -586,9 +588,10 @@ export const FloorPlanView: React.FC<{
     const logicalDy = dy / zoom;
 
     if (drag.type === 'node') {
-      setDraftTables((prev) =>
-        prev.map((t) => {
-          if (t.id !== drag.nodeId) return t;
+      setDraftTables((prev) => {
+          const index=prev.findIndex(t=>t.id===drag.nodeId);
+          if(index<0)return prev;
+          const t=prev[index];
           const nextX = clamp(
             Math.round((drag.origX + logicalDx) / snap) * snap,
             18,
@@ -599,16 +602,17 @@ export const FloorPlanView: React.FC<{
             18,
             LOGICAL_HEIGHT - t.height - 18
           );
-          return t.x===nextX&&t.y===nextY?t:{ ...t, x: nextX, y: nextY };
-        })
-      );
+          if(t.x===nextX&&t.y===nextY)return prev;
+          const next=prev.slice();next[index]={...t,x: nextX, y: nextY};return next;
+      });
       return;
     }
 
     if (drag.type === 'resize') {
-      setDraftTables((prev) =>
-        prev.map((t) => {
-          if (t.id !== drag.nodeId) return t;
+      setDraftTables((prev) => {
+          const index=prev.findIndex(t=>t.id===drag.nodeId);
+          if(index<0)return prev;
+          const t=prev[index];
           const minW = t.kind === 'table' ? 68 : 28;
           const minH = t.kind === 'table' ? 64 : 20;
           const nextW = clamp(
@@ -621,9 +625,9 @@ export const FloorPlanView: React.FC<{
             minH,
             Math.min(360, LOGICAL_HEIGHT - t.y - 18)
           );
-          return t.width===nextW&&t.height===nextH?t:{ ...t, width: nextW, height: nextH };
-        })
-      );
+          if(t.width===nextW&&t.height===nextH)return prev;
+          const next=prev.slice();next[index]={...t,width: nextW, height: nextH};return next;
+      });
     }
   };
 
@@ -749,12 +753,12 @@ export const FloorPlanView: React.FC<{
 
   const handleRotateCanvasNode = useCallback(
     (node: TableNode) => {
-      pushUndoSnapshot(draftTables);
+      pushUndoSnapshot(draftTablesRef.current);
       setDraftTables((prev) =>
         prev.map((t) => (t.id === node.id ? { ...t, rotation: (t.rotation + 45) % 360 } : t))
       );
     },
-    [draftTables, pushUndoSnapshot]
+    [pushUndoSnapshot]
   );
 
   const orderTotalsById = useMemo(() => {
