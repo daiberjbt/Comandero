@@ -46,3 +46,9 @@ test('employee entitlement expires at the paid boundary, renewal restores eligib
  assert.equal(staffLeaseEnd(300,200),200);
  assert.deepEqual(ownerOnlyDevices({a:{uid:'owner',status:'active'},b:{uid:'employee',status:'active'},c:{uid:'employee',status:'revoked'}},'owner'),{a:{uid:'owner',status:'active'},c:{uid:'employee',status:'revoked'}});
 });
+
+test('membership reinstatement on same device is not a transfer conflict',()=>{
+ const previous={...issued({...base,authTimeSec:Math.floor(now/1000)-20}),revokedByMember:true,expiresAtMs:now};
+ const next=issued({...base,previous,authTimeSec:Math.floor(now/1000)});
+ assert.equal(next.generation,previous.generation+1);assert.equal(next.transfers.length,0);assert.equal(next.revokedByMember,undefined);
+});

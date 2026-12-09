@@ -4,7 +4,7 @@ import {getMeta,setMeta} from '../db/indexedDb';
 import type {User} from 'firebase/auth';
 export type SessionLease={uid:string;deviceId:string;generation:number;issuedAtMs:number;expiresAtMs:number;kind:string;keyId:string;staffProExpiresAtMs?:number};
 type Envelope={token:string;signingPublicKey:{keyId:string;publicJwk:JsonWebKey}};
-export type SessionResult={mode:'active'|'finish_only'|'blocked'|'conflict'|'limit'|'unavailable'|'replaced'|'reauthenticate'|'slot_unavailable'|'subscription_suspended';generation?:number;expiresAtMs?:number};
+export type SessionResult={mode:'active'|'finish_only'|'blocked'|'conflict'|'limit'|'unavailable'|'replaced'|'reauthenticate'|'slot_unavailable'|'subscription_suspended'|'member_revoked'|'access_restored';restaurantId?:string;generation?:number;expiresAtMs?:number};
 const key=(uid:string)=>'sessionLease::'+uid;
 const decode=(s:string)=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));
 async function verify(e:Envelope,uid:string,deviceId:string):Promise<SessionLease|null>{
@@ -43,22 +43,25 @@ export async function authorizeSession(user:User,deviceId:string,restaurantId:st
  if(data.code==='subscription_suspended'){await clearSessionLease(user.uid);return {mode:'subscription_suspended'};}
  if(data.code==='device_slot_unavailable'){await clearSessionLease(user.uid);return {mode:'slot_unavailable'};}
  }
+ if(data.code==='member_revoked'){await clearSessionLease(user.uid);return {mode:'member_revoked'};}
  if(response.status===401||response.status===403){await clearSessionLease(user.uid);return {mode:'blocked'};}
  if(!response.ok||!data.ok)return response.status>=500||response.status===429?(cached.mode==='blocked'?{mode:'unavailable'}:cached):{mode:'blocked'};
  const envelope:Envelope={token:data.token,signingPublicKey:data.signingPublicKey};
  const l=await verify(envelope,user.uid,deviceId);if(!l)return {mode:'blocked'};
  await setMeta(key(user.uid),envelope);
  await setMeta('sessionClock::'+user.uid,l.issuedAtMs);
- return checkOfflineSession(user.uid,deviceId);
+ const result=await checkOfflineSession(user.uid,deviceId);
+ return {...result,restaurantId:typeof data.restaurantId==='string'?data.restaurantId:undefined,mode:data.restored===true&&result.mode==='active'?'access_restored':result.mode};
  }catch{return cached.mode==='blocked'?{mode:'unavailable'}:cached;}
 }
 
-export async function checkRemoteSession(user:User,deviceId:string,generation:number):Promise<'current'|'replaced'|'unavailable'|'subscription_suspended'>{
+export async function checkRemoteSession(user:User,deviceId:string,generation:number):Promise<'current'|'replaced'|'unavailable'|'subscription_suspended'|'member_revoked'>{
  try{
  const res=await fetch('/api/session/status',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+await user.getIdToken()},body:JSON.stringify({deviceId,generation}),signal:AbortSignal.timeout(15000)});
  if(!res.ok)return 'unavailable';
  const data=await res.json();
  if(data.code==='subscription_suspended')return 'subscription_suspended';
+ if(data.code==='member_revoked')return 'member_revoked';
  return data.ok===true&&typeof data.current==='boolean'?(data.current?'current':'replaced'):'unavailable';
  }catch{return 'unavailable';}
 }

@@ -460,8 +460,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['restaurantId', 'role', 'updatedAt']) &&
             incoming().restaurantId != '' &&
             (existing().restaurantId == '' || existing().restaurantId == incoming().restaurantId ||
-             !existsAfter(/databases/$(database)/documents/restaurants/$(existing().restaurantId)/members/$(userId)) ||
-             getAfter(/databases/$(database)/documents/restaurants/$(existing().restaurantId)/members/$(userId)).data.status == 'revoked') &&
+             !existsAfter(/databases/$(database)/documents/restaurants/$(existing().restaurantId)/members/$(userId))) &&
             existsAfter(/databases/$(database)/documents/restaurants/$(incoming().restaurantId)/members/$(userId)) &&
             getAfter(/databases/$(database)/documents/restaurants/$(incoming().restaurantId)/members/$(userId)).data.status == 'active' &&
             getAfter(/databases/$(database)/documents/restaurants/$(incoming().restaurantId)/members/$(userId)).data.role == incoming().role
@@ -471,8 +470,7 @@ service cloud.firestore {
             incoming().restaurantId == '' &&
             incoming().role == 'none' &&
             (existing().restaurantId == '' ||
-             !existsAfter(/databases/$(database)/documents/restaurants/$(existing().restaurantId)/members/$(userId)) ||
-             getAfter(/databases/$(database)/documents/restaurants/$(existing().restaurantId)/members/$(userId)).data.status == 'revoked')
+             !existsAfter(/databases/$(database)/documents/restaurants/$(existing().restaurantId)/members/$(userId)))
           )
         );
       allow delete: if false;

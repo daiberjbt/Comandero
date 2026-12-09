@@ -687,14 +687,18 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : '';
     const accountId = 'acct_' + uid;
     const linked=await fetchUserRestaurantFn(uid,ctx.idToken);
-    const restaurantId = linked || (typeof req.body?.restaurantId === 'string' ? req.body.restaurantId : accountId);
+    const priorAccount=(await readCommercial({restaurantId:accountId,accountId})).store.restaurants[accountId]?.accountSession;
+    const priorRestaurant=priorAccount?.restaurantId;
+    // Recover an accidentally cleared user pointer only from a previously certified membership.
+    const priorMember=!linked&&priorRestaurant&&priorRestaurant!==accountId?await fetchMembershipFn(priorRestaurant,uid,ctx.idToken):null;
+    const restaurantId = linked || (priorMember?priorRestaurant!:undefined) || (typeof req.body?.restaurantId === 'string' ? req.body.restaurantId : accountId);
     const confirmGeneration = req.body?.confirmGeneration;
     if (!ID_PATTERN.test(accountId) || !ID_PATTERN.test(deviceId) || !ID_PATTERN.test(restaurantId) ||
         (confirmGeneration !== undefined && (!Number.isSafeInteger(confirmGeneration) || confirmGeneration < 1))) {
       res.status(400).json({ok:false,error:'Datos de sesión inválidos.'}); return;
     }
     const member = restaurantId !== accountId ? await fetchMembershipFn(restaurantId, uid, ctx.idToken) : {status:'active',role:'admin'} as const;
-    if (!member || member.status !== 'active') {res.status(403).json({ok:false,error:'Membresía inválida.'});return;}
+    if (!member || member.status !== 'active') {res.status(403).json({ok:false,code:member?.status==='revoked'?'member_revoked':'membership_invalid',error:'Membresía inválida.'});return;}
     const nowMs = Date.now();
     const outcome = await mutateCommercial({restaurantId,accountId}, ({store},save) => {
       const account = getOrCreateRestaurantBilling(store,accountId,{ownerUid:uid});
@@ -721,13 +725,13 @@ export function createServerApp(options?: ServerAppOptions): Express {
       account.accountSession=decision.session;
       account.updatedAtMs=nowMs;
       save();
-      return decision;
+      return {...decision,restored:previous?.revokedByMember===true};
     });
     if (!outcome.ok) {res.status(409).json(outcome);return;}
     const {transfers: _transfers,...lease}=outcome.session;
     const encoded=Buffer.from(JSON.stringify({...lease,kind:'comandero-session-v1',keyId:signingKeys.keyId}),'utf8').toString('base64url');
     const signature=crypto.sign('sha256',Buffer.from(encoded,'utf8'),{key:signingKeys.privatePem,dsaEncoding:'ieee-p1363'}).toString('base64url');
-    res.json({ok:true,token:encoded+'.'+signature,serverTimeMs:nowMs,signingPublicKey:{keyId:signingKeys.keyId,publicJwk:signingKeys.publicJwk}});
+    res.json({ok:true,restored:outcome.restored===true,restaurantId,token:encoded+'.'+signature,serverTimeMs:nowMs,signingPublicKey:{keyId:signingKeys.keyId,publicJwk:signingKeys.publicJwk}});
   }));
 
   // Read-only check: never transfers a session or extends an offline lease.
@@ -748,7 +752,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if(restId!==accountId){
       const rest=store.restaurants[restId]??(await readCommercial({restaurantId:restId})).store.restaurants[restId];
       const membership=await fetchMembershipFn(restId,uid,ctx.idToken);
-      if(!membership||membership.status!=='active'){res.json({ok:true,current:false});return;}
+      if(!membership||membership.status!=='active'){res.json({ok:true,current:false,code:'member_revoked'});return;}
       if(rest?.ownerUid!==uid&&!hasLivePro(rest,Date.now())){res.json({ok:true,current:false,code:'subscription_suspended'});return;}
     }
     const current=Boolean(session&&session.uid===uid&&session.deviceId===deviceId&&session.generation===generation&&session.authTimeSec===ctx.user.authTimeSec);
@@ -1426,9 +1430,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const caller=await fetchMembershipFn(restaurantId,authCtx.user.uid,authCtx.idToken);
     const target=await fetchMembershipFn(restaurantId,memberId,authCtx.idToken);
     if(caller?.status!=='active'||caller.role!=='admin'||target?.status!=='revoked'){res.status(403).json({ok:false,error:'Primero revoca el acceso del colaborador.'});return;}
-    const devices=await mutateCommercial({restaurantId},({store},save)=>{
+    const devices=await mutateCommercial({restaurantId,accountId:'acct_'+memberId},({store},save)=>{
       const billing=getOrCreateRestaurantBilling(store,restaurantId);
-      for(const device of Object.values(billing.devices))if(device.uid===memberId&&device.status==='active'){device.status='revoked';device.updatedAtMs=Date.now();}
+      // Release membership slots without converting them into explicit device bans.
+      for(const [id,device] of Object.entries(billing.devices))if(device.uid===memberId&&device.status==='active')delete billing.devices[id];
+      const account=store.restaurants['acct_'+memberId];
+      if(account?.accountSession?.restaurantId===restaurantId){account.accountSession={...account.accountSession,generation:account.accountSession.generation+1,expiresAtMs:Date.now(),revokedByMember:true};account.updatedAtMs=Date.now();}
       billing.updatedAtMs=Date.now();save();return Object.values(billing.devices);
     });
     res.json({ok:true,devices});

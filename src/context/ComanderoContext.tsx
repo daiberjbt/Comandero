@@ -18,7 +18,6 @@ import {
   cloudKnownUnlinkedMetaKey,
   cloudSyncPausedMetaKey,
   commitLocalMutation,
-  deactivateRevokedTenant,
   ensureSeededAndLoad,
   exportFullBackupJson,
   getDb,
@@ -63,7 +62,6 @@ import {
 import {
   acceptCloudInvitation,
   attachActiveRestaurantListeners,
-  clearUserActiveRestaurantLink,
   createCashSessionAdjustment,
   createCloudInvitation,
   createCloudRestaurantAndMigrate,
@@ -521,24 +519,18 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const handleAccessRevoked = useCallback(
     async (revokedRestId: string, uid: string | undefined, reason: string) => {
-      if (restaurantIdRef.current !== revokedRestId || activeUidRef.current !== uid) return;
-      setCloudRole(null);
-      setEntitlement(buildDefaultFreeEntitlementState());
-      await deactivateRevokedTenant(revokedRestId);
-      if (uid) {
-        await clearUserActiveRestaurantLink(uid);
-        await setMeta(cloudKnownUnlinkedMetaKey(uid), true);
+      if(!uid||auth.currentUser?.uid!==uid)return;
+      activeSyncScopeRef.current='';
+      setSession({mode:'member_revoked'});
+      await setMeta(cloudKnownUnlinkedMetaKey(uid),false);
+      await setMeta(cloudSyncPausedMetaKey(uid),false);
+      await clearSessionLease(uid);
+      if(auth.currentUser?.uid===uid){
+        try{window.sessionStorage.setItem('comandero-session-notice',reason);}catch{/* storage unavailable */}
+        await signOut(auth);
       }
-      setCloudRestaurantId('');
-      setCloudRole(null);
-      setMembers([]);
-      setInvitations([]);
-      setDevices([]);
-      setAdFreeVerified(false);
-      setRevocationNotice(reason);
-      await reloadFromIndexedDb(LOCAL_RESTAURANT_ID, uid || null);
     },
-    [reloadFromIndexedDb]
+    [setSession]
   );
 
   // Boot: load IndexedDB + stable device ID + persistent storage + cached commercial config
@@ -577,7 +569,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const hydrateCloudSessionForUser = useCallback(
-    async (user: User, forceLookup = false): Promise<boolean> => {
+    async (user: User, forceLookup = false, certifiedRestaurantId?:string): Promise<boolean> => {
       if (boundAccountScope() !== user.uid) return false;
       const currentDeviceId = await getOrCreateDeviceId();
       setDeviceId(currentDeviceId);
@@ -600,7 +592,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const cachedRestId = await getMeta<string>('activeRestaurantId', localRestaurantIdForUser(user.uid));
       const knownUnlinked = await getMeta<boolean>(cloudKnownUnlinkedMetaKey(user.uid), false);
 
-      if (!forceLookup && knownUnlinked && cachedRestId.startsWith('local_')) {
+      if (!forceLookup && knownUnlinked && cachedRestId.startsWith('local_') && !navigator.onLine) {
         setCloudRestaurantId('');
         setCloudRole(null);
         setEntitlement(buildDefaultFreeEntitlementState());
@@ -643,6 +635,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         await reloadFromIndexedDb(localRestaurantIdForUser(user.uid), user.uid); return false;
       }
       const info = await fetchUserCloudLink(user.uid);
+      if(certifiedRestaurantId&&certifiedRestaurantId!=='acct_'+user.uid&&!info.restaurantId){info.restaurantId=certifiedRestaurantId;}
       if (info.restaurantId && !info.restaurantId.startsWith('local_')) {
         await setMeta(cloudKnownUnlinkedMetaKey(user.uid), false);
         const verified = await resolveVerifiedMembership(
@@ -739,7 +732,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             ? 'Este dispositivo fue revocado por un administrador.'
             : 'Tu acceso al restaurante fue revocado o expiró.'
         );
-        return false;
+        return true;
       }
 
       await setMeta(cloudKnownUnlinkedMetaKey(user.uid), true);
@@ -811,11 +804,11 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const result=await authorizeSession(user,dev,rest&&!rest.startsWith('local_')?rest:'acct_'+user.uid,confirmGeneration);
       if(auth.currentUser?.uid!==user.uid)return;
       // Rehydrate verified membership and license after explicit transfer before enabling sync.
-      if(result.mode==='active'&&confirmGeneration!==undefined){
+      if((result.mode==='active'||result.mode==='access_restored')&&(confirmGeneration!==undefined||result.mode==='access_restored'||(result.restaurantId&&result.restaurantId!=='acct_'+user.uid&&result.restaurantId!==rest))){
         activeSyncScopeRef.current='';
         setSession({mode:'blocked'});
         try{
-          await hydrateCloudSessionForUser(user,true);
+          await hydrateCloudSessionForUser(user,true,result.restaurantId);
         }catch{
           if(auth.currentUser?.uid===user.uid)setSession({mode:'unavailable'});
           return;
@@ -824,14 +817,15 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       setSession(result);
       if(result.mode==='subscription_suspended'){await suspendStaffSession(user);return;}
+      if(result.mode==='member_revoked'){await handleAccessRevoked(rest,user.uid,'El administrador de tu restaurante retiró tus permisos de acceso. Contacta con él para reactivarlos.');return;}
       if(result.mode==='replaced'){
         activeSyncScopeRef.current='';
         window.sessionStorage.setItem('comandero-session-notice','Tu sesión se cerró porque abriste Comandero en otro dispositivo.');
         await signOut(auth);
       }
     } finally {sessionBusyRef.current=false;}
-  },[setSession,hydrateCloudSessionForUser,suspendStaffSession]);
-  const transferAccountSession=useCallback(async()=>{const generation=accountSessionRef.current.generation;if(generation!==undefined)await refreshAccountSession(generation);},[refreshAccountSession]);
+  },[setSession,hydrateCloudSessionForUser,suspendStaffSession,handleAccessRevoked]);
+  const transferAccountSession=useCallback(async()=>{const current=accountSessionRef.current;if(current.mode==='access_restored'){setSession({...current,mode:'active'});return;}const generation=current.generation;if(generation!==undefined)await refreshAccountSession(generation);},[refreshAccountSession,setSession]);
   // The local expiry timer never reads Firestore. Renew only when a lease is nearly expired.
   useEffect(()=>{
     if(!firebaseUser?.emailVerified||!authReady){setSession({mode:'blocked'});return;}
@@ -885,6 +879,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const status=await checkRemoteSession(user,id,generation);
       if(disposed||auth.currentUser?.uid!==user.uid)return;
       if(status==='subscription_suspended'){await suspendStaffSession(user);return;}
+      if(status==='member_revoked'){await handleAccessRevoked(restaurant.id,user.uid,'El administrador de tu restaurante retiró tus permisos de acceso.');return;}
       if(status==='replaced')await replaced();
     };
     const unavailable=()=>{
@@ -892,11 +887,11 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       void check().catch(()=>{});
       fallback=window.setInterval(()=>void check().catch(()=>{}),300000);
     };
-    const stop=observeAccountSession(user.uid,generation,()=>void replaced().catch(()=>{}),unavailable);
+    const stop=observeAccountSession(user.uid,generation,()=>void check().catch(()=>{}),unavailable);
     // Check plan revocations even when the account-generation listener is healthy.
     if(role!=='admin'||restaurant.id!=='acct_'+user.uid){void check().catch(()=>{});if(fallback===undefined)fallback=window.setInterval(()=>void check().catch(()=>{}),300000);}
     return()=>{disposed=true;stop();if(fallback!==undefined)window.clearInterval(fallback);};
-  },[firebaseUser,authReady,isOnline,accountSession.generation,accountSession.mode,setSession,role,restaurant.id,suspendStaffSession]);
+  },[firebaseUser,authReady,isOnline,accountSession.generation,accountSession.mode,setSession,role,restaurant.id,suspendStaffSession,handleAccessRevoked]);
 
   // Attach role-scoped real-time listeners ONLY when cloud-linked, allowed by plan, & online
   useEffect(() => {

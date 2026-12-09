@@ -3,7 +3,7 @@
 export type SessionTier = 'free' | 'local_ad_free' | 'pro';
 export interface SessionPolicy { freeOfflineHours: number; paidOfflineHours: number; transfersPerDay: number }
 export const DEFAULT_SESSION_POLICY: SessionPolicy = {freeOfflineHours:24, paidOfflineHours:72, transfersPerDay:2};
-export interface UserSession { uid:string; deviceId:string; generation:number; issuedAtMs:number; expiresAtMs:number; transfers:number[]; restaurantId?:string; authTimeSec?:number; staffProExpiresAtMs?:number }
+export interface UserSession { uid:string; deviceId:string; generation:number; issuedAtMs:number; expiresAtMs:number; transfers:number[]; restaurantId?:string; authTimeSec?:number; staffProExpiresAtMs?:number; revokedByMember?:boolean }
 const HOUR=3600000;
 export type SessionDecision = {ok:true; session:UserSession} | {ok:false; code:'session_conflict'|'transfer_limit'|'session_changed'|'session_reauthenticate'};
 export function decideSession(input:{uid:string;deviceId:string;nowMs:number;tier:SessionTier;previous?:UserSession;confirmGeneration?:number;policy?:SessionPolicy;authTimeSec?:number}):SessionDecision {
@@ -12,11 +12,12 @@ export function decideSession(input:{uid:string;deviceId:string;nowMs:number;tie
  if (!Number.isSafeInteger(nowMs)||nowMs<0||!uid||!deviceId|| (previous&&previous.uid!==uid)) throw new Error('Invalid session identity');
  if (![p.freeOfflineHours,p.paidOfflineHours,p.transfersPerDay].every(n=>Number.isSafeInteger(n)&&n>0) || p.freeOfflineHours>24 || p.paidOfflineHours>72 || p.transfersPerDay>2) throw new Error('Invalid session policy');
  const transfers=(previous?.transfers??[]).filter(t=>t>nowMs-24*HOUR);
- const changing=Boolean(previous&&previous.deviceId!==deviceId);
+ const restored=previous?.revokedByMember===true;
+ const changing=Boolean(previous&&previous.deviceId!==deviceId&&!restored);
  const changingAuth=Boolean(previous?.authTimeSec!==undefined&&authTimeSec!==undefined&&previous.authTimeSec!==authTimeSec);
  if(authTimeSec!==undefined&&(!Number.isSafeInteger(authTimeSec)||authTimeSec<=0||authTimeSec*1000>nowMs+300000))throw new Error('Invalid authentication timestamp');
  if (confirmGeneration!==undefined && (!previous||previous.generation!==confirmGeneration)) return {ok:false,code:'session_changed'};
- if(changing||changingAuth){
+ if(!restored&&(changing||changingAuth)){
    if(confirmGeneration===undefined)return {ok:false,code:'session_conflict'};
    if(changing&&authTimeSec!==undefined&&previous?.authTimeSec===authTimeSec)return {ok:false,code:'session_reauthenticate'};
  }
@@ -24,7 +25,7 @@ export function decideSession(input:{uid:string;deviceId:string;nowMs:number;tie
    if (transfers.length>=p.transfersPerDay) return {ok:false,code:'transfer_limit'};
    transfers.push(nowMs);
  }
- return {ok:true,session:{uid,deviceId,generation:previous?previous.generation+(changing||changingAuth?1:0):1,issuedAtMs:nowMs,expiresAtMs:nowMs+(tier==='free'?p.freeOfflineHours:p.paidOfflineHours)*HOUR,transfers,...(authTimeSec!==undefined?{authTimeSec}:{})}};
+ return {ok:true,session:{uid,deviceId,generation:previous?previous.generation+(changing||changingAuth||restored?1:0):1,issuedAtMs:nowMs,expiresAtMs:nowMs+(tier==='free'?p.freeOfflineHours:p.paidOfflineHours)*HOUR,transfers,...(authTimeSec!==undefined?{authTimeSec}:{})}};
 }
 // Call only after verifying the server signature and binding the lease to the account/device.
 // A local monotonic clock check is best effort, not a substitute for online verification.
