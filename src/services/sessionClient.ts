@@ -2,9 +2,9 @@ import {doc,onSnapshot} from 'firebase/firestore';
 import {db} from './firebaseClient';
 import {getMeta,setMeta} from '../db/indexedDb';
 import type {User} from 'firebase/auth';
-export type SessionLease={uid:string;deviceId:string;generation:number;issuedAtMs:number;expiresAtMs:number;kind:string;keyId:string};
+export type SessionLease={uid:string;deviceId:string;generation:number;issuedAtMs:number;expiresAtMs:number;kind:string;keyId:string;staffProExpiresAtMs?:number};
 type Envelope={token:string;signingPublicKey:{keyId:string;publicJwk:JsonWebKey}};
-export type SessionResult={mode:'active'|'finish_only'|'blocked'|'conflict'|'limit'|'unavailable'|'replaced'|'reauthenticate'|'slot_unavailable';generation?:number;expiresAtMs?:number};
+export type SessionResult={mode:'active'|'finish_only'|'blocked'|'conflict'|'limit'|'unavailable'|'replaced'|'reauthenticate'|'slot_unavailable'|'subscription_suspended';generation?:number;expiresAtMs?:number};
 const key=(uid:string)=>'sessionLease::'+uid;
 const decode=(s:string)=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));
 async function verify(e:Envelope,uid:string,deviceId:string):Promise<SessionLease|null>{
@@ -25,6 +25,7 @@ export async function checkOfflineSession(uid:string,deviceId:string):Promise<Se
  const now=Date.now(),previous=await getMeta<number>('sessionClock::'+uid,0);
  if(now+60000<Math.max(previous,l.issuedAtMs))return {mode:'blocked'};
  await setMeta('sessionClock::'+uid,Math.max(now,previous,l.issuedAtMs));
+ if(typeof l.staffProExpiresAtMs==='number'&&now>=l.staffProExpiresAtMs)return {mode:'subscription_suspended'};
  return {mode:now>=l.expiresAtMs?'finish_only':'active',generation:l.generation,expiresAtMs:l.expiresAtMs};
 }
 export async function authorizeSession(user:User,deviceId:string,restaurantId:string,confirmGeneration?:number):Promise<SessionResult>{
@@ -39,7 +40,8 @@ export async function authorizeSession(user:User,deviceId:string,restaurantId:st
  }
  if(data.code==='transfer_limit')return {mode:'limit',generation:data.generation};
  if(data.code==='session_reauthenticate')return {mode:'reauthenticate'};
- if(data.code==='device_slot_unavailable')return {mode:'slot_unavailable'};
+ if(data.code==='subscription_suspended'){await clearSessionLease(user.uid);return {mode:'subscription_suspended'};}
+ if(data.code==='device_slot_unavailable'){await clearSessionLease(user.uid);return {mode:'slot_unavailable'};}
  }
  if(response.status===401||response.status===403){await clearSessionLease(user.uid);return {mode:'blocked'};}
  if(!response.ok||!data.ok)return response.status>=500||response.status===429?(cached.mode==='blocked'?{mode:'unavailable'}:cached):{mode:'blocked'};
@@ -51,11 +53,12 @@ export async function authorizeSession(user:User,deviceId:string,restaurantId:st
  }catch{return cached.mode==='blocked'?{mode:'unavailable'}:cached;}
 }
 
-export async function checkRemoteSession(user:User,deviceId:string,generation:number):Promise<'current'|'replaced'|'unavailable'>{
+export async function checkRemoteSession(user:User,deviceId:string,generation:number):Promise<'current'|'replaced'|'unavailable'|'subscription_suspended'>{
  try{
  const res=await fetch('/api/session/status',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+await user.getIdToken()},body:JSON.stringify({deviceId,generation}),signal:AbortSignal.timeout(15000)});
  if(!res.ok)return 'unavailable';
  const data=await res.json();
+ if(data.code==='subscription_suspended')return 'subscription_suspended';
  return data.ok===true&&typeof data.current==='boolean'?(data.current?'current':'replaced'):'unavailable';
  }catch{return 'unavailable';}
 }

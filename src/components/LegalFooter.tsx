@@ -32,6 +32,7 @@ export function LegalFooter({account}:Props){
  <label className="block">Correo de respuesta<input required type="email" maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} className="block w-full rounded-xl border bg-transparent p-2 mt-1"/></label>
  {kind==='refund'&&<label className="block">Referencia y fecha de pago (si las tienes)<input maxLength={120} value={reference} onChange={e=>setReference(e.target.value)} className="block w-full rounded-xl border bg-transparent p-2 mt-1"/></label>}
  <label className="block">Motivo {kind==='cancel'?'(opcional)':''}<textarea required={kind!=='cancel'} maxLength={800} rows={4} value={reason} onChange={e=>setReason(e.target.value)} className="block w-full rounded-xl border bg-transparent p-2 mt-1"/></label>
+ {kind==='cancel'&&<p className="text-sm text-[#92400E] dark:text-amber-300">Al finalizar el periodo pagado se suspenderá el acceso de tu equipo y la sincronización. El titular conserva el acceso local. Al renovar Pro, los empleados activos recuperan su acceso.</p>}
  <p className="text-xs">No incluyas contraseñas, códigos de activación ni números de tarjeta. Requiere conexión a internet.</p>
  {message&&<p role="alert" className="text-red-600 dark:text-red-300">{message}</p>}
  <button disabled={busy} type="submit" className="rounded-xl bg-[#FFD768] px-4 py-3 font-bold text-[#1C1917] disabled:opacity-50">{busy?'Enviando…':'Enviar solicitud'}</button>

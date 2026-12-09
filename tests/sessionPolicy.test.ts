@@ -36,3 +36,13 @@ test('Firebase authentication epoch is replaced only after confirmation',()=>{
  assert.equal(next.authTimeSec,epoch+1);assert.equal(next.generation,2);
  assert.equal(next.transfers.length,1);
 });
+
+import {hasLivePro,staffLeaseEnd,ownerOnlyDevices} from '../server/sessionPolicy';
+test('employee entitlement expires at the paid boundary, renewal restores eligibility',()=>{
+ assert.equal(hasLivePro({proRevoked:false,proExpiresAtMs:100},99),true);
+ assert.equal(hasLivePro({proRevoked:false,proExpiresAtMs:100},100),false);
+ assert.equal(hasLivePro({proRevoked:true,proExpiresAtMs:200},100),false);
+ assert.equal(hasLivePro({proRevoked:false,proExpiresAtMs:200},100),true);
+ assert.equal(staffLeaseEnd(300,200),200);
+ assert.deepEqual(ownerOnlyDevices({a:{uid:'owner',status:'active'},b:{uid:'employee',status:'active'},c:{uid:'employee',status:'revoked'}},'owner'),{a:{uid:'owner',status:'active'},c:{uid:'employee',status:'revoked'}});
+});

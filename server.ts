@@ -1,4 +1,4 @@
-import { decideSession, transferDeviceSlot } from './server/sessionPolicy.ts';
+import { decideSession, transferDeviceSlot, hasLivePro, staffLeaseEnd, ownerOnlyDevices } from './server/sessionPolicy.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -76,6 +76,7 @@ export interface ServerAppOptions {
     uid: string,
     idToken: string
   ) => Promise<MembershipRecord | null>;
+  fetchUserRestaurantFn?: (uid:string,token:string)=>Promise<string>;
   fetchPlatformAdminFn?: (uid: string, idToken: string) => Promise<boolean>;
   rateLimitVerifyMax?: number;
   rateLimitCheckMax?: number;
@@ -626,6 +627,13 @@ export function createServerApp(options?: ServerAppOptions): Express {
     options?.fetchMembershipFn ??
     ((restId: string, uid: string, token: string) =>
       fetchMembershipFromFirestore(projectId, databaseId, restId, uid, token));
+  const fetchUserRestaurantFn = options?.fetchUserRestaurantFn ?? (options?.fetchMembershipFn ? async()=>'' : async(uid:string,token:string)=>{
+    const response=await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(uid)}`,{headers:{Authorization:'Bearer '+token}});
+    if(response.status===404)return '';
+    if(!response.ok)throw new CommercialUnavailable();
+    const data=await response.json();const linked=data.fields?.restaurantId?.stringValue||'';
+    if(linked&&!ID_PATTERN.test(linked))throw new CommercialUnavailable();return linked as string;
+  });
   const fetchPlatformAdminFn =
     options?.fetchPlatformAdminFn ??
     ((uid: string, token: string) =>
@@ -678,7 +686,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if (!limit.allowed) { res.status(429).json({ok:false,error:'Demasiadas solicitudes de sesión.'}); return; }
     const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : '';
     const accountId = 'acct_' + uid;
-    const restaurantId = typeof req.body?.restaurantId === 'string' ? req.body.restaurantId : accountId;
+    const linked=await fetchUserRestaurantFn(uid,ctx.idToken);
+    const restaurantId = linked || (typeof req.body?.restaurantId === 'string' ? req.body.restaurantId : accountId);
     const confirmGeneration = req.body?.confirmGeneration;
     if (!ID_PATTERN.test(accountId) || !ID_PATTERN.test(deviceId) || !ID_PATTERN.test(restaurantId) ||
         (confirmGeneration !== undefined && (!Number.isSafeInteger(confirmGeneration) || confirmGeneration < 1))) {
@@ -692,12 +701,15 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const billing = store.restaurants[restaurantId];
       const tier = billing && !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs ? 'pro' : billing?.adFreePermanent ? 'local_ad_free' : 'free';
       const previous = account.accountSession;
+      const owner=restaurantId===accountId || billing?.ownerUid===uid;
+      if(!owner&&!hasLivePro(billing,nowMs))return {ok:false as const,code:'subscription_suspended',generation:previous?.generation};
       const config=normalizeCommercialConfig(store.commercialConfig);
       const decision = decideSession({uid,deviceId,nowMs,tier,previous,confirmGeneration,authTimeSec,policy:{freeOfflineHours:config.sessionFreeOfflineHours??24,paidOfflineHours:config.sessionPaidOfflineHours??72,transfersPerDay:config.sessionTransfersPerDay??2}});
       if (!decision.ok) return {...decision,generation:previous?.generation};
+      if(!owner&&billing?.proExpiresAtMs){decision.session.expiresAtMs=staffLeaseEnd(decision.session.expiresAtMs,billing.proExpiresAtMs);decision.session.staffProExpiresAtMs=billing.proExpiresAtMs;}
       if (billing && (restaurantId !== accountId || Object.keys(billing.devices).length > 0)) {
         const maxDevices=tier==='pro'?Math.min(5,computeRestaurantMaxDevices(billing,store.commercialConfig,nowMs)):1;
-        const next=transferDeviceSlot(billing.devices,uid,deviceId,{id:deviceId,restaurantId,uid,userName:'Usuario',role:member.role,deviceLabel:'Dispositivo web',status:'active',lastSeenAtMs:nowMs,updatedAtMs:nowMs},maxDevices);
+        const next=transferDeviceSlot(tier==='pro'?billing.devices:ownerOnlyDevices(billing.devices,uid),uid,deviceId,{id:deviceId,restaurantId,uid,userName:'Usuario',role:member.role,deviceLabel:'Dispositivo web',status:'active',lastSeenAtMs:nowMs,updatedAtMs:nowMs},maxDevices);
         if(!next)return {ok:false as const,code:'device_slot_unavailable',generation:previous?.generation};
         billing.devices=next;billing.updatedAtMs=nowMs;
       }
@@ -731,6 +743,14 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if(!ID_PATTERN.test(accountId)||!ID_PATTERN.test(deviceId)||!Number.isSafeInteger(generation)||generation<1){res.status(400).json({ok:false});return;}
     const {store}=await readCommercial({restaurantId:accountId});
     const session=store.restaurants[accountId]?.accountSession;
+    const linked=await fetchUserRestaurantFn(uid,ctx.idToken);
+    const restId=linked||session?.restaurantId||accountId;
+    if(restId!==accountId){
+      const rest=store.restaurants[restId]??(await readCommercial({restaurantId:restId})).store.restaurants[restId];
+      const membership=await fetchMembershipFn(restId,uid,ctx.idToken);
+      if(!membership||membership.status!=='active'){res.json({ok:true,current:false});return;}
+      if(rest?.ownerUid!==uid&&!hasLivePro(rest,Date.now())){res.json({ok:true,current:false,code:'subscription_suspended'});return;}
+    }
     const current=Boolean(session&&session.uid===uid&&session.deviceId===deviceId&&session.generation===generation&&session.authTimeSec===ctx.user.authTimeSec);
     res.json({ok:true,current});
   }));
@@ -755,7 +775,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     // A request is not a license mutation; membership is verified for restaurant billing.
     if(restaurantId!=='acct_'+caller.user.uid){
       const member=await fetchMembershipFn(restaurantId,caller.user.uid,caller.idToken);
-      if(!member||member.status!=='active'){res.status(403).json({error:'Acceso no autorizado.'});return;}
+      if(!member||member.status!=='active'||(kind!=='privacy'&&member.role!=='admin')){res.status(403).json({error:'Acceso no autorizado.'});return;}
     }
     const receipt='SOL-'+crypto.randomBytes(12).toString('hex').toUpperCase();
     await mutateCommercial({},({store},save)=>{

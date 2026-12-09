@@ -813,6 +813,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if(auth.currentUser?.uid!==user.uid)return;
       }
       setSession(result);
+      if(result.mode==='subscription_suspended'){activeSyncScopeRef.current='';await clearSessionLease(user.uid);return;}
       if(result.mode==='replaced'){
         activeSyncScopeRef.current='';
         window.sessionStorage.setItem('comandero-session-notice','Tu sesión se cerró porque abriste Comandero en otro dispositivo.');
@@ -870,7 +871,10 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const check=async()=>{
       if(disposed||replacing||auth.currentUser?.uid!==user.uid)return;
       const id=await getOrCreateDeviceId();
-      if(await checkRemoteSession(user,id,generation)==='replaced')await replaced();
+      const status=await checkRemoteSession(user,id,generation);
+      if(disposed||auth.currentUser?.uid!==user.uid)return;
+      if(status==='subscription_suspended'){activeSyncScopeRef.current='';setSession({mode:'subscription_suspended'});await clearSessionLease(user.uid);return;}
+      if(status==='replaced')await replaced();
     };
     const unavailable=()=>{
       if(disposed||fallback!==undefined)return;
@@ -878,8 +882,10 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       fallback=window.setInterval(()=>void check().catch(()=>{}),300000);
     };
     const stop=observeAccountSession(user.uid,generation,()=>void replaced().catch(()=>{}),unavailable);
+    // Check plan revocations even when the account-generation listener is healthy.
+    if(role!=='admin'||restaurant.id!=='acct_'+user.uid){void check().catch(()=>{});if(fallback===undefined)fallback=window.setInterval(()=>void check().catch(()=>{}),300000);}
     return()=>{disposed=true;stop();if(fallback!==undefined)window.clearInterval(fallback);};
-  },[firebaseUser,authReady,isOnline,accountSession.generation,accountSession.mode,setSession]);
+  },[firebaseUser,authReady,isOnline,accountSession.generation,accountSession.mode,setSession,role,restaurant.id]);
 
   // Attach role-scoped real-time listeners ONLY when cloud-linked, allowed by plan, & online
   useEffect(() => {

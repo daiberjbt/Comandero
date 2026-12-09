@@ -3,7 +3,7 @@
 export type SessionTier = 'free' | 'local_ad_free' | 'pro';
 export interface SessionPolicy { freeOfflineHours: number; paidOfflineHours: number; transfersPerDay: number }
 export const DEFAULT_SESSION_POLICY: SessionPolicy = {freeOfflineHours:24, paidOfflineHours:72, transfersPerDay:2};
-export interface UserSession { uid:string; deviceId:string; generation:number; issuedAtMs:number; expiresAtMs:number; transfers:number[]; restaurantId?:string; authTimeSec?:number }
+export interface UserSession { uid:string; deviceId:string; generation:number; issuedAtMs:number; expiresAtMs:number; transfers:number[]; restaurantId?:string; authTimeSec?:number; staffProExpiresAtMs?:number }
 const HOUR=3600000;
 export type SessionDecision = {ok:true; session:UserSession} | {ok:false; code:'session_conflict'|'transfer_limit'|'session_changed'|'session_reauthenticate'};
 export function decideSession(input:{uid:string;deviceId:string;nowMs:number;tier:SessionTier;previous?:UserSession;confirmGeneration?:number;policy?:SessionPolicy;authTimeSec?:number}):SessionDecision {
@@ -43,3 +43,7 @@ export function transferDeviceSlot<T extends {uid:string;status:string}>(devices
  next[newId]=record;
  return next;
 }
+
+export function hasLivePro(billing:{proRevoked:boolean;proExpiresAtMs:number|null}|undefined,now:number):boolean{return !!billing&&!billing.proRevoked&&typeof billing.proExpiresAtMs==='number'&&billing.proExpiresAtMs>now;}
+export function staffLeaseEnd(leaseEnd:number,proEnd:number):number{return Math.min(leaseEnd,proEnd);}
+export function ownerOnlyDevices<T extends {uid:string;status:string}>(devices:Record<string,T>,owner:string):Record<string,T>{return Object.fromEntries(Object.entries(devices).filter(([,d])=>d.uid===owner||d.status!=='active'));}
