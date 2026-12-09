@@ -791,6 +791,16 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => unsub();
   }, [hydrateCloudSessionForUser, reloadFromIndexedDb]);
 
+  const suspendStaffSession=useCallback(async(user:User)=>{
+    activeSyncScopeRef.current='';
+    setSession({mode:'subscription_suspended'});
+    try{await clearSessionLease(user.uid);}finally{
+      if(auth.currentUser?.uid===user.uid){
+        try{window.sessionStorage.setItem('comandero-session-notice',"Tu acceso está suspendido. Para ingresar con esta cuenta, el administrador de tu restaurante debe renovar su licencia Pro. Tu cuenta y tu rol se conservan.");}catch{/* storage unavailable */}
+        await signOut(auth);
+      }
+    }
+  },[setSession]);
   const refreshAccountSession = useCallback(async (confirmGeneration?:number) => {
     const user=auth.currentUser;
     if(!user?.emailVerified||sessionBusyRef.current)return;
@@ -813,14 +823,14 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if(auth.currentUser?.uid!==user.uid)return;
       }
       setSession(result);
-      if(result.mode==='subscription_suspended'){activeSyncScopeRef.current='';await clearSessionLease(user.uid);return;}
+      if(result.mode==='subscription_suspended'){await suspendStaffSession(user);return;}
       if(result.mode==='replaced'){
         activeSyncScopeRef.current='';
         window.sessionStorage.setItem('comandero-session-notice','Tu sesión se cerró porque abriste Comandero en otro dispositivo.');
         await signOut(auth);
       }
     } finally {sessionBusyRef.current=false;}
-  },[setSession,hydrateCloudSessionForUser]);
+  },[setSession,hydrateCloudSessionForUser,suspendStaffSession]);
   const transferAccountSession=useCallback(async()=>{const generation=accountSessionRef.current.generation;if(generation!==undefined)await refreshAccountSession(generation);},[refreshAccountSession]);
   // The local expiry timer never reads Firestore. Renew only when a lease is nearly expired.
   useEffect(()=>{
@@ -836,6 +846,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const id=await getOrCreateDeviceId();
         const local=await checkOfflineSession(user.uid,id);
         if(auth.currentUser?.uid!==user.uid||sessionBusyRef.current||accountSessionRef.current.generation!==current.generation)return;
+        if(local.mode==='subscription_suspended'){await suspendStaffSession(user);return;}
         setSession(local);
         if(navigator.onLine&&local.expiresAtMs!==undefined&&local.expiresAtMs-Date.now()<=15*60000)void refreshAccountSession();
       }catch{/* preserve verified local state during transient storage failures */}
@@ -845,7 +856,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const focus=()=>void tick();
     window.addEventListener('focus',focus);
     return()=>{window.clearInterval(timer);window.removeEventListener('online',reconnect);window.removeEventListener('focus',focus);};
-  },[firebaseUser,authReady,restaurant.id,refreshAccountSession,setSession]);
+  },[firebaseUser,authReady,restaurant.id,refreshAccountSession,setSession,suspendStaffSession]);
 
   // A single owner-only listener replaces periodic server reads. If unavailable,
   // use a bounded five-minute status fallback, not a lease renewal.
@@ -873,7 +884,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const id=await getOrCreateDeviceId();
       const status=await checkRemoteSession(user,id,generation);
       if(disposed||auth.currentUser?.uid!==user.uid)return;
-      if(status==='subscription_suspended'){activeSyncScopeRef.current='';setSession({mode:'subscription_suspended'});await clearSessionLease(user.uid);return;}
+      if(status==='subscription_suspended'){await suspendStaffSession(user);return;}
       if(status==='replaced')await replaced();
     };
     const unavailable=()=>{
@@ -885,7 +896,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     // Check plan revocations even when the account-generation listener is healthy.
     if(role!=='admin'||restaurant.id!=='acct_'+user.uid){void check().catch(()=>{});if(fallback===undefined)fallback=window.setInterval(()=>void check().catch(()=>{}),300000);}
     return()=>{disposed=true;stop();if(fallback!==undefined)window.clearInterval(fallback);};
-  },[firebaseUser,authReady,isOnline,accountSession.generation,accountSession.mode,setSession,role,restaurant.id]);
+  },[firebaseUser,authReady,isOnline,accountSession.generation,accountSession.mode,setSession,role,restaurant.id,suspendStaffSession]);
 
   // Attach role-scoped real-time listeners ONLY when cloud-linked, allowed by plan, & online
   useEffect(() => {
