@@ -1055,10 +1055,20 @@ export async function updateCloudMemberRole(
   status: 'active' | 'revoked'
 ) {
   try {
-    await updateDoc(doc(db, 'restaurants', restaurantId, 'members', memberId), {
-      role,
-      status,
-      updatedAt: serverTimestamp(),
+    const memberRef=doc(db,'restaurants',restaurantId,'members',memberId);
+    const slotRef=doc(db,'restaurants',restaurantId,'teamPolicy','delegate');
+    await runTransaction(db,async tx=>{
+      const member=await tx.get(memberRef);
+      if(!member.exists())throw new Error('El empleado no existe.');
+      if(role==='admin'||member.data().role==='admin'){
+        const slot=await tx.get(slotRef);
+        const uid=String(slot.data()?.uid||'');
+        if(role==='admin'){
+          if(uid&&uid!==memberId)throw new Error('Solo puedes tener un administrador delegado.');
+          tx.set(slotRef,{uid:memberId});
+        }else if(uid===memberId)tx.set(slotRef,{uid:''});
+      }
+      tx.update(memberRef,{role,status,updatedAt:serverTimestamp()});
     });
     recordWriteExecuted(1);
   } catch (err) {

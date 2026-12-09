@@ -302,7 +302,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
 
               {!proAvailable && isOwner && <button type="button" onClick={() => setShowPremium(true)} className="w-full rounded-xl border border-[#E7DFD1] p-3 text-sm font-semibold text-left">Invitar empleados o vincular otro dispositivo · Plan Pro</button>}
               {/* Team Invitations & Role Management (Admin) */}
-              {isCloudLinked && isOwner && proAvailable && (
+              {isCloudLinked && role==='admin' && proAvailable && (
                 <div className="rounded-xl border border-[#E7DFD1] dark:border-[#35302A] p-4 space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="font-semibold text-sm flex items-center gap-2">
@@ -319,7 +319,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                         <option value="mesero">Mesero</option>
                         <option value="cocina">Cocina</option>
                         <option value="cajero">Cajero</option>
-                        <option value="admin">Administrador delegado</option>
+                        
                       </select>
                       <button
                         type="button"
@@ -441,7 +441,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                               {m.uid===restaurant.ownerId?'Propietario · ':m.role==='admin'?'Administrador delegado · ':''}Estado: {m.status === 'active' ? 'Activo' : 'Revocado'}
                             </div>
                           </div>
-                          {m.uid !== firebaseUser.uid && m.uid !== restaurant.ownerId && (
+                          {m.uid !== firebaseUser.uid && m.uid !== restaurant.ownerId && (isOwner||m.role!=='admin') && (
                             <div className="flex items-center gap-2">
                               <select
                                 aria-label={`Rol de ${m.displayName}`}
@@ -454,6 +454,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                                 <option value="mesero">Mesero</option>
                                 <option value="cocina">Cocina</option>
                                 <option value="cajero">Cajero</option>
+                                {isOwner&&(m.role==='admin'||!members.some(other=>other.uid!==restaurant.ownerId&&other.uid!==m.uid&&other.role==='admin'))&&<option value="admin">Administrador delegado</option>}
                                 <option value="admin">Administrador delegado</option>
                               </select>
                               <button

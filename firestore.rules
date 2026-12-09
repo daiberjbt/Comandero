@@ -92,6 +92,15 @@ service cloud.firestore {
         get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId == request.auth.uid;
     }
 
+    function canManageTeam(restaurantId) {
+      return isRestaurantOwner(restaurantId) || (isRestaurantAdmin(restaurantId) &&
+        get(/databases/$(database)/documents/restaurants/$(restaurantId)/teamPolicy/delegate).data.uid == request.auth.uid);
+    }
+
+    function delegateSlotMatches(restaurantId, uid) {
+      return getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/teamPolicy/delegate).data.uid == uid;
+    }
+
     function isPaidBootstrapOwner(restaurantId) {
       return isEmailVerified() && restaurantId == 'acct_' + request.auth.uid &&
         hasCurrentPro(restaurantId) &&
@@ -541,6 +550,18 @@ service cloud.firestore {
         );
       allow delete: if false;
 
+      match /teamPolicy/{policyId} {
+        allow get: if policyId == 'delegate' && isActiveMember(restaurantId);
+        allow create, update: if policyId == 'delegate' && isRestaurantOwner(restaurantId) &&
+          incoming().keys().hasOnly(['uid']) && incoming().uid is string &&
+          (incoming().uid == '' || (incoming().uid != request.auth.uid &&
+           getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(incoming().uid)).data.role == 'admin')) &&
+          (!exists(/databases/$(database)/documents/restaurants/$(restaurantId)/teamPolicy/delegate) ||
+           existing().uid == '' || existing().uid == incoming().uid ||
+           getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(existing().uid)).data.role != 'admin');
+        allow delete: if false;
+      }
+
       match /members/{memberId} {
         allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(memberId) && (request.auth.uid == memberId || isActiveMember(restaurantId));
         allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && isActiveMember(restaurantId);
@@ -564,14 +585,14 @@ service cloud.firestore {
               hasCurrentPro(restaurantId) &&
               exists(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)) &&
               get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.status == 'pending' &&
-              get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.createdBy == get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId &&
+              incoming().role != 'admin' &&
               get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.expiresAt > request.time &&
               get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.role == incoming().role &&
               getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.status == 'accepted' &&
               getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.acceptedBy == request.auth.uid &&
               incoming().status == 'active'
             ) ||
-            (isRestaurantOwner(restaurantId) && hasCurrentPro(restaurantId))
+            (canManageTeam(restaurantId) && hasCurrentPro(restaurantId) && incoming().role != 'admin')
           );
         allow update: if isEmailVerified() &&
           isValidId(restaurantId) &&
@@ -583,7 +604,10 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (
             (
-              isRestaurantOwner(restaurantId) &&
+              canManageTeam(restaurantId) &&
+              (isRestaurantOwner(restaurantId) || (existing().role != 'admin' && incoming().role != 'admin')) &&
+              (incoming().role != 'admin' || delegateSlotMatches(restaurantId,memberId)) &&
+              (existing().role != 'admin' || incoming().role == 'admin' || !delegateSlotMatches(restaurantId,memberId)) &&
               memberId != request.auth.uid &&
               memberId != get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId &&
               incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'status', 'updatedAt'])
@@ -599,14 +623,14 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['displayName','role','status','inviteCode','updatedAt']) &&
               'inviteCode' in incoming() &&
               get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.status == 'pending' &&
-              get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.createdBy == get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId &&
+              incoming().role != 'admin' &&
               get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.expiresAt > request.time &&
               get(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.role == incoming().role &&
               getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.status == 'accepted' &&
               getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/invitations/$(incoming().inviteCode)).data.acceptedBy == request.auth.uid
             )
           );
-        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(memberId) && memberId != request.auth.uid && memberId != get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId && isRestaurantOwner(restaurantId);
+        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(memberId) && memberId != request.auth.uid && memberId != get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId && isRestaurantOwner(restaurantId) && existing().role != 'admin';
       }
 
       match /invitations/{inviteCode} {
@@ -614,15 +638,16 @@ service cloud.firestore {
           isValidId(restaurantId) &&
           isValidId(inviteCode) &&
           (
-            isRestaurantOwner(restaurantId) ||
+            canManageTeam(restaurantId) ||
             (resource.data.status == 'pending' && resource.data.expiresAt > request.time)
           );
-        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && isRestaurantOwner(restaurantId);
+        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && canManageTeam(restaurantId);
         allow create: if isEmailVerified() &&
           isValidId(restaurantId) &&
           isValidId(inviteCode) &&
           isValidInvitation(incoming(), restaurantId, inviteCode) &&
-          isRestaurantOwner(restaurantId) &&
+          incoming().role != 'admin' &&
+          canManageTeam(restaurantId) &&
           hasCurrentPro(restaurantId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().status == 'pending' &&
@@ -643,13 +668,13 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (
             (
-              isRestaurantOwner(restaurantId) &&
+              canManageTeam(restaurantId) &&
               incoming().status == 'revoked' &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
             ) ||
             (
               hasCurrentPro(restaurantId) &&
-              existing().status == 'pending' && existing().createdBy == get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId &&
+              existing().status == 'pending' && existing().role != 'admin' &&
               existing().expiresAt > request.time &&
               incoming().status == 'accepted' &&
               incoming().acceptedBy == request.auth.uid &&
@@ -659,12 +684,12 @@ service cloud.firestore {
               getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(request.auth.uid)).data.status == 'active'
             )
           );
-        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(inviteCode) && isRestaurantOwner(restaurantId);
+        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(inviteCode) && canManageTeam(restaurantId);
       }
 
       match /devices/{deviceId} {
-        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(deviceId) && (isPlatformAdmin() || isRestaurantOwner(restaurantId) || (isActiveMember(restaurantId) && (hasAuthorizedDevice(restaurantId, deviceId) || resource.data.uid == request.auth.uid)));
-        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && (isPlatformAdmin() || isRestaurantOwner(restaurantId));
+        allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(deviceId) && (isPlatformAdmin() || canManageTeam(restaurantId) || (isActiveMember(restaurantId) && (hasAuthorizedDevice(restaurantId, deviceId) || resource.data.uid == request.auth.uid)));
+        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && (isPlatformAdmin() || canManageTeam(restaurantId));
         allow create: if isEmailVerified() &&
           isValidId(restaurantId) &&
           isValidId(deviceId) &&
@@ -687,8 +712,10 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           (
             (
-              isRestaurantOwner(restaurantId) &&
+              canManageTeam(restaurantId) &&
               existing().uid != request.auth.uid &&
+              existing().uid != get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId &&
+              (isRestaurantOwner(restaurantId) || get(/databases/$(database)/documents/restaurants/$(restaurantId)/members/$(existing().uid)).data.role != 'admin') &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
             ) ||
             (
@@ -700,7 +727,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'role', 'deviceLabel', 'status', 'lastSeenAt', 'updatedAt'])
             )
           );
-        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(deviceId) && isRestaurantOwner(restaurantId);
+        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(deviceId) && isRestaurantOwner(restaurantId) && existing().uid != request.auth.uid;
       }
 
       match /tables/{tableId} {

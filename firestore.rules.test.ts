@@ -893,3 +893,11 @@ test('Delegated admin cannot edit owner or team, delete members or create invita
  await assertFails(setDoc(doc(db,'restaurants','rest_1','invitations','INV_DELEGATE123'),{code:'INV_DELEGATE123',restaurantId:'rest_1',restaurantName:'Restaurante',role:'admin',createdBy:'u_delegate',status:'pending',expiresAt:Timestamp.fromMillis(Date.now()+3600000),createdAt:serverTimestamp(),updatedAt:serverTimestamp()}));
  await assertSucceeds(getDoc(doc(db,'restaurants','rest_1')));
 });
+
+test('Owner assigns one delegate atomically; delegate manages ordinary employees only',{skip:SKIP_MSG},async()=>{
+ const owner=verifiedCtx('u_admin').firestore();
+ const slot=doc(owner,'restaurants','rest_1','teamPolicy','delegate');
+ const batch=writeBatch(owner);batch.set(slot,{uid:'u_waiter'});batch.update(doc(owner,'restaurants','rest_1','members','u_waiter'),{role:'admin',updatedAt:serverTimestamp()});await assertSucceeds(batch.commit());
+ const second=writeBatch(owner);second.set(slot,{uid:'u_cashier'});second.update(doc(owner,'restaurants','rest_1','members','u_cashier'),{role:'admin',updatedAt:serverTimestamp()});await assertFails(second.commit());
+ const delegate=verifiedCtx('u_waiter').firestore();await assertSucceeds(updateDoc(doc(delegate,'restaurants','rest_1','members','u_cashier'),{role:'mesero',updatedAt:serverTimestamp()}));await assertFails(updateDoc(doc(delegate,'restaurants','rest_1','members','u_cashier'),{role:'admin',updatedAt:serverTimestamp()}));await assertFails(updateDoc(doc(delegate,'restaurants','rest_1','members','u_admin'),{status:'revoked',updatedAt:serverTimestamp()}));
+});

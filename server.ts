@@ -643,6 +643,13 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const data=await response.json();return String(data.fields?.ownerId?.stringValue||'');
   });
   const isOwner=async(restaurantId:string,uid:string,token:string)=> (await fetchRestaurantOwnerFn(restaurantId,token))===uid;
+  const canManageTeam=async(restaurantId:string,uid:string,token:string)=>{
+    if(await isOwner(restaurantId,uid,token))return true;
+    if(options?.fetchMembershipFn)return false;
+    const response=await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/restaurants/${encodeURIComponent(restaurantId)}/teamPolicy/delegate`,{headers:{Authorization:'Bearer '+token}});
+    if(!response.ok)return false;
+    const data=await response.json();return data.fields?.uid?.stringValue===uid;
+  };
   const fetchPlatformAdminFn =
     options?.fetchPlatformAdminFn ??
     ((uid: string, token: string) =>
@@ -1439,7 +1446,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if(!ID_PATTERN.test(restaurantId)||!ID_PATTERN.test(memberId)||memberId===authCtx.user.uid){res.status(400).json({ok:false,error:'Colaborador inválido.'});return;}
     const caller=await fetchMembershipFn(restaurantId,authCtx.user.uid,authCtx.idToken);
     const target=await fetchMembershipFn(restaurantId,memberId,authCtx.idToken);
-    if(caller?.status!=='active'||caller.role!=='admin'||!await isOwner(restaurantId,authCtx.user.uid,authCtx.idToken)||target?.status!=='revoked'||memberId===await fetchRestaurantOwnerFn(restaurantId,authCtx.idToken)){res.status(403).json({ok:false,error:'Primero revoca el acceso del colaborador.'});return;}
+    if(caller?.status!=='active'||caller.role!=='admin'||!await canManageTeam(restaurantId,authCtx.user.uid,authCtx.idToken)||target?.status!=='revoked'||(target?.role==='admin'&&!await isOwner(restaurantId,authCtx.user.uid,authCtx.idToken))||memberId===await fetchRestaurantOwnerFn(restaurantId,authCtx.idToken)){res.status(403).json({ok:false,error:'Primero revoca el acceso del colaborador.'});return;}
     const devices=await mutateCommercial({restaurantId,accountId:'acct_'+memberId},({store},save)=>{
       const billing=getOrCreateRestaurantBilling(store,restaurantId);
       // Release membership slots without converting them into explicit device bans.
@@ -1471,17 +1478,19 @@ export function createServerApp(options?: ServerAppOptions): Express {
 
     const member = await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
     const isAdminPlatform = await fetchPlatformAdminFn(authCtx.user.uid, authCtx.idToken);
-    if (!isAdminPlatform && (!member || member.status !== 'active' || member.role !== 'admin' || !await isOwner(restaurantId,authCtx.user.uid,authCtx.idToken))) {
+    if (!isAdminPlatform && (!member || member.status !== 'active' || member.role !== 'admin' || !await canManageTeam(restaurantId,authCtx.user.uid,authCtx.idToken))) {
       res.status(403).json({ ok: false, error: 'Solo el administrador puede gestionar dispositivos.' });
       return;
     }
 
+    const ownerUid=await fetchRestaurantOwnerFn(restaurantId,authCtx.idToken);
     const nowMs = Date.now();
     const outcome = await mutateCommercial({ restaurantId }, ({ store, legacy }, save) => {
       const billing = getOrCreateRestaurantBilling(store, restaurantId);
       const existing = Object.hasOwn(billing.devices, targetDeviceId)
         ? billing.devices[targetDeviceId]
         : undefined;
+      if(!isAdminPlatform&&(!existing||existing.uid===ownerUid||existing.uid===authCtx.user.uid||(! (ownerUid===authCtx.user.uid) && existing.role==='admin')))return {ok:false as const,error:'No puedes modificar el dispositivo del propietario o de otro administrador.'};
       const maxDevices = computeRestaurantMaxDevices(billing, store.commercialConfig, nowMs);
 
       if (nextStatus === 'active') {
@@ -1560,14 +1569,14 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if (
       !ID_PATTERN.test(restaurantId) ||
       restaurantId.startsWith('local_') ||
-      !['admin', 'mesero', 'cocina', 'cajero'].includes(role)
+      !['mesero', 'cocina', 'cajero'].includes(role)
     ) {
       res.status(400).json({ ok: false, error: 'Datos inválidos para generar vinculación de dispositivo.' });
       return;
     }
 
     const member = await fetchMembershipFn(restaurantId, authCtx.user.uid, authCtx.idToken);
-    if (!member || member.status !== 'active' || member.role !== 'admin' || !await isOwner(restaurantId,authCtx.user.uid,authCtx.idToken)) {
+    if (!member || member.status !== 'active' || member.role !== 'admin' || !await canManageTeam(restaurantId,authCtx.user.uid,authCtx.idToken)) {
       res.status(403).json({
         ok: false,
         error: 'Solo un administrador activo puede generar códigos QR de vinculación.',

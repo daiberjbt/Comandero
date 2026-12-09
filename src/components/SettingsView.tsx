@@ -136,14 +136,14 @@ export const SettingsView: React.FC<{
   }, [restaurant]);
 
   useEffect(() => {
-    if (isCloudLinked && isOwner && isOnline) {
+    if (isCloudLinked && role==='admin' && isOnline) {
       loadMembers().catch(() => {});
       loadInvitations().catch(() => {});
       loadDevices().catch(() => {});
     }
-  }, [isCloudLinked, isOwner, isOnline]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isCloudLinked, role, isOnline]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const showSection = (id: SettingsSectionId) => (!['plan_publicidad','dispositivos_equipo'].includes(id) || isOwner) && (activeSection === 'all' || activeSection === id);
+  const showSection = (id: SettingsSectionId) => (id!=='plan_publicidad'||isOwner) && (id!=='dispositivos_equipo'||role==='admin') && (activeSection === 'all' || activeSection === id);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -314,7 +314,7 @@ export const SettingsView: React.FC<{
         >
           Todas
         </button>
-        {SETTINGS_SECTIONS.filter(sec => !['plan_publicidad','dispositivos_equipo'].includes(sec.id) || isOwner).map((sec) => (
+        {SETTINGS_SECTIONS.filter(sec => (sec.id!=='plan_publicidad'||isOwner)&&(sec.id!=='dispositivos_equipo'||role==='admin')).map((sec) => (
           <button
             key={sec.id}
             type="button"
@@ -342,7 +342,7 @@ export const SettingsView: React.FC<{
           {id:'pagos_comprobantes',title:'Pagos y comprobantes',description:'Impuestos e impresión',art:'payments'},
           {id:'copias_seguridad',title:'Copias de seguridad',description:'Protege tus datos',art:'backup'},
           {id:'ayuda',title:'Ayuda',description:'Guía rápida de Comandero',art:'help'},
-        ] as const).filter(item=>!['plan_publicidad','dispositivos_equipo'].includes(item.id)||isOwner).map(item=>(
+        ] as const).filter(item=>(item.id!=='plan_publicidad'||isOwner)&&(item.id!=='dispositivos_equipo'||role==='admin')).map(item=>(
           <button key={item.id} type="button" onClick={()=>setActiveSection(item.id)} className="comandero-setting-card text-left rounded-2xl border border-[#E7DFD1] dark:border-[#35302A] bg-white dark:bg-[#201D1A] p-3 sm:p-4">
             <SettingsIllustration kind={item.art}/>
             <span className="block font-bold text-sm mt-2">{item.title} <span aria-hidden="true" className="float-right text-amber-700 dark:text-amber-300">›</span></span>

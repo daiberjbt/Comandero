@@ -3069,9 +3069,10 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         throw new Error('Vincula tu restaurante a la nube primero.');
       }
       if (!entitlement.proSyncActive) throw new Error('Función premium: necesitas Plan Pro vigente para invitar empleados.');
-      if ((role!=='admin'||!firebaseUser||restaurant.ownerId!==firebaseUser.uid)) {
+      if ((role!=='admin'||!firebaseUser)) {
         throw new Error('Solo un administrador puede generar invitaciones.');
       }
+      if(inviteRole==='admin')throw new Error('Invita al empleado con un rol operativo; solo el propietario puede nombrar al administrador delegado.');
       const inv = await createCloudInvitation({
         restaurantId: restaurant.id,
         restaurantName: restaurant.name,
@@ -3085,7 +3086,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const loadInvitations = useCallback(async () => {
-    if (!isCloudLinked || (role!=='admin'||!firebaseUser||restaurant.ownerId!==firebaseUser.uid)) return;
+    if (!isCloudLinked || (role!=='admin'||!firebaseUser)) return;
     const list = await fetchRestaurantInvitations(restaurant.id);
     const idb = await getDb();
     const tx = idb.transaction('invitations', 'readwrite');
@@ -3097,7 +3098,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const revokeInvite = useCallback(
     async (inviteCode: string) => {
-      if (!isCloudLinked || (role!=='admin'||!firebaseUser||restaurant.ownerId!==firebaseUser.uid)) return;
+      if (!isCloudLinked || (role!=='admin'||!firebaseUser)) return;
       await revokeCloudInvitation(restaurant.id, inviteCode);
       await loadInvitations();
     },
@@ -3105,7 +3106,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const loadMembers = useCallback(async () => {
-    if (!isCloudLinked || (role!=='admin'||!firebaseUser||restaurant.ownerId!==firebaseUser.uid)) return;
+    if (!isCloudLinked || (role!=='admin'||!firebaseUser)) return;
     const list = await fetchRestaurantMembers(restaurant.id);
     const idb = await getDb();
     const tx = idb.transaction('members', 'readwrite');
@@ -3117,8 +3118,9 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const updateMemberRole = useCallback(
     async (memberId: string, nextRole: UserRole, status: 'active' | 'revoked') => {
-      if (!isCloudLinked || (role!=='admin'||!firebaseUser||restaurant.ownerId!==firebaseUser.uid)) return;
+      if (!isCloudLinked || (role!=='admin'||!firebaseUser)) return;
       if (!firebaseUser || memberId === firebaseUser.uid || memberId === restaurant.ownerId) throw new Error('No puedes revocar o cambiar el perfil del propietario desde este apartado.');
+      if(restaurant.ownerId!==firebaseUser.uid&&(nextRole==='admin'||members.some(m=>m.uid===memberId&&m.role==='admin')))throw new Error('Solo el propietario puede gestionar al administrador delegado.');
       await updateCloudMemberRole(restaurant.id, memberId, nextRole, status);
       if(status === 'revoked') {
         const idToken = await firebaseUser.getIdToken();
@@ -3127,18 +3129,18 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       await loadMembers();
     },
-    [isCloudLinked, role, restaurant.id, restaurant.ownerId, firebaseUser, loadMembers]
+    [isCloudLinked, role, restaurant.id, restaurant.ownerId, firebaseUser, loadMembers,members]
   );
 
   const loadDevices = useCallback(async () => {
-    if (!isCloudLinked || (role!=='admin'||!firebaseUser||restaurant.ownerId!==firebaseUser.uid)) return;
+    if (!isCloudLinked || (role!=='admin'||!firebaseUser)) return;
     const list = await fetchRestaurantDevices(restaurant.id);
     setDevices(list);
   }, [isCloudLinked, role, restaurant.id, restaurant.ownerId,firebaseUser]);
 
   const revokeDevice = useCallback(
     async (targetDeviceId: string, status: 'active' | 'revoked') => {
-      if (!isCloudLinked || (role!=='admin'||!firebaseUser||restaurant.ownerId!==firebaseUser.uid) || !firebaseUser) return;
+      if (!isCloudLinked || (role!=='admin'||!firebaseUser) || !firebaseUser) return;
       if (isOnline) {
         const idToken = await firebaseUser.getIdToken();
         await revokeDeviceOnServer({
@@ -3161,7 +3163,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         throw new Error('Vincula tu restaurante a la nube primero.');
       }
       if (!entitlement.proSyncActive) throw new Error('Función premium: necesitas Plan Pro vigente para vincular dispositivos.');
-      if ((role!=='admin'||!firebaseUser||restaurant.ownerId!==firebaseUser.uid)) {
+      if ((role!=='admin'||!firebaseUser)) {
         throw new Error('Solo un administrador puede vincular nuevos dispositivos.');
       }
       const inv = await createCloudInvitation({
