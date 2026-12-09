@@ -148,3 +148,30 @@
 /* Original transparent PNGs include padding; scale the artwork inside its existing touch target. */
 .comandero-brand-icon img{transform:scale(1.18);filter:drop-shadow(0 2px 2px #96621e20)}
 @media(max-width:767px){.comandero-floating-nav .comandero-brand-icon{width:44px;height:44px}.comandero-floating-nav .comandero-floating-icon{width:54px;height:50px}}
+
+/* Responsive action groups: allow content to reflow rather than clipping controls. */
+.comandero-settings,.comandero-settings-panel,.comandero-setting-card{min-width:0;max-width:100%}
+.comandero-settings-panel button,.comandero-settings-panel select,.comandero-settings-panel input,.comandero-settings-panel textarea{max-width:100%}
+.comandero-settings-panel button{overflow-wrap:anywhere}
+.comandero-settings-panel button svg{flex-shrink:0}
+.comandero-member-row{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.comandero-member-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;min-width:0;align-items:center}
+.comandero-member-actions select{min-height:44px}
+.comandero-member-actions .comandero-confirm-delegate{grid-column:1/-1;grid-row:2}
+.comandero-invite-actions{display:flex;flex-wrap:wrap;gap:8px;min-width:0;max-width:100%}
+.comandero-invite-actions>*{min-width:0;min-height:44px;max-width:100%}
+.comandero-responsive-action-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.comandero-responsive-action-row>div{flex:1 1 150px;min-width:0;overflow-wrap:anywhere}
+.comandero-responsive-action-row>button{min-height:44px;max-width:100%}
+@media(max-width:479px){
+ .comandero-settings-panel{padding:14px}
+ .comandero-member-actions{grid-template-columns:minmax(0,1fr)}
+ .comandero-member-actions .comandero-confirm-delegate{grid-row:auto;grid-column:auto}
+ .comandero-member-actions>button{width:100%}
+ .comandero-invite-actions>select{flex:1 0 100%;width:100%}
+ .comandero-invite-actions>button{flex:1 1 115px;justify-content:center;white-space:normal}
+ .comandero-responsive-action-row>button{width:100%}
+}
+@media(min-width:1024px){
+ .comandero-member-row{grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);align-items:center}
+}

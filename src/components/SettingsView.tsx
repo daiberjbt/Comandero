@@ -12,7 +12,6 @@ import { CloudSyncSection } from './settings/CloudSyncSection';
 import {
   BackupConfirmModal,
   RemoveAdsModal,
-  SignOutWarningModal,
   VoluntarySupportModal,
 } from './settings/PaymentSupportModals';
 import { friendlyError, purchaseOptions } from '../utils/userFeedback';
@@ -81,7 +80,6 @@ export const SettingsView: React.FC<{
     setLocalRole,
     setLocalUserName,
     updateRestaurantConfig,
-    signOutCloud,
     loadInvitations,
     loadMembers,
     loadDevices,
@@ -105,7 +103,6 @@ export const SettingsView: React.FC<{
 
   const [pendingImportJson, setPendingImportJson] = useState<string | null>(null);
   const [backupFeedback, setBackupFeedback] = useState('');
-  const [signOutWarning, setSignOutWarning] = useState(false);
 
   const [supportModalOpen, setSupportModalOpen] = useState(false);
   const [supportStep, setSupportStep] = useState<'menu' | 'donate'>('menu');
@@ -548,7 +545,6 @@ export const SettingsView: React.FC<{
         <CloudSyncSection
           onOpenPlans={() => setActiveSection('plan_publicidad')}
           mode="team"
-          onOpenSignOutWarning={() => setSignOutWarning(true)}
           onFeedback={setBackupFeedback}
         />
       )}
@@ -558,7 +554,6 @@ export const SettingsView: React.FC<{
         <CloudSyncSection
           onOpenPlans={() => setActiveSection('plan_publicidad')}
           mode="sync"
-          onOpenSignOutWarning={() => setSignOutWarning(true)}
           onFeedback={setBackupFeedback}
         />
       )}
@@ -1118,24 +1113,6 @@ export const SettingsView: React.FC<{
         open={Boolean(pendingImportJson)}
         onCancel={() => setPendingImportJson(null)}
         onConfirm={handleConfirmImport}
-      />
-
-      <SignOutWarningModal
-        open={signOutWarning}
-        pendingCount={outbox.length}
-        isOnline={isOnline}
-        isCloudLinked={isCloudLinked}
-        onSyncNow={() => {
-          setSignOutWarning(false);
-          if (isOnline && isCloudLinked) {
-            syncNow().catch(() => {});
-          }
-        }}
-        onCancel={() => setSignOutWarning(false)}
-        onConfirmSignOut={async () => {
-          await signOutCloud();
-          setSignOutWarning(false);
-        }}
       />
 
       <VoluntarySupportModal

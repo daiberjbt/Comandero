@@ -10,7 +10,6 @@ import {
   Info,
   KeyRound,
   Laptop,
-  LogOut,
   PauseCircle,
   PlayCircle,
   QrCode,
@@ -33,14 +32,12 @@ import { formatDateTimeCO, formatCOP } from '../../utils/currency';
 
 interface CloudSyncSectionProps {
   mode?: 'all' | 'team' | 'sync';
-  onOpenSignOutWarning: () => void;
   onFeedback: (msg: string) => void;
   onOpenPlans: () => void;
 }
 
 export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
   mode = 'all',
-  onOpenSignOutWarning,
   onFeedback,
   onOpenPlans,
 }) => {
@@ -126,8 +123,8 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
           {firebaseUser ? (
             <div className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] p-3.5 border border-[#E7DFD1] dark:border-[#35302A]">
-                <div className="text-xs">
-                  <div className="font-semibold text-sm">
+                <div className="text-xs min-w-0 break-words">
+                  <div className="font-semibold text-sm break-words">
                     {firebaseUser.displayName || firebaseUser.email}
                   </div>
                   <div className="text-[#6E675F] dark:text-[#A8A095]">
@@ -169,14 +166,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={onOpenSignOutWarning}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FDECEC] text-[#991B1B] text-xs font-semibold"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Cerrar sesión</span>
-                  </button>
+
                 </div>
               </div>
 
@@ -309,7 +299,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                       <Users className="w-4 h-4 text-[#D99B16]" />
                       <span>Equipo e invitaciones</span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="comandero-invite-actions">
                       <select
                         aria-label="Rol para la invitación"
                         value={inviteRole}
@@ -438,22 +428,22 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                   {members.length > 0 && (
                     <div className="divide-y divide-[#F1ECE2] dark:divide-[#2F2A25] text-xs">
                       {members.map((m) => (
-                        <div key={m.uid} className="py-2 flex flex-wrap items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="font-semibold truncate">{m.displayName}</div>
+                        <div key={m.uid} className="comandero-member-row py-3">
+                          <div className="min-w-0 max-w-full break-words">
+                            <div className="font-semibold break-words">{m.displayName}</div>
                             <div className="text-[11px] text-[#6E675F]">
                               {m.uid===restaurant.ownerId?'Propietario · ':m.role==='admin'?'Administrador delegado · ':''}Estado: {m.status === 'active' ? 'Activo' : 'Revocado'}
                             </div>
                           </div>
                           {m.uid !== firebaseUser.uid && m.uid !== restaurant.ownerId && (isOwner||m.role!=='admin') && (
-                            <div className="flex items-center gap-2">
+                            <div className="comandero-member-actions">
                               <select
                                 aria-label={`Rol de ${m.displayName}`}
                                 value={m.role}
                                 onChange={(e) =>
                                   updateMemberRole(m.uid, e.target.value as UserRole, m.status)
                                 }
-                                className="px-2 py-1 rounded-lg border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]"
+                                className="w-full min-w-0 max-w-full px-2 py-2 rounded-lg border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]"
                               >
                                 <option value="mesero">Mesero</option>
                                 <option value="cocina">Cocina</option>
@@ -461,7 +451,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                                 {isOwner&&(m.role==='admin'||!members.some(other=>other.uid!==restaurant.ownerId&&other.uid!==m.uid&&other.role==='admin'))&&<option value="admin">Administrador delegado</option>}
                               </select>
                               {isOwner&&m.role==='admin'&&m.status==='active'&&!members.some(other=>other.uid!==restaurant.ownerId&&other.uid!==m.uid&&other.role==='admin')&&(
-                                <button type="button" className="px-2.5 py-1 rounded-lg bg-[#FAF7F2] dark:bg-[#35302A] font-medium" onClick={async()=>{setDeviceActionError('');try{await updateMemberRole(m.uid,'admin','active');}catch(err){setDeviceActionError(friendlyError(err,'No pudimos confirmar la asignación.'));}}}>Confirmar delegado</button>
+                                <button type="button" className="comandero-confirm-delegate min-h-[44px] px-2.5 py-2 rounded-lg bg-[#FAF7F2] dark:bg-[#35302A] font-medium" onClick={async()=>{setDeviceActionError('');try{await updateMemberRole(m.uid,'admin','active');}catch(err){setDeviceActionError(friendlyError(err,'No pudimos confirmar la asignación.'));}}}>Confirmar delegado</button>
                               )}
                               <button
                                 type="button"
@@ -472,7 +462,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                                     m.status === 'active' ? 'revoked' : 'active'
                                   )
                                 }
-                                className="px-2.5 py-1 rounded-lg bg-[#FDECEC] text-[#991B1B] font-medium"
+                                className={`min-h-[44px] px-2.5 py-2 rounded-lg font-medium ${m.status==='active'?'bg-[#FDECEC] text-[#991B1B]':'bg-[#EBF7EE] text-[#166534]'}`}
                               >
                                 {m.status === 'active' ? 'Revocar' : 'Reactivar'}
                               </button>
@@ -494,9 +484,9 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                           .map((inv) => {
                             const expired = Boolean(inv.expiresAtMs && inv.expiresAtMs <= Date.now());
                             return (
-                              <div key={inv.code} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                              <div key={inv.code} className="comandero-responsive-action-row py-2">
                                 <div className="min-w-0">
-                                  <code className="font-mono font-bold">{inv.code}</code>
+                                  <code className="font-mono font-bold break-all">{inv.code}</code>
                                   <div className="text-[11px] text-[#6E675F]">
                                     Rol: {inv.role} ·{' '}
                                     {expired
@@ -540,10 +530,10 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                     {devices.length > 0 && (
                       <div className="divide-y divide-[#F1ECE2] dark:divide-[#2F2A25]">
                         {devices.map((dev) => (
-                          <div key={dev.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                          <div key={dev.id} className="comandero-responsive-action-row py-2">
                             <div className="min-w-0">
-                              <div className="font-semibold truncate flex items-center gap-1.5">
-                                <span>{dev.userName} · {dev.deviceLabel}</span>
+                              <div className="font-semibold flex flex-wrap items-center gap-1.5 min-w-0">
+                                <span className="min-w-0 break-all">{dev.userName} · {dev.deviceLabel}</span>
                                 {dev.role && (
                                   <span className="px-1.5 py-0.5 rounded bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E7DFD1] dark:border-[#35302A] text-[10px]">
                                     {dev.role}

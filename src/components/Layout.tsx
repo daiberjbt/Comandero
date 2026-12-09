@@ -329,6 +329,17 @@ export const Layout: React.FC<{
             </div>
           )}
 
+          {!hasActiveOperation && <div className="md:hidden no-print max-w-[1440px] mx-auto px-4 pt-3">
+            <div className="flex items-center justify-between gap-3 min-w-0">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-semibold truncate">{userName}</p>
+                <p className="text-[11px] text-[#625B53] dark:text-[#A8A095]">{ROLE_LABELS[role]}</p>
+              </div>
+              <button type="button" onClick={()=>setSignOutOpen(true)} className="inline-flex shrink-0 items-center justify-center gap-2 min-h-[44px] px-3 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] bg-white dark:bg-[#292521] text-[#991B1B] dark:text-rose-300 text-xs font-semibold">
+                <LogOut className="w-4 h-4 shrink-0"/> Cerrar sesión
+              </button>
+            </div>
+          </div>}
           <div className="max-w-[1440px] mx-auto px-4 pt-5 pb-4 sm:px-6 sm:pt-6">{children}</div>
         </main>
 
@@ -343,10 +354,10 @@ export const Layout: React.FC<{
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full rounded-t-[28px] bg-[#FAF7F2] dark:bg-[#201D1A] border-t border-[#E6E0D4] dark:border-[#35302A] p-5 pb-24 space-y-3 shadow-2xl"
+              className="w-full max-h-[85dvh] overflow-y-auto rounded-t-[28px] bg-[#FAF7F2] dark:bg-[#201D1A] border-t border-[#E6E0D4] dark:border-[#35302A] p-5 pb-24 space-y-3 shadow-2xl"
             >
-              <div className="flex items-center justify-between">
-                <div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 break-words">
                   <h3 className="font-bold text-sm text-[#1C1917] dark:text-[#F4EFE6]">
                     Más herramientas
                   </h3>
@@ -364,7 +375,7 @@ export const Layout: React.FC<{
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-2 gap-2.5 min-w-0">
                 {mobileOverflowItems.map((item) => {
                       const active = activeTab === item.id;
                   return (
@@ -383,7 +394,7 @@ export const Layout: React.FC<{
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
                         <BrandIcon kind={item.id} active={active}/>
-                        <span className="text-xs truncate">{item.label}</span>
+                        <span className="text-xs min-w-0 break-words">{item.label}</span>
                       </span>
                       {item.id === 'kitchen' && pendingKitchenCount > 0 && (
                         <span className="px-2 py-0.5 rounded-full bg-[#1C1917] text-white text-[10px] font-bold tabular-nums">
@@ -394,6 +405,9 @@ export const Layout: React.FC<{
                   );
                 })}
               </div>
+              <button type="button" onClick={()=>{setMobileMoreOpen(false);setSignOutOpen(true);}} className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] text-[#991B1B] dark:text-rose-300 font-semibold text-sm">
+                <LogOut className="w-4 h-4 shrink-0"/> Cerrar sesión
+              </button>
             </div>
           </div>
         )}
