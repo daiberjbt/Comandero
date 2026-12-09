@@ -88,6 +88,7 @@ async function startPhase5Server() {
       }
       return null;
     },
+    fetchRestaurantOwnerFn: async restaurantId=>({rest_1:'u_admin_1',rest_other:'u_other_admin',rest_legacy:'u_legacy_admin'} as Record<string,string>)[restaurantId]||'',
     fetchPlatformAdminFn: async (uid) => uid === 'u_platform',
   });
 
@@ -291,7 +292,7 @@ test('Códigos CSPRNG de un solo uso y atomicidad ante canje concurrente', async
   });
   assert.equal(waiterRes.status, 403);
 
-  // Two admins of rest_1 try to redeem the exact same code concurrently: ONLY 1 succeeds!
+  // Two requests by the owner of rest_1 try to redeem the exact same code concurrently: ONLY 1 succeeds!
   const [r1, r2] = await Promise.all([
     fetch(`${srv.baseUrl}/api/licensing/redeem-code`, {
       method: 'POST',
@@ -310,7 +311,7 @@ test('Códigos CSPRNG de un solo uso y atomicidad ante canje concurrente', async
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer token_admin_2',
+        Authorization: 'Bearer token_admin_1',
       },
       body: JSON.stringify({
         restaurantId: 'rest_1',
@@ -696,4 +697,10 @@ test('Session API: confirmed transfers, signed leases, independent accounts and 
  const third=await request('session_alice_3','authorize',{deviceId:'dev_a',confirmGeneration:2});assert.equal(third.status,200);
  const denied=await request('session_alice_4','authorize',{deviceId:'dev_c',confirmGeneration:3});assert.equal(denied.status,409);assert.equal(denied.data.code,'transfer_limit');
  assert.equal((await request('session_alice_3','status',{deviceId:'dev_a',generation:3})).data.current,true);
+});
+
+test('Delegated administrator cannot create QR or change device permissions', async()=>{
+ for(const [endpoint,body] of [['device-links/create',{restaurantId:'rest_1',role:'admin'}],['devices/revoke',{restaurantId:'rest_1',deviceId:'dev_pro_1',status:'revoked'}],['redeem-code',{restaurantId:'rest_1',code:'CMD-PRO-AAAA-BBBB-CCCC'}]] as const){
+ const response=await fetch(srv.baseUrl+'/api/licensing/'+endpoint,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer token_admin_2'},body:JSON.stringify(body)});assert.equal(response.status,403);
+ }
 });

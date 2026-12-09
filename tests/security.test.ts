@@ -74,6 +74,7 @@ async function startTestServer(overrides?: Parameters<typeof createServerApp>[0]
       if (uid === 'u_waiter') return { status: 'active', role: 'mesero' };
       return { status: 'revoked', role: 'admin' };
     },
+    fetchRestaurantOwnerFn:async restaurantId=>restaurantId==='rest_cloud_1'?'u_admin':'',
     ...overrides,
   });
 

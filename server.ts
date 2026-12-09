@@ -1338,6 +1338,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     }
 
     const nowMs = Date.now();
+    const owner=await isOwner(restaurantId,authCtx.user.uid,authCtx.idToken);
     const accountId='acct_'+authCtx.user.uid;
     const outcome = await mutateCommercial({ restaurantId, accountId }, ({ store, legacy }, save) => {
       const session=store.restaurants[accountId]?.accountSession;
@@ -1359,7 +1360,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       }
 
       const activeDevices = listActiveDevices(billing);
-      if ((!existingDev && activeDevices.length >= maxDevices) || (!validPro && (restaurantId!=='acct_'+authCtx.user.uid && billing.ownerUid!==authCtx.user.uid || (existingDev && activeDevices.length > 1)))) {
+      if ((!existingDev && activeDevices.length >= maxDevices) || (!validPro && (!owner || (existingDev && activeDevices.length > 1)))) {
         return {
           ok: false as const,
           reason: 'device_limit_reached' as const,
