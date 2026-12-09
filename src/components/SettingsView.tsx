@@ -1,6 +1,6 @@
 import { LegalFooter } from './LegalFooter';
 import React, { useEffect, useState } from 'react';
-import { Check, AlertTriangle, BookOpen, Download, Heart, HelpCircle, Plus, QrCode, Share2, ShieldAlert, ShieldCheck, Sparkles, Upload, WifiOff, X } from 'lucide-react';
+import { Check, AlertTriangle, BookOpen, ChevronDown, Download, Heart, HelpCircle, Plus, QrCode, Share2, ShieldAlert, ShieldCheck, Sparkles, Upload, WifiOff, X } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
 import type { PrintFormat, UserRole } from '../types/models';
 import { formatCOP, formatDateTimeCO, generateLocalId, hasSimultaneousIvaAndInc } from '../utils/currency';
@@ -111,6 +111,8 @@ export const SettingsView: React.FC<{
   const [supportNote, setSupportNote] = useState('');
   const [supportMessageSent, setSupportMessageSent] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
+  const [manualOpen,setManualOpen]=useState(false);
+  const [resourcesOpen,setResourcesOpen]=useState(false);
 
   const [nequiConfig, setNequiConfig] = useState<NequiConfigState | null>(null);
   const [nequiLoading, setNequiLoading] = useState(false);
@@ -1020,10 +1022,23 @@ export const SettingsView: React.FC<{
             </div>
           </div>
 
-          <InteractiveHelp role={role} isOwner={isOwner} onNavigate={onNavigate} onSectionChange={setActiveSection} />
+          <div className="min-w-0 rounded-2xl border border-[#EADBC4] dark:border-[#493C2E] bg-[#FDF6E7] dark:bg-[#30271B]">
+            <button type="button" aria-expanded={manualOpen} aria-controls="comandero-manual-content" onClick={()=>setManualOpen(v=>!v)} className="w-full min-h-[56px] flex items-center gap-3 text-left p-4 rounded-2xl">
+              <BookOpen className="w-5 h-5 shrink-0 text-[#9A6B06] dark:text-[#FFD768]"/>
+              <span className="flex-1 min-w-0 break-words"><span className="block text-sm font-bold">{manualOpen?'Ocultar manual de uso':'Desplegar manual de uso'}</span><span className="block text-xs mt-1 text-[#625B53] dark:text-[#BFB7AC]">27 guías · Buscador · Instrucciones por perfil</span></span>
+              <ChevronDown className={'w-5 h-5 shrink-0 transition-transform '+(manualOpen?'rotate-180':'')}/>
+            </button>
+            <div id="comandero-manual-content" hidden={!manualOpen} className="px-3 pb-4 sm:px-4">
+              <InteractiveHelp role={role} isOwner={isOwner} onNavigate={onNavigate} onSectionChange={setActiveSection} />
+            </div>
+          </div>
 
-          <article className="space-y-3 text-sm text-[#575049] dark:text-[#BFB7AC]">
-            <h3 className="font-bold text-base text-[#1C1917] dark:text-[#F4EFE6]">Recursos para gestionar tu restaurante</h3>
+          <div className="rounded-xl border border-[#E7DFD1] dark:border-[#35302A] min-w-0">
+            <button type="button" aria-expanded={resourcesOpen} aria-controls="comandero-help-resources" onClick={()=>setResourcesOpen(v=>!v)} className="w-full min-h-[52px] flex items-center gap-3 text-left p-3">
+              <span className="flex-1 min-w-0"><span className="block font-bold text-sm">Recursos para gestionar tu restaurante</span><span className="block text-xs mt-1 text-[#625B53] dark:text-[#BFB7AC]">Consejos de servicio, caja y respaldo</span></span>
+              <ChevronDown className={'w-5 h-5 shrink-0 transition-transform '+(resourcesOpen?'rotate-180':'')}/>
+            </button>
+          <article id="comandero-help-resources" hidden={!resourcesOpen} className="px-3 pb-4 space-y-3 text-sm text-[#575049] dark:text-[#BFB7AC]">
             <section className="space-y-1">
               <h4 className="font-semibold">Organiza el servicio antes de abrir</h4>
               <p>Revisa la disponibilidad de ingredientes y actualiza la carta antes de recibir clientes. Asigna nombres claros a las mesas y acuerda con el equipo quién registra pedidos, quién confirma su preparación y quién recibe los pagos. Al ingresar una comanda, anota las modificaciones solicitadas y confirma cualquier restricción alimentaria directamente con cocina.</p>
@@ -1038,7 +1053,8 @@ export const SettingsView: React.FC<{
             </section>
             <a href="/recursos.html" className="underline font-semibold">Consultar más guías y buenas prácticas</a>
           </article>
-          <AdBanner section="ayuda" />
+          </div>
+          {(manualOpen||resourcesOpen)&&<AdBanner section="ayuda" />}
 
           <div className="flex flex-wrap items-center gap-2">
             <button
