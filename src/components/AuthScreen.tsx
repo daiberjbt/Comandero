@@ -517,10 +517,10 @@ export const AuthScreen: React.FC = () => {
               <div className="rounded-[20px] bg-[#E7DEFA] dark:bg-[#2B233D] p-4 space-y-1.5">
                 <ReceiptText className="w-5 h-5 text-[#312847] dark:text-purple-100" />
                 <div className="text-sm font-bold text-[#1C1917] dark:text-purple-50">
-                  Caja y facturas
+                  Caja y comprobantes internos
                 </div>
                 <p className="text-xs text-[#4C4166] dark:text-purple-200/85 leading-relaxed">
-                  Divide cuentas, cobra con múltiples métodos de pago, genera tirillas PDF 58/80 mm y cuadra caja.
+                  Divide cuentas, cobra con múltiples métodos de pago, genera tirillas internas PDF 58/80 mm sin validez fiscal y cuadra caja.
                 </p>
               </div>
             </div>

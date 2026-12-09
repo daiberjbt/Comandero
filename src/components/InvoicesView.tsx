@@ -94,7 +94,7 @@ export const InvoicesView: React.FC<{
   return (
     <div className="space-y-5">
       <KpiHeaderRow
-        title="Historial de facturas"
+        title="Historial de comprobantes internos"
         subtitle="Consulta las cuentas cerradas de tu restaurante."
         onNavigate={onNavigate}
         onOpenConflicts={onOpenConflicts}
@@ -104,10 +104,10 @@ export const InvoicesView: React.FC<{
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-xl font-bold tracking-tight text-[#1C1917] dark:text-[#F4EFE6]">
-              Facturas y cuentas
+              Comprobantes y cuentas internas
             </h2>
             <p className="text-sm text-[#78716C] dark:text-[#A8A095] mt-0.5">
-              Comprobantes internos inmutables con registro auditable de ajustes
+              Comprobantes para control interno. No constituyen facturación electrónica ni documentos fiscales ante la DIAN.
             </p>
           </div>
 
@@ -388,7 +388,7 @@ export const InvoicesView: React.FC<{
               </div>
 
               <div className="p-2.5 rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] text-[11px] text-[#78716C] text-center">
-                Comprobante interno de control — No constituye factura electrónica DIAN.
+                Uso interno exclusivamente. No constituye factura electrónica, documento equivalente ni soporte fiscal ante la DIAN.
               </div>
             </div>
 

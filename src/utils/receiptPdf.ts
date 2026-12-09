@@ -12,7 +12,7 @@ export function generateReceiptPDF(
   const widthMm = format === '58mm' ? 58 : format === '80mm' ? 80 : 215.9;
   const activeItems = order.items.filter((i) => i.kitchenStatus !== 'cancelled');
   const estimatedHeightMm =
-    format === 'letter' ? 279.4 : Math.max(145, 105 + activeItems.length * 10 + order.payments.length * 7);
+    format === 'letter' ? 279.4 : Math.max(165, 125 + activeItems.length * 10 + order.payments.length * 7);
 
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -64,6 +64,7 @@ export function generateReceiptPDF(
     baseFont + 0.5,
     true
   );
+  centerText('USO INTERNO — SIN VALIDEZ FISCAL', baseFont - 0.5, true);
   if (options?.pendingSync) {
     centerText('PENDIENTE DE SINCRONIZACIÓN EN LA NUBE', baseFont - 0.5, true);
   }
@@ -125,7 +126,7 @@ export function generateReceiptPDF(
   y += 2;
   divider();
   centerText(
-    'DOCUMENTO DE CONTROL INTERNO — NO ES FACTURA ELECTRÓNICA DE VENTA NI DOCUMENTO EQUIVALENTE DIAN.',
+    'DOCUMENTO DE USO INTERNO. NO ES FACTURA ELECTRÓNICA, DOCUMENTO EQUIVALENTE NI SOPORTE FISCAL. NO SE EMITE NI VALIDA ANTE LA DIAN.',
     baseFont - 1.2
   );
   centerText('¡Gracias por su visita!', baseFont, true);
@@ -214,6 +215,7 @@ export function printReceiptBrowser(
       ${restaurant.phone ? `<div class="center">Tel: ${esc(restaurant.phone)}</div>` : ''}
       <div class="hr"></div>
       <div class="center bold">${isPreBill ? 'CUENTA DE COBRO (INTERNO)' : 'COMPROBANTE DE CONTROL INTERNO'}</div>
+      <div class="center bold">USO INTERNO — SIN VALIDEZ FISCAL</div>
       ${options?.pendingSync ? `<div class="center bold" style="font-size:10px;margin:2px 0;">PENDIENTE DE SINCRONIZACIÓN</div>` : ''}
       <div class="row"><span>Pedido #${order.orderNumber}</span><span>${esc(formatDateTimeCO(order.closedAtMs || order.openedAtMs))}</span></div>
       <div class="row"><span>${esc(order.tableName || (order.orderType === 'takeaway' ? 'Para llevar' : 'Directo'))}</span><span>${esc(order.waiterName)}</span></div>
@@ -233,7 +235,7 @@ export function printReceiptBrowser(
       <div class="row bold"><span>TOTAL</span><span class="num">${esc(formatCOP(order.total))}</span></div>
       ${order.payments.length > 0 ? `<div class="hr"></div>${paymentsHtml}` : ''}
       <div class="hr"></div>
-      <div class="disclaimer">DOCUMENTO DE CONTROL INTERNO. NO reemplaza factura electrónica de venta ni documento equivalente DIAN.</div>
+      <div class="disclaimer">DOCUMENTO DE USO INTERNO. NO ES FACTURA ELECTRÓNICA, DOCUMENTO EQUIVALENTE NI SOPORTE FISCAL. NO SE EMITE NI VALIDA ANTE LA DIAN.</div>
     </body>
   </html>`;
 

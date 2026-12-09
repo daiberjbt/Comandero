@@ -312,7 +312,7 @@ export const CheckoutModal: React.FC<{
                 </button>
               </div>
               <p className="text-[11px] text-[#8C847B]">
-                Documento interno de control. No es factura electrónica de venta ni documento equivalente DIAN.
+                Uso interno exclusivamente. No constituye factura electrónica, documento equivalente ni soporte fiscal ante la DIAN.
               </p>
             </div>
           ) : (
