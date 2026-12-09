@@ -88,6 +88,7 @@ async function startPhase5Server() {
       }
       return null;
     },
+    fetchDelegateUidFn:async restaurantId=>restaurantId==='rest_1'?'u_admin_2':'',
     fetchRestaurantOwnerFn: async restaurantId=>({rest_1:'u_admin_1',rest_other:'u_other_admin',rest_legacy:'u_legacy_admin'} as Record<string,string>)[restaurantId]||'',
     fetchPlatformAdminFn: async (uid) => uid === 'u_platform',
   });
@@ -699,8 +700,12 @@ test('Session API: confirmed transfers, signed leases, independent accounts and 
  assert.equal((await request('session_alice_3','status',{deviceId:'dev_a',generation:3})).data.current,true);
 });
 
-test('Delegated administrator cannot create QR or change device permissions', async()=>{
+test('Delegated administrator cannot invite another admin, revoke owner devices or redeem licenses', async()=>{
  for(const [endpoint,body] of [['device-links/create',{restaurantId:'rest_1',role:'admin'}],['devices/revoke',{restaurantId:'rest_1',deviceId:'dev_pro_1',status:'revoked'}],['redeem-code',{restaurantId:'rest_1',code:'CMD-PRO-AAAA-BBBB-CCCC'}]] as const){
- const response=await fetch(srv.baseUrl+'/api/licensing/'+endpoint,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer token_admin_2'},body:JSON.stringify(body)});assert.equal(response.status,403);
+ const response=await fetch(srv.baseUrl+'/api/licensing/'+endpoint,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer token_admin_2'},body:JSON.stringify(body)});assert.equal(response.status,endpoint==='device-links/create'?400:endpoint==='devices/revoke'?409:403);
  }
+});
+
+test('Assigned delegate can generate ordinary employee QR',async()=>{
+ const response=await fetch(srv.baseUrl+'/api/licensing/device-links/create',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer token_admin_2'},body:JSON.stringify({restaurantId:'rest_1',role:'mesero',inviteCode:'INV_DELEGATE_TEST'})});assert.equal(response.status,200);
 });

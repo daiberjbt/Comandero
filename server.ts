@@ -76,6 +76,7 @@ export interface ServerAppOptions {
     uid: string,
     idToken: string
   ) => Promise<MembershipRecord | null>;
+  fetchDelegateUidFn?: (restaurantId:string,token:string)=>Promise<string>;
   fetchRestaurantOwnerFn?: (restaurantId:string,token:string)=>Promise<string>;
   fetchUserRestaurantFn?: (uid:string,token:string)=>Promise<string>;
   fetchPlatformAdminFn?: (uid: string, idToken: string) => Promise<boolean>;
@@ -645,6 +646,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
   const isOwner=async(restaurantId:string,uid:string,token:string)=> (await fetchRestaurantOwnerFn(restaurantId,token))===uid;
   const canManageTeam=async(restaurantId:string,uid:string,token:string)=>{
     if(await isOwner(restaurantId,uid,token))return true;
+    if(options?.fetchDelegateUidFn)return (await options.fetchDelegateUidFn(restaurantId,token))===uid;
     if(options?.fetchMembershipFn)return false;
     const response=await fetch(`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/restaurants/${encodeURIComponent(restaurantId)}/teamPolicy/delegate`,{headers:{Authorization:'Bearer '+token}});
     if(!response.ok)return false;
@@ -1490,7 +1492,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const existing = Object.hasOwn(billing.devices, targetDeviceId)
         ? billing.devices[targetDeviceId]
         : undefined;
-      if(!isAdminPlatform&&(!existing||existing.uid===ownerUid||existing.uid===authCtx.user.uid||(! (ownerUid===authCtx.user.uid) && existing.role==='admin')))return {ok:false as const,error:'No puedes modificar el dispositivo del propietario o de otro administrador.'};
+      if(!isAdminPlatform&&(!existing||(ownerUid!==authCtx.user.uid&&(existing.uid===ownerUid||existing.uid===authCtx.user.uid||existing.role==='admin'))))return {ok:false as const,error:'No puedes modificar el dispositivo del propietario o de otro administrador.'};
       const maxDevices = computeRestaurantMaxDevices(billing, store.commercialConfig, nowMs);
 
       if (nextStatus === 'active') {
