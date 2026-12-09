@@ -52,3 +52,9 @@ test('membership reinstatement on same device is not a transfer conflict',()=>{
  const next=issued({...base,previous,authTimeSec:Math.floor(now/1000)});
  assert.equal(next.generation,previous.generation+1);assert.equal(next.transfers.length,0);assert.equal(next.revokedByMember,undefined);
 });
+
+test('all roles share one restaurant quota',()=>{
+ const devices=Object.fromEntries(Array.from({length:5},(_,i)=>['d'+i,{uid:'u'+i,status:'active',role:'admin'}]));
+ assert.equal(transferDeviceSlot(devices,'new','d5',{uid:'new',status:'active',role:'admin'},5),null);
+ assert.ok(transferDeviceSlot(devices,'u1','replacement',{uid:'u1',status:'active',role:'admin'},5));
+});

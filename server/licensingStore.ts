@@ -370,7 +370,7 @@ export function computeRestaurantMaxDevices(
   if (!proActive) {
     return cfg.freePlan.maxDevices || 1;
   }
-  return billing.maxDevicesOverride ?? cfg.proPlan.maxDevices ?? 5;
+  return Math.max(1,Math.min(5,billing.maxDevicesOverride ?? cfg.proPlan.maxDevices ?? 5));
 }
 
 export function buildEntitlementPayloadForRestaurant(

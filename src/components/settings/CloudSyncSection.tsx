@@ -93,6 +93,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
   const [retryingFailed, setRetryingFailed] = useState(false);
   const [deviceActionError, setDeviceActionError] = useState('');
 
+  const isOwner=role==='admin'&&!!firebaseUser&&(restaurant.id.startsWith('local_')||restaurant.ownerId===firebaseUser.uid);
   const proAvailable = entitlement.proSyncActive && !entitlement.proExpired;
   const [showPremium, setShowPremium] = useState(false);
   const avgSyncMs =
@@ -104,7 +105,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
 
   return (
     <div className="space-y-6">
-      {showPremium && role === 'admin' && <div role="dialog" aria-modal="true" aria-label="Función premium" className="fixed inset-0 z-[70] bg-black/50 flex items-center justify-center p-4">
+      {showPremium && isOwner && <div role="dialog" aria-modal="true" aria-label="Función premium" className="fixed inset-0 z-[70] bg-black/50 flex items-center justify-center p-4">
         <div className="w-full max-w-sm rounded-2xl bg-[#FAF7F2] dark:bg-[#201D1A] p-5 space-y-3 shadow-xl">
           <h3 className="font-bold">Función exclusiva de Plan Pro</h3>
           <p className="text-sm">Vincula hasta {commercialConfig.proPlan.maxDevices} dispositivos, invita empleados y sincroniza tus pedidos.</p>
@@ -135,7 +136,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                       ? 'Correo verificado'
                       : 'Pendiente verificación de correo'}
                   </div>
-                  {firebaseUser.emailVerified && role === 'admin' && (
+                  {firebaseUser.emailVerified && isOwner && (
                     <div className="text-[11px] font-mono mt-0.5 break-all">
                       Código del negocio: {restaurant.id.startsWith('local_') ? `acct_${firebaseUser.uid}` : restaurant.id}
                       <button type="button" className="ml-2 underline" onClick={async () => {try {await navigator.clipboard.writeText(restaurant.id.startsWith('local_') ? `acct_${firebaseUser.uid}` : restaurant.id); onFeedback('Código copiado.');} catch {onFeedback('No se pudo copiar el código.');}}}>Copiar</button>
@@ -299,9 +300,9 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                 </div>
               )}
 
-              {!proAvailable && role === 'admin' && <button type="button" onClick={() => setShowPremium(true)} className="w-full rounded-xl border border-[#E7DFD1] p-3 text-sm font-semibold text-left">Invitar empleados o vincular otro dispositivo · Plan Pro</button>}
+              {!proAvailable && isOwner && <button type="button" onClick={() => setShowPremium(true)} className="w-full rounded-xl border border-[#E7DFD1] p-3 text-sm font-semibold text-left">Invitar empleados o vincular otro dispositivo · Plan Pro</button>}
               {/* Team Invitations & Role Management (Admin) */}
-              {isCloudLinked && role === 'admin' && proAvailable && (
+              {isCloudLinked && isOwner && proAvailable && (
                 <div className="rounded-xl border border-[#E7DFD1] dark:border-[#35302A] p-4 space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="font-semibold text-sm flex items-center gap-2">
@@ -318,7 +319,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                         <option value="mesero">Mesero</option>
                         <option value="cocina">Cocina</option>
                         <option value="cajero">Cajero</option>
-                        <option value="admin">Administrador</option>
+                        <option value="admin">Administrador delegado</option>
                       </select>
                       <button
                         type="button"
@@ -437,10 +438,10 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                           <div className="min-w-0">
                             <div className="font-semibold truncate">{m.displayName}</div>
                             <div className="text-[11px] text-[#6E675F]">
-                              Estado: {m.status === 'active' ? 'Activo' : 'Revocado'}
+                              {m.uid===restaurant.ownerId?'Propietario · ':m.role==='admin'?'Administrador delegado · ':''}Estado: {m.status === 'active' ? 'Activo' : 'Revocado'}
                             </div>
                           </div>
-                          {m.uid !== firebaseUser.uid && (
+                          {m.uid !== firebaseUser.uid && m.uid !== restaurant.ownerId && (
                             <div className="flex items-center gap-2">
                               <select
                                 aria-label={`Rol de ${m.displayName}`}
@@ -453,7 +454,7 @@ export const CloudSyncSection: React.FC<CloudSyncSectionProps> = ({
                                 <option value="mesero">Mesero</option>
                                 <option value="cocina">Cocina</option>
                                 <option value="cajero">Cajero</option>
-                                <option value="admin">Administrador</option>
+                                <option value="admin">Administrador delegado</option>
                               </select>
                               <button
                                 type="button"

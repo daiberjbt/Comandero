@@ -882,3 +882,14 @@ test('Una transferencia invalida la autenticación anterior sin afectar a otro c
  await assertFails(setDoc(order(current,'ord_expired'),payload('ord_expired')));
  await assertSucceeds(getDoc(order(coworker,'ord_current')));
 });
+
+test('Delegated admin cannot edit owner or team, delete members or create invitations', {skip:SKIP_MSG}, async()=>{
+ await testEnv!.withSecurityRulesDisabled(async ctx=>{await setDoc(doc(ctx.firestore(),'restaurants','rest_1','members','u_delegate'),{uid:'u_delegate',restaurantId:'rest_1',displayName:'Delegado',role:'admin',status:'active',createdAt:Timestamp.now(),updatedAt:Timestamp.now()});});
+ const db=verifiedCtx('u_delegate').firestore();
+ await assertFails(updateDoc(doc(db,'restaurants','rest_1','members','u_admin'),{role:'mesero',updatedAt:serverTimestamp()}));
+ await assertFails(updateDoc(doc(db,'restaurants','rest_1','members','u_admin'),{status:'revoked',updatedAt:serverTimestamp()}));
+ await assertFails(deleteDoc(doc(db,'restaurants','rest_1','members','u_admin')));
+ await assertFails(updateDoc(doc(db,'restaurants','rest_1','members','u_waiter'),{role:'admin',updatedAt:serverTimestamp()}));
+ await assertFails(setDoc(doc(db,'restaurants','rest_1','invitations','INV_DELEGATE123'),{code:'INV_DELEGATE123',restaurantId:'rest_1',restaurantName:'Restaurante',role:'admin',createdBy:'u_delegate',status:'pending',expiresAt:Timestamp.fromMillis(Date.now()+3600000),createdAt:serverTimestamp(),updatedAt:serverTimestamp()}));
+ await assertSucceeds(getDoc(doc(db,'restaurants','rest_1')));
+});
