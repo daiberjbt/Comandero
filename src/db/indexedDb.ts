@@ -1056,3 +1056,40 @@ export async function readCheckoutRecovery(uid:string,restaurantId:string,orderI
  if(!j||j.uid!==uid||j.restaurantId!==restaurantId||j.orderId!==orderId)throw new Error('Recuperación financiera pendiente requiere revisión.');
  return j;
 }
+
+
+/** Reconcile the owner's received-payment recovery, preserving all original
+ * journals until the exact audited receipt and server snapshots agree. */
+export async function completeCheckoutRecovery(params:{
+ journal:CheckoutRecoveryJournal;receipt:import('../services/checkoutClaimClient').CheckoutRecoveryReceipt;
+ order:OrderRecord;cash:CashSession;table:TableNode|null;
+}):Promise<boolean>{
+ const j=canonicalRecovery(params.journal);
+ if(!j||boundAccountScope()!==j.uid)return false;
+ const p=j.inspection,{receipt,order,cash,table}=params;
+ const {matchesCheckoutRecovery}=await import('../services/checkoutClaimClient');
+ if(!await matchesCheckoutRecovery(j,receipt)||boundAccountScope()!==j.uid)return false;
+ if(order.id!==j.orderId||order.restaurantId!==j.restaurantId||order.version!==receipt.settledVersion||order.status!=='paid'||order.paidAmount!==receipt.paidAmount||order.total!==receipt.paidAmount||order.tip!==j.tip||!order.appliedMenuOffer||!Array.isArray(order.payments)||order.payments.reduce((sum,x)=>sum+x.amount,0)!==order.paidAmount)return false;
+ if(!j.payments.every(x=>{const matches=order.payments.filter(y=>y.paymentId===x.paymentId);return matches.length===1&&matches[0].methodId===x.methodId&&matches[0].amount===x.amount&&matches[0].receivedAmount===x.receivedAmount&&matches[0].cashierId===j.uid;}))return false;
+ if(cash.id!==p.cashSessionId||cash.restaurantId!==j.restaurantId||!Number.isSafeInteger(cash.version)||cash.version<1||!settlementMoney(cash.totalSales,Number.MAX_SAFE_INTEGER)||!settlementMoney(cash.expectedCash,Number.MAX_SAFE_INTEGER)||!Array.isArray(cash.appliedPaymentIds)||!j.payments.every(x=>cash.appliedPaymentIds!.includes(x.paymentId))||cash.totalSales<j.payments.reduce((sum,x)=>sum+x.amount,0))return false;
+ if(order.tableId?(!table||table.id!==order.tableId||table.restaurantId!==j.restaurantId||table.currentOrderId===order.id||!Number.isSafeInteger(table.version)||table.version<1):table!==null)return false;
+ const db=await getDb();if(boundAccountScope()!==j.uid)return false;
+ const tx=db.transaction(['orders','cashSessions','tables','meta','outbox','conflicts'],'readwrite'),m=tx.objectStore('meta'),tenant=makeTenantKey(j.restaurantId,j.uid);
+ const key=checkoutRecoveryKey(j.restaurantId,j.orderId),attemptKey=checkoutAttemptKey(j.restaurantId,j.orderId),settlementKey=checkoutSettlementKey(j.restaurantId,j.orderId);
+ const [saved,reservation,settlement,release,local,localCash,localTable,promotion,ops,issues]=await Promise.all([
+  m.get(key),m.get(attemptKey),m.get(settlementKey),m.get(checkoutReleaseKey(j.restaurantId,j.orderId)),tx.objectStore('orders').get(j.orderId),tx.objectStore('cashSessions').get(p.cashSessionId),table?tx.objectStore('tables').get(table.id):Promise.resolve(undefined),m.get(promotionJournalKey(j.restaurantId,j.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenant),tx.objectStore('conflicts').index('by-tenant').getAll(tenant)]);
+ const prior=saved?canonicalRecovery(saved.value as CheckoutRecoveryJournal):null,a=reservation?.value as CheckoutAttempt|undefined,original=settlement?canonicalSettlement(settlement.value as CheckoutSettlementJournal):null;
+ const ids=new Set([j.orderId,p.cashSessionId,order.tableId].filter(Boolean));
+ if(boundAccountScope()!==j.uid||!prior||JSON.stringify(prior)!==JSON.stringify(j)||release||promotion||
+ !local||local.restaurantId!==j.restaurantId||local.tableId!==order.tableId||![p.orderVersion,receipt.settledVersion].includes(local.version)||
+ !localCash||localCash.restaurantId!==j.restaurantId||localCash.version>cash.version||
+ (table&&(!localTable||localTable.restaurantId!==j.restaurantId||localTable.version>table.version))||
+ (reservation&&(!a||!validCheckoutAttempt(a)||a.uid!==j.uid||a.uid!==receipt.uid||a.restaurantId!==j.restaurantId||a.orderId!==j.orderId||a.orderVersion!==p.orderVersion||a.cashSessionId!==p.cashSessionId||a.attemptId!==p.attemptId||a.deviceId!==receipt.deviceId||a.generation!==receipt.generation))||
+ (settlement&&(!original||!a||!sameCheckoutAttempt(original.attempt,a)||original.authTimeSec!==receipt.authTimeSec||original.tip!==j.tip||JSON.stringify(original.payments)!==JSON.stringify(j.payments)))||
+ ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId)||ids.has(o.meta?.tableId)||ids.has(o.meta?.targetTableId)||ids.has(o.meta?.cashSessionId))||issues.some(c=>ids.has(c.entityId))){await tx.done;return false;}
+ if(local.version===p.orderVersion&&(local.paidAmount!==p.paidAmount||JSON.stringify(local.appliedMenuOffer)!==JSON.stringify(order.appliedMenuOffer))){await tx.done;return false;}
+ await tx.objectStore('orders').put(order);await tx.objectStore('cashSessions').put(cash);
+ if(table)await tx.objectStore('tables').put(table);
+ await m.delete(key);if(reservation)await m.delete(attemptKey);if(settlement)await m.delete(settlementKey);
+ await tx.done;return true;
+}
