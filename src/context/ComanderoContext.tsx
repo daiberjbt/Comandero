@@ -1,4 +1,4 @@
-import { canKeepAppliedMenuOffer } from '../utils/menuOffers';
+import { canKeepAppliedMenuOffer,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
 import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -19,6 +19,7 @@ import {
   cloudKnownUnlinkedMetaKey,
   cloudSyncPausedMetaKey,
   commitLocalMutation,
+  reconcileLocalOrderOffer,
   ensureSeededAndLoad,
   exportFullBackupJson,
   getDb,
@@ -217,6 +218,7 @@ interface ComanderoContextValue {
   openOrGetTableOrder: (tableId: string, guestCount?: number) => Promise<OrderRecord>;
   createDirectOrder: (orderType: Extract<OrderType, 'takeaway' | 'direct'>, label?: string) => Promise<OrderRecord>;
   updateOrderDraft: (orderId: string, items: OrderItem[], discount?: number, tip?: number) => Promise<void>;
+  changeOrderPromotion: (orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>Promise<void>;
   sendOrderToKitchen: (orderId: string) => Promise<void>;
   cancelOrderItem: (orderId: string, itemId: string, reason: string) => Promise<void>;
   cancelDraftOrder: (orderId: string) => Promise<void>;
@@ -1926,6 +1928,32 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       applyLocalDelta,
     ]
   );
+
+  const changeOrderPromotion=useCallback(async(orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>
+    runWithOpLock('promotion:'+orderId,async()=>{
+      const order=ordersRef.current.find(o=>o.id===orderId),user=firebaseUser,session=accountSessionRef.current;
+      const eligible=entitlement.verified&&entitlement.proConfigured&&!entitlement.proExpired&&!entitlement.clockTampered&&!entitlement.offlineExpired&&typeof entitlement.proExpiresAtMs==='number'&&entitlement.proExpiresAtMs>Date.now();
+      if(!order||!user||!cloudRestaurantId||!canRequestOrderOfferChange({order,restaurantId:cloudRestaurantId,online:isOnline,syncEnabled:effectiveCloudSyncEnabled,syncing:syncingRef.current,sessionActive:session.mode==='active',eligible,role,pendingEntityIds,conflicts}))throw new Error('Sincroniza la cuenta y valida la sesión antes de cambiar la promoción.');
+      const expectedVersion=operation.kind==='apply'?operation.quote.orderVersion:operation.expectedVersion;
+      if(expectedVersion!==order.version)throw new Error('La cuenta cambió. Consulta nuevamente.');
+      const scope=activeSyncScopeRef.current,epoch=sessionEpochRef.current;
+      const stillCurrent=()=>!!scope&&activeSyncScopeRef.current===scope&&sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&accountSessionRef.current.generation===session.generation;
+      const db=await getDb(),tenantKey=makeTenantKey(cloudRestaurantId,user.uid);
+      const [stored,ops,issues]=await Promise.all([db.get('orders',orderId),db.getAllFromIndex('outbox','by-tenant',tenantKey),db.getAllFromIndex('conflicts','by-tenant',tenantKey)]);
+      if(!stillCurrent()||!stored||stored.restaurantId!==cloudRestaurantId||stored.version!==expectedVersion||ops.some(op=>op.entityId===orderId||op.meta?.relatedOrderId===orderId||!!order.tableId&&(op.entityId===order.tableId||op.meta?.tableId===order.tableId||op.meta?.targetTableId===order.tableId))||issues.some(c=>c.entityId===orderId||c.entityId===order.tableId))throw new Error('La cuenta tiene cambios pendientes. Sincroniza antes de continuar.');
+      const token=await user.getIdToken(),deviceId=await getOrCreateDeviceId();
+      if(!stillCurrent())throw new Error('La sesión cambió.');
+      let response:Response;
+      try{response=await fetch('/api/pro/menu-offers/change',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:session.generation,orderId,operation}),signal:AbortSignal.timeout(20000)});}catch{throw new Error('No se confirmó la operación. No repitas el cobro: actualiza la cuenta desde la nube.');}
+      const data=await response.json();
+      if(!stillCurrent())return;
+      if(!response.ok||!data.ok)throw new Error(data.error||'No se confirmó la promoción.');
+      const updated=await reconcileLocalOrderOffer({uid:user.uid,restaurantId:cloudRestaurantId,orderId,expectedVersion,response:data});
+      if(!stillCurrent())return;
+      if(!updated)throw new Error('El servidor confirmó la promoción, pero la cuenta local cambió. Revisa la sincronización antes de cobrar.');
+      // Listener may already have advanced the local snapshot; never regress the visible version.
+      setOrders(prev=>{const current=prev.find(o=>o.id===orderId);if(!current||current.version>updated.version)return prev;const next=upsertById(prev,[updated]);ordersRef.current=next;return next;});
+    }),[runWithOpLock,firebaseUser,cloudRestaurantId,entitlement,isOnline,effectiveCloudSyncEnabled,role,pendingEntityIds,conflicts]);
 
   const sendOrderToKitchen = useCallback(
     async (orderId: string) =>
@@ -3713,6 +3741,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       openOrGetTableOrder,
       createDirectOrder,
       updateOrderDraft,
+      changeOrderPromotion,
       sendOrderToKitchen,
       cancelOrderItem,
       cancelDraftOrder,
@@ -3818,6 +3847,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       openOrGetTableOrder,
       createDirectOrder,
       updateOrderDraft,
+      changeOrderPromotion,
       sendOrderToKitchen,
       cancelOrderItem,
       cancelDraftOrder,
