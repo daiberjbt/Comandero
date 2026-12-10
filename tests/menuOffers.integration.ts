@@ -236,7 +236,9 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  await put('_platformCommercialV2/config/restaurants/'+r,{proExpiresAtMs:Date.now()+3600000,proRevoked:false,authorizedDevices:{dev1:'cashier1',dev2:'cashier2'}});
  const delayedPayment={tip:0,payments:[{paymentId:'latepayment',methodId:'cash',amount:releaseOffer.totals.total,receivedAmount:releaseOffer.totals.total}]};
  assert.equal((await a.settleCheckoutClaim(releaseAttempt,winnerSession,delayedPayment)).status,'conflict');
- assert.equal((await a.acquireCheckoutClaim(releaseAttempt,winnerSession)).status,'invalid');
+ assert.equal((await a.acquireCheckoutClaim(releaseAttempt,winnerSession)).status,'conflict');
+ assert.equal((await a.acquireCheckoutClaim({...releaseAttempt,orderVersion:releaseOffer.version+1},winnerSession)).status,'conflict');
+ assert.equal((await a.acquireCheckoutClaim({...releaseAttempt,attemptId:'freshattempt',orderVersion:releaseOffer.version+1},winnerSession)).status,'ok');
 
 
 
