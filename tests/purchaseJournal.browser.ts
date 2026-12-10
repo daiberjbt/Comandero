@@ -144,6 +144,31 @@ async function run(){
  assert((await local.get('cashSessions','cash1'))?.totalSales===1100,'cash not reconciled');
  assert(!await readCheckoutSettlement(uid,restaurantId,orderId)&&!await readCheckoutAttempt(uid,restaurantId,orderId),'journals not cleared atomically');
 
+
+ // Release does not register revenue, clear a financial payload, or overwrite a newer order.
+ const {completeCheckoutRelease}=await import('../src/db/indexedDb');
+ const releaseOrder={...checkoutOrder,version:8},releasedOrder={...releaseOrder,version:9};
+ await local.put('orders',releaseOrder);
+ const releaseAttempt={...winner,orderVersion:8,attemptId:'releaseqa'};
+ assert(await reserveCheckoutAttempt(releaseAttempt),'could not reserve release fixture');
+ const releaseAudit={restaurantId,orderId,attemptId:releaseAttempt.attemptId,originalVersion:8,resolvedVersion:9,ownerUid:uid,cashSessionId:'cash1',claimedBy:uid,reason:'Cliente no entregó dinero',outcome:'released_without_payment' as const,resolvedAtMs:1,previousPaidAmount:releaseOrder.paidAmount};
+ const releaseParams={uid,audit:releaseAudit,order:releasedOrder};
+ assert(!await completeCheckoutRelease({...releaseParams,audit:{...releaseAudit,attemptId:'wrong'}}),'wrong release audit cleared reservation');
+ assert(!await completeCheckoutRelease({...releaseParams,order:{...releasedOrder,paidAmount:1}}),'release changed paid amount');
+ await local.put('orders',{...releaseOrder,version:10});
+ assert(!await completeCheckoutRelease(releaseParams),'release overwrote newer local order');
+ await local.put('orders',releaseOrder);
+ const cashBefore=JSON.stringify(await local.get('cashSessions','cash1'));
+ assert(await completeCheckoutRelease(releaseParams),'valid release not reconciled');
+ assert(!await readCheckoutAttempt(uid,restaurantId,orderId),'released reservation not cleared');
+ assert((await local.get('orders',orderId))?.version===9,'released order version not applied');
+ assert(JSON.stringify(await local.get('cashSessions','cash1'))===cashBefore,'release changed cash');
+ const protectedAttempt={...releaseAttempt,orderVersion:9,attemptId:'financialqa'};
+ assert(await reserveCheckoutAttempt(protectedAttempt),'could not reserve financial fixture');
+ assert(await reserveCheckoutSettlement({attempt:protectedAttempt,authTimeSec:123,...settlement}),'financial fixture missing');
+ assert(!await completeCheckoutRelease({uid,audit:{...releaseAudit,attemptId:'financialqa',originalVersion:9,resolvedVersion:10},order:{...releasedOrder,version:10}}),'release erased financial journal');
+ assert(!!await readCheckoutSettlement(uid,restaurantId,orderId),'financial journal not retained');
+
  local.close();document.body.textContent='PASS';
 }
 run().catch(e=>{document.body.textContent='FAIL: '+String(e);});
