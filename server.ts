@@ -777,8 +777,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
   const publicOfferCache=new Map<string,{expires:number;records:Awaited<ReturnType<ReturnType<typeof createMenuOfferRepository>['list']>>}>();
   const publicOfferPending=new Map<string,Promise<Awaited<ReturnType<ReturnType<typeof createMenuOfferRepository>['list']>>>>();
   const invalidatePublicOffers=(r:string)=>{publicOfferCache.delete(r);publicOfferPending.delete(r);};
+  const menuOfferCheckoutReady=()=>process.env.PRO_MENU_OFFER_MUTATIONS==='true'&&process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS==='true'&&process.env.PRO_MENU_OFFER_CHECKOUT_RECOVERY==='true'&&(process.env.PRO_MENU_OFFER_RECOVERY_SECRET||'').length>=32;
   const readPublicOffers=async(r:string)=>{
-    if(process.env.PRO_MENU_OFFER_MUTATIONS!=='true')return [];
+    if(!menuOfferCheckoutReady())return [];
     const cached=publicOfferCache.get(r);if(cached&&cached.expires>Date.now())return cached.records;
     const pending=publicOfferPending.get(r);if(pending)return pending;
     const repo=menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
@@ -898,9 +899,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if(!active&&(action!==undefined||!await isOwner(restaurantId,uid,caller.idToken))){res.status(403).json({ok:false,error:'Necesitas Plan Pro vigente.'});return;}
     if(action!==undefined&&(!action||action.kind!=='save')){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
     menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
-    if(action===undefined){res.json({ok:true,readOnly:!active,records:await menuOfferRepository.list(restaurantId)});return;}
+    if(action===undefined){res.json({ok:true,readOnly:!active,checkoutReady:menuOfferCheckoutReady(),records:await menuOfferRepository.list(restaurantId)});return;}
     const result=await menuOfferRepository.mutate(restaurantId,action);
-    if(result.status==='ok'){invalidatePublicOffers(restaurantId);res.json({ok:true,readOnly:false,records:result.records});return;}
+    if(result.status==='ok'){invalidatePublicOffers(restaurantId);res.json({ok:true,readOnly:false,checkoutReady:menuOfferCheckoutReady(),records:result.records});return;}
     res.status(result.status==='expired'?403:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':result.status==='capacity'?'Límite de promociones alcanzado.':'Datos inválidos o versión en conflicto. Actualiza antes de reintentar.'});
   }));
 
@@ -998,7 +999,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
   // Authorize the exact attempt before the client persists its recovery journal.
   routePost('/api/pro/menu-offers/permit',safe(async(req,res)=>{
     const {restaurantId,deviceId,generation,orderId,operation}=req.body??{};
-    if(process.env.PRO_MENU_OFFER_MUTATIONS!=='true'){res.status(503).json({ok:false,error:'Aplicación de promociones aún no habilitada.'});return;}
+    if(process.env.PRO_MENU_OFFER_MUTATIONS!=='true'||(operation?.kind==='apply'&&!menuOfferCheckoutReady())){res.status(503).json({ok:false,error:'Aplicación de promociones aún no habilitada.'});return;}
     if([restaurantId,deviceId,orderId].some(v=>typeof v!=='string'||!ID_PATTERN.test(v))||!Number.isSafeInteger(generation)||generation<1){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
     const caller=await authenticateCaller(req,res);if(!caller)return;
     const uid=caller.user.uid;
@@ -1024,7 +1025,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
   // Release gate: never enable before the corresponding rules and client reconciliation are deployed.
   routePost('/api/pro/menu-offers/change',safe(async(req,res)=>{
     const {restaurantId,deviceId,generation,orderId,operation,permit}=req.body??{};
-    if(process.env.PRO_MENU_OFFER_MUTATIONS!=='true'){res.status(503).json({ok:false,error:'Aplicación de promociones aún no habilitada.'});return;}
+    if(process.env.PRO_MENU_OFFER_MUTATIONS!=='true'||(operation?.kind==='apply'&&!menuOfferCheckoutReady())){res.status(503).json({ok:false,error:'Aplicación de promociones aún no habilitada.'});return;}
     if([restaurantId,deviceId,orderId].some(v=>typeof v!=='string'||!ID_PATTERN.test(v))||!Number.isSafeInteger(generation)||generation<1){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
     const caller=await authenticateCaller(req,res);if(!caller)return;
     const uid=caller.user.uid;
@@ -1080,7 +1081,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const billing=(await readCommercial({restaurantId})).store.restaurants[restaurantId];
     if(!hasLivePro(billing,Date.now())){res.status(403).json({ok:false,error:'Necesitas Plan Pro vigente.'});return;}
     const records=await menuOfferRepository.list(restaurantId);
-    res.json({ok:true,records:records.filter(r=>r.offer.enabled)});
+    res.json({ok:true,checkoutReady:menuOfferCheckoutReady(),records:records.filter(r=>r.offer.enabled)});
   }));
 
   // Legal contact information is intentionally public; configure only business contact details.
