@@ -127,3 +127,30 @@ export async function submitCheckoutRecovery(input:CheckoutRecoveryJournal,sessi
  if(!saved||JSON.stringify(saved)!==JSON.stringify(j)||!isCurrent())throw fail();
  return data.receipt as CheckoutRecoveryReceipt;
 }
+
+
+// Request only records tied to the exact immutable recovery proof. This path
+// works for the owner even when ordinary Firestore reads are no longer licensed.
+export type RecoverySnapshotResponse=
+ |{kind:'released';audit:CheckoutReleaseAudit;order:Record<string,unknown>}
+ |{kind:'settled';receipt:CheckoutSettlementReceipt;order:Record<string,unknown>;cash:Record<string,unknown>;table:Record<string,unknown>|null};
+export async function fetchOwnerRecoverySnapshots(input:{restaurantId:string;orderId:string;deviceId:string;generation:number;attemptId:string;kind:'settled'|'released'},token:string,isCurrent:()=>boolean,request:typeof fetch=fetch):Promise<RecoverySnapshotResponse>{
+ const fail=()=>new Error('No se pudieron verificar los registros auditados. No repitas el cobro.');
+ if(!token||!isCurrent())throw fail();
+ let response:Response,data:any;
+ try{response=await request('/api/pro/menu-offers/checkout-recovery-snapshots',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(input),signal:AbortSignal.timeout(20000)});data=await response.json();}catch{throw fail();}
+ const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
+ const version=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
+ if(!isCurrent()||!response.ok||data?.ok!==true||data.status!=='ok'||data.kind!==input.kind||!obj(data.order))throw fail();
+ const order=data.order;
+ if(order.restaurantId!==input.restaurantId||order.id!==input.orderId||!version(order.version)||!Array.isArray(order.items)||!Array.isArray(order.payments)||!obj(order.appliedMenuOffer)||!version(order.updatedAt))throw fail();
+ const proof=data.kind==='released'?data.audit:data.receipt;
+ if(!obj(proof)||proof.restaurantId!==input.restaurantId||proof.orderId!==input.orderId||proof.attemptId!==input.attemptId)throw fail();
+ if(data.kind==='released'){
+  if(proof.outcome!=='released_without_payment'||proof.resolvedVersion!==order.version||proof.previousPaidAmount!==order.paidAmount||!['open','delivered'].includes(String(order.status)))throw fail();
+  return {kind:'released',audit:data.audit,order};
+ }
+ if(proof.settledVersion!==order.version||proof.paidAmount!==order.paidAmount||order.paidAmount!==order.total||order.status!=='paid'||!obj(data.cash)||data.cash.id!==proof.cashSessionId||data.cash.restaurantId!==input.restaurantId||!version(data.cash.version)||!version(data.cash.updatedAt)||!Array.isArray(data.cash.appliedPaymentIds)||!Array.isArray(proof.paymentIds)||!proof.paymentIds.length||!proof.paymentIds.every(id=>data.cash.appliedPaymentIds.includes(id)))throw fail();
+ if(order.tableId?(!obj(data.table)||data.table.id!==order.tableId||data.table.restaurantId!==input.restaurantId||data.table.currentOrderId===input.orderId||!version(data.table.version)||!version(data.table.updatedAt)):data.table!==null)throw fail();
+ return {kind:'settled',receipt:data.receipt,order,cash:data.cash,table:data.table};
+}
