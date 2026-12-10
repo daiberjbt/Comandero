@@ -1,3 +1,4 @@
+import { createPurchaseRepository } from './server/purchaseRepository.ts';
 import { registerPublicMenuRoutes } from './server/publicMenuRoutes.ts';
 import { createPublicMenuRepository, type PublicMenuRepository } from './server/publicMenuRepository.ts';
 import { decideSession, transferDeviceSlot, hasLivePro, staffLeaseEnd, ownerOnlyDevices } from './server/sessionPolicy.ts';
@@ -794,6 +795,32 @@ export function createServerApp(options?: ServerAppOptions): Express {
       return true;
     }
   });
+
+
+  // Private purchase ledger: owner/delegated administrator only, never public QR access.
+  let purchaseRepository:ReturnType<typeof createPurchaseRepository>|undefined;
+  const purchaseLimiter=createSlidingWindowRateLimiter(30,60000,3000);
+  routePost('/api/pro/purchases',safe(async(req,res)=>{
+    const {restaurantId,deviceId,generation,action}=req.body??{};
+    if(typeof restaurantId!=='string'||!ID_PATTERN.test(restaurantId)||typeof deviceId!=='string'||!ID_PATTERN.test(deviceId)||!Number.isSafeInteger(generation)){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
+    const caller=await authenticateCaller(req,res);if(!caller)return;
+    const uid=caller.user.uid;
+    if(!purchaseLimiter(uid).allowed){res.status(429).json({ok:false,error:'Demasiadas solicitudes.'});return;}
+    const accountId='acct_'+uid;
+    const session=(await readCommercial({restaurantId:accountId})).store.restaurants[accountId]?.accountSession;
+    if(!session||!Number.isSafeInteger(caller.user.authTimeSec)||session.uid!==uid||session.deviceId!==deviceId||session.generation!==generation||session.authTimeSec!==caller.user.authTimeSec||session.expiresAtMs<=Date.now()||session.restaurantId!==restaurantId){res.status(403).json({ok:false,error:'Sesión no autorizada.'});return;}
+    const member=await fetchMembershipFn(restaurantId,uid,caller.idToken);
+    if(!member||member.status!=='active'||member.role!=='admin'||!await canManageTeam(restaurantId,uid,caller.idToken)){res.status(403).json({ok:false,error:'Acceso reservado a administradores autorizados.'});return;}
+    const billing=(await readCommercial({restaurantId})).store.restaurants[restaurantId];
+    const active=hasLivePro(billing,Date.now());
+    // Owner can export existing data after expiration, but cannot modify it.
+    if(!active&&(action!==undefined||!await isOwner(restaurantId,uid,caller.idToken))){res.status(403).json({ok:false,error:'Necesitas Plan Pro vigente.'});return;}
+    purchaseRepository??=createPurchaseRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
+    if(action===undefined){res.json({ok:true,readOnly:!active,state:await purchaseRepository.list(restaurantId)});return;}
+    const result=await purchaseRepository.mutate(restaurantId,action);
+    if(result.status==='ok'){res.json({ok:true,readOnly:false,state:result.state});return;}
+    res.status(result.status==='expired'?403:result.status==='invalid'?400:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':result.status==='capacity'?'Se alcanzó el límite del registro. No se perdió información.':result.status==='conflict'?'Otro dispositivo modificó los datos. Actualiza e intenta nuevamente.':'Datos inválidos, duplicados o saldo insuficiente.'});
+  }));
 
   // Legal contact information is intentionally public; configure only business contact details.
   routeGet('/api/legal/profile',safe((_req,res)=>{

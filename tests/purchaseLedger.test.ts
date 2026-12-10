@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validatePurchase,validateSupplier,summarizePurchases,validPurchaseDate} from '../src/utils/purchaseLedger';
+import {validatePurchase,validateSupplier,summarizePurchases,validPurchaseDate,applyLedgerAction,type LedgerState} from '../src/utils/purchaseLedger';
 const supplier=validateSupplier({id:'s1',name:'Proveedor',contact:'',archived:false})!;
 const raw={id:'p1',supplierId:'s1',description:'Verduras',category:'food',date:'2026-12-10',amountCop:100000,paidCop:40000,reference:'',notes:''};
 test('purchase validation and outstanding balances',()=>{
@@ -15,4 +15,18 @@ test('reject invalid dates, amounts, foreign or archived supplier and invalid ca
  assert.equal(validatePurchase(raw,{...supplier,archived:true}),null);
  assert.equal(validPurchaseDate('2024-02-29'),true);
  assert.equal(validPurchaseDate('2025-02-29'),false);
+});
+
+test('append-only purchase and payment actions, duplicate retry and overpayment rejection',()=>{
+ const empty:LedgerState={suppliers:[],purchases:[],payments:[]};
+ const a=applyLedgerAction(empty,{kind:'supplier',supplier})!;assert.ok(a);
+ const purchase=applyLedgerAction(a.state,{kind:'purchase',purchase:raw})!;assert.ok(purchase);
+ const payment={id:'pay1',purchaseId:'p1',amountCop:30000,date:'2026-12-11',reference:'Transferencia'};
+ const paid=applyLedgerAction(purchase.state,{kind:'payment',payment})!;assert.equal(paid.state.purchases[0].paidCop,70000);
+ assert.equal(applyLedgerAction(paid.state,{kind:'payment',payment})?.duplicate,true);
+ assert.equal(applyLedgerAction(paid.state,{kind:'purchase',purchase:raw})?.duplicate,true);
+ assert.equal(applyLedgerAction(paid.state,{kind:'payment',payment:{...payment,id:'pay2',amountCop:30001}}),null);
+ assert.equal(applyLedgerAction(paid.state,{kind:'payment',payment:{...payment,id:'pay2',date:'2026-12-09'}}),null);
+ assert.equal(applyLedgerAction(paid.state,{kind:'supplier',supplier:{...supplier,name:'Changed'}}),null);
+ assert.equal(empty.purchases.length,0);
 });

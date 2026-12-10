@@ -30,3 +30,40 @@ export function summarizePurchases(records:readonly Purchase[],start:string,end:
  return {count:inRange.length,totalCop,paidCop,pendingCop:totalCop-paidCop,allPendingCop:[...unique.values()].reduce((n,p)=>n+p.amountCop-p.paidCop,0)};
 }
 // Purchases are procurement cash obligations, not cost of goods sold or profit.
+
+export type PurchasePayment={id:string;purchaseId:string;amountCop:number;date:string;reference:string};
+export type LedgerAction={kind:'supplier';supplier:Supplier}|{kind:'purchase';purchase:Purchase}|{kind:'payment';payment:PurchasePayment};
+export type LedgerState={suppliers:Supplier[];purchases:Purchase[];payments:PurchasePayment[]};
+export function applyLedgerAction(state:LedgerState,raw:unknown):{state:LedgerState;duplicate:boolean}|null{
+ if(!raw||typeof raw!=='object')return null;
+ const x=raw as Record<string,unknown>;
+ if(x.kind==='supplier'){
+  const supplier=validateSupplier(x.supplier);if(!supplier)return null;
+  const old=state.suppliers.find(s=>s.id===supplier.id);
+  if(old)return JSON.stringify(old)===JSON.stringify(supplier)?{state,duplicate:true}:null;
+  if(state.suppliers.length>=200||state.suppliers.some(s=>s.name.toLocaleLowerCase('es')===supplier.name.toLocaleLowerCase('es')))return null;
+  return {state:{...state,suppliers:[...state.suppliers,supplier]},duplicate:false};
+ }
+ if(x.kind==='purchase'){
+  const input=x.purchase as Record<string,unknown>|null;
+  const supplier=state.suppliers.find(s=>s.id===input?.supplierId);
+  if(!supplier)return null;
+  const purchase=validatePurchase(input,supplier);if(!purchase)return null;
+  const old=state.purchases.find(p=>p.id===purchase.id);
+  if(old){const initialPaid=old.paidCop-state.payments.filter(p=>p.purchaseId===old.id).reduce((sum,p)=>sum+p.amountCop,0);return JSON.stringify({...old,paidCop:initialPaid})===JSON.stringify(purchase)?{state,duplicate:true}:null;}
+  if(state.purchases.length>=1000)return null;
+  return {state:{...state,purchases:[...state.purchases,purchase]},duplicate:false};
+ }
+ if(x.kind==='payment'){
+  if(!x.payment||typeof x.payment!=='object')return null;
+  const p=x.payment as Record<string,unknown>,reference=text(p.reference,80);
+  if(typeof p.id!=='string'||!idPattern.test(p.id)||typeof p.purchaseId!=='string'||!idPattern.test(p.purchaseId)||!money(p.amountCop)||p.amountCop===0||!validPurchaseDate(p.date)||reference===null)return null;
+  const payment:PurchasePayment={id:p.id,purchaseId:p.purchaseId,amountCop:p.amountCop,date:p.date,reference};
+  const old=state.payments.find(e=>e.id===payment.id);
+  if(old)return JSON.stringify(old)===JSON.stringify(payment)?{state,duplicate:true}:null;
+  const purchase=state.purchases.find(e=>e.id===payment.purchaseId);
+  if(!purchase||payment.date<purchase.date||payment.amountCop>purchase.amountCop-purchase.paidCop||state.payments.length>=2000)return null;
+  return {state:{...state,purchases:state.purchases.map(e=>e.id===purchase.id?{...e,paidCop:e.paidCop+payment.amountCop}:e),payments:[...state.payments,payment]},duplicate:false};
+ }
+ return null;
+}
