@@ -284,6 +284,17 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  assert.equal((await b.checkoutRecoverySnapshots(r,releaseId,owner,{...ownerSession,generation:1},{attemptId:freshAttempt.attemptId,kind:'settled'})).status,'forbidden');
  assert.equal((await b.checkoutRecoverySnapshots(r,releaseId,owner,ownerSession,{attemptId:'wrong',kind:'settled'})).status,'conflict');
  assert.equal((await b.checkoutRecoverySnapshots(r,releaseId,owner,ownerSession,{attemptId:releaseAttempt.attemptId,kind:'released'})).status,'conflict');
+ // Origin recovery is read-only, requires active Pro, exact original device and active membership.
+ assert.equal((await b.checkoutRecoverySnapshots(r,releaseId,winner.uid,winnerSession,{attemptId:freshAttempt.attemptId,kind:'resolved',origin:true})).status,'forbidden');
+ await put('restaurants/'+r+'/members/'+winner.uid,{status:'active',role:'cajero'});
+ await put('_platformCommercialV2/config/restaurants/'+r,{proExpiresAtMs:Date.now()+3600000,proRevoked:false,authorizedDevices:{dev1:'cashier1',dev2:'cashier2'}});
+ const originSnapshot=await b.checkoutRecoverySnapshots(r,releaseId,winner.uid,winnerSession,{attemptId:freshAttempt.attemptId,kind:'resolved',origin:true});
+ assert.equal(originSnapshot.status,'ok');
+ if(originSnapshot.status==='ok'&&originSnapshot.kind==='settled'){assert.equal(originSnapshot.receipt.recoveredBy,owner);assert.equal(originSnapshot.order.status,'paid');}
+ else assert.fail('Expected origin resolution');
+ assert.equal((await b.checkoutRecoverySnapshots(r,releaseId,winner.uid,{...winnerSession,deviceId:'foreign'},{attemptId:freshAttempt.attemptId,kind:'resolved',origin:true})).status,'forbidden');
+ assert.equal((await b.checkoutRecoverySnapshots(r,releaseId,winner.uid,winnerSession,{attemptId:'wrong',kind:'resolved',origin:true})).status,'conflict');
+ assert.deepEqual((await (await get('restaurants/'+r+'/cashSessions/cash1')).json()).fields,recoveredCash);
  const recoveredInspection=await a.inspectCheckoutRecovery(r,releaseId,owner,ownerSession);
  assert.equal(recoveredInspection.status,'ok');if(recoveredInspection.status==='ok')assert.equal(recoveredInspection.outcome,'settled');
 
