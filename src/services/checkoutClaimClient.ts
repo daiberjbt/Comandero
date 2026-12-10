@@ -83,3 +83,19 @@ export async function inspectCheckoutRecovery(input:{restaurantId:string;orderId
  if(data.outcome==='unconfirmed')return {outcome:data.outcome,orderVersion:data.orderVersion,paidAmount:data.paidAmount};
  throw fail();
 }
+
+
+export interface CheckoutReleaseAudit {
+ restaurantId:string;orderId:string;attemptId:string;originalVersion:number;resolvedVersion:number;
+ ownerUid:string;cashSessionId:string;claimedBy:string;reason:string;outcome:'released_without_payment';resolvedAtMs:number;previousPaidAmount:number;
+}
+export async function releaseCheckoutRecovery(input:{restaurantId:string;orderId:string;deviceId:string;generation:number;ownerUid:string;inspection:Extract<CheckoutRecoveryInspection,{outcome:'pending_review'}>;noMoneyReceived:true;reason:string},token:string,isCurrent:()=>boolean,request:typeof fetch=fetch):Promise<CheckoutReleaseAudit>{
+ const fail=()=>new Error('No se confirmó la liberación. Conserva la reserva y verifica el estado antes de cobrar.');
+ const p=input.inspection,reason=input.reason.trim();
+ if(!token||!isCurrent()||input.noMoneyReceived!==true||p.outcome!=='pending_review'||reason.length<10||reason.length>500)throw fail();
+ let response:Response,data:any;
+ try{response=await request('/api/pro/menu-offers/checkout-recovery',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:input.restaurantId,orderId:input.orderId,deviceId:input.deviceId,generation:input.generation,action:'release',attemptId:p.attemptId,orderVersion:p.orderVersion,noMoneyReceived:true,reason}),signal:AbortSignal.timeout(20000)});data=await response.json();}catch{throw fail();}
+ const a=data?.audit;
+ if(!isCurrent()||!response.ok||data?.ok!==true||data.status!=='ok'||!a||a.outcome!=='released_without_payment'||a.restaurantId!==input.restaurantId||a.orderId!==input.orderId||a.ownerUid!==input.ownerUid||a.attemptId!==p.attemptId||a.originalVersion!==p.orderVersion||a.resolvedVersion!==p.orderVersion+1||a.cashSessionId!==p.cashSessionId||a.claimedBy!==p.claimedBy||a.previousPaidAmount!==p.paidAmount||a.reason!==reason||!Number.isSafeInteger(a.resolvedAtMs)||a.resolvedAtMs<1)throw fail();
+ return a as CheckoutReleaseAudit;
+}
