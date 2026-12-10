@@ -84,3 +84,30 @@ export function quoteOrderMenuOffer(input:{record:MenuOfferRecord;order:import('
 export function sameOrderOfferQuote(expected:OrderOfferQuote,actual:OrderOfferQuote|null):boolean{
  return !!actual&&expected.orderId===actual.orderId&&expected.orderVersion===actual.orderVersion&&expected.offerId===actual.offerId&&expected.offerRevision===actual.offerRevision&&expected.discountCop===actual.discountCop&&expected.matchedBaseCop===actual.matchedBaseCop&&expected.groups===actual.groups&&expected.name===actual.name;
 }
+
+/** Freeze the exact financial basket when an offer is accepted. Kitchen progress and notes
+ * are not financial changes. No re-evaluation of historical offer schedules. */
+export type AppliedMenuOffer={offerId:string;offerRevision:number;name:string;discountCop:number;appliedAtMs:number;basketKey:string};
+export function offerBasketKey(items:readonly OrderItem[]):string|null{
+ const seen=new Set<string>(),rows:unknown[][]=[];
+ for(const i of items){
+  if(i.kitchenStatus==='cancelled')continue;
+  if(!id(i.itemId)||seen.has(i.itemId)||!id(i.productId)||!integer(i.quantity,1,200)||!integer(i.unitPrice,0,500000000)||!integer(i.variantPrice,0,500000000)||!Array.isArray(i.addons))return null;
+  seen.add(i.itemId);
+  const addons=i.addons.map(a=>[a.id,a.extraPrice] as const);
+  if(addons.some(([key,price])=>!id(key)||!integer(price,0,500000000)))return null;
+  addons.sort((a,b)=>a[0].localeCompare(b[0])||a[1]-b[1]);
+  rows.push([i.itemId,i.productId,i.quantity,i.unitPrice,i.variantPrice,addons]);
+ }
+ rows.sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
+ return JSON.stringify(rows);
+}
+export function freezeMenuOffer(quote:OrderOfferQuote,items:readonly OrderItem[],nowMs:number):AppliedMenuOffer|null{
+ const basketKey=offerBasketKey(items);
+ if(!basketKey||basketKey.length>50000||!integer(quote.discountCop,1,500000000)||!integer(nowMs,1,8640000000000000))return null;
+ return {offerId:quote.offerId,offerRevision:quote.offerRevision,name:quote.name,discountCop:quote.discountCop,appliedAtMs:nowMs,basketKey};
+}
+/** Explicit removal must precede financial edits. Ordinary orders remain unrestricted. */
+export function canKeepAppliedMenuOffer(applied:AppliedMenuOffer|undefined,items:readonly OrderItem[],discountCop:number):boolean{
+ return !applied||(applied.discountCop===discountCop&&offerBasketKey(items)===applied.basketKey);
+}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateMenuOffer,isMenuOfferActive,quoteMenuOffer,applyMenuOfferAction,quoteOrderMenuOffer,sameOrderOfferQuote,type MenuOffer} from '../src/utils/menuOffers';
+import {validateMenuOffer,isMenuOfferActive,quoteMenuOffer,applyMenuOfferAction,quoteOrderMenuOffer,sameOrderOfferQuote,freezeMenuOffer,canKeepAppliedMenuOffer,offerBasketKey,type MenuOffer} from '../src/utils/menuOffers';
 import {calculateOrderTotals} from '../src/utils/currency';
 import type {OrderItem} from '../src/types/models';
 const nowMs=Date.parse('2026-12-10T17:00:00Z');
@@ -59,4 +59,19 @@ test('order quote binds tenant, version, offer revision, product availability an
  assert.equal(quoteOrderMenuOffer({...context,order:{...order,paidAmount:1}}),null);
  assert.equal(quoteOrderMenuOffer({...context,order:{...order,items:[items[0]],version:4}}),null);
  assert.equal(quoteOrderMenuOffer({...context,nowMs:nowMs+3600000}),null);
+});
+
+test('accepted offer freezes financial basket but allows kitchen progress and notes',()=>{
+ const quote={...quoteMenuOffer(input)!,orderId:'ord1',orderVersion:3,offerRevision:1};
+ const applied=freezeMenuOffer(quote,items,nowMs)!;
+ assert.ok(canKeepAppliedMenuOffer(applied,items,4000));
+ assert.ok(canKeepAppliedMenuOffer(applied,[...items].reverse().map(i=>({...i,kitchenStatus:'ready',notes:'Sin cebolla'})),4000));
+ assert.equal(canKeepAppliedMenuOffer(applied,[items[0]],4000),false);
+ assert.equal(canKeepAppliedMenuOffer(applied,[{...items[0],quantity:1},items[1]],4000),false);
+ assert.equal(canKeepAppliedMenuOffer(applied,[{...items[0],kitchenStatus:'cancelled'},items[1]],4000),false);
+ assert.equal(canKeepAppliedMenuOffer(applied,[{...items[0],unitPrice:1},items[1]],4000),false);
+ assert.equal(canKeepAppliedMenuOffer(applied,[{...items[0],addons:[{id:'extra',name:'Extra',extraPrice:1000}]},items[1]],4000),false);
+ assert.equal(canKeepAppliedMenuOffer(applied,items,3999),false);
+ assert.equal(offerBasketKey([...items,items[0]]),null);
+ assert.equal(canKeepAppliedMenuOffer(undefined,[items[0]],0),true);
 });
