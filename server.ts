@@ -823,8 +823,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const restoring=req.path==='/api/pro/purchases/restore';
     if(restoring!== (action?.kind==='restore')){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
     if(restoring&&!await isOwner(restaurantId,uid,caller.idToken)){res.status(403).json({ok:false,error:'Solo el propietario puede restaurar respaldos.'});return;}
-    const result=await purchaseRepository.mutate(restaurantId,action);
-    if(result.status==='ok'){if(month!==undefined){const purchases=result.state.purchases.filter(p=>p.date.startsWith(month+'-')),ids=new Set(purchases.map(p=>p.id));res.json({ok:true,readOnly:false,state:{suppliers:result.state.suppliers,purchases,payments:result.state.payments.filter(p=>ids.has(p.purchaseId))},allPendingCop:result.state.purchases.reduce((n,p)=>n+p.amountCop-p.paidCop,0)});return;}res.json({ok:true,readOnly:false,state:result.state});return;}
+    const result=await purchaseRepository.mutate(restaurantId,action,month);
+    if(result.status==='ok'){if(month!==undefined){const purchases=result.state.purchases.filter(p=>p.date.startsWith(month+'-')),ids=new Set(purchases.map(p=>p.id));res.json({ok:true,readOnly:false,state:{suppliers:result.state.suppliers,purchases,payments:result.state.payments.filter(p=>ids.has(p.purchaseId))},allPendingCop:'allPendingCop' in result?result.allPendingCop:result.state.purchases.reduce((n,p)=>n+p.amountCop-p.paidCop,0)});return;}res.json({ok:true,readOnly:false,state:result.state});return;}
     res.status(result.status==='expired'?403:result.status==='invalid'?400:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':result.status==='capacity'?'Se alcanzó el límite del registro. No se perdió información.':result.status==='conflict'?'Otro dispositivo modificó los datos. Actualiza e intenta nuevamente.':'Datos inválidos, duplicados o saldo insuficiente.'});
   }));
 

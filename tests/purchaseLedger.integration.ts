@@ -62,6 +62,11 @@ test('Purchase ledger REST: concurrent payments, duplicate retries, tenant isola
  const january=await measured.listMonth(r,'2027-01');
  assert.equal(january.state.purchases.length,1);assert.equal(january.state.purchases[0].id,'p2');assert.equal(january.allPendingCop,100000);
  assert.equal(reads.length,3);assert.ok(!reads.some(s=>s.endsWith('/months/2026-12')));
+ reads.length=0;
+ const added=await measured.mutate(r,{kind:'supplier',supplier:{id:'s2',name:'Segundo proveedor',contact:'',archived:false}},'2027-01');
+ assert.equal(added.status,'ok');
+ if(added.status==='ok'){assert.equal(added.allPendingCop,100000);assert.equal(added.state.purchases.length,1);}
+ assert.ok(!reads.some(s=>s.endsWith('/months/2026-12')));
  const december=await measured.listMonth(r,'2026-12');assert.equal(december.state.purchases[0].paidCop,100000);assert.equal(december.allPendingCop,100000);
  const missing=await measured.listMonth(r,'2027-02');assert.equal(missing.state.purchases.length,0);assert.equal(missing.allPendingCop,100000);
 

@@ -67,12 +67,34 @@ export function createPurchaseRepository(project:string,database:string,token:()
    }
    throw new CommercialUnavailable();
   },
-  async mutate(r:string,raw:unknown){
+  async mutate(r:string,raw:unknown,requestedMonth?:string){
+   if(requestedMonth!==undefined&&!validMonth(requestedMonth))throw new Error('Invalid month');
    const p=path(r);
    for(let i=0;i<3;i++){
     const [old,billing]=await Promise.all([read(p),read('_platformCommercialV2/config/restaurants/'+r)]);
     const expiry=Number(billing?.fields?.proExpiresAtMs?.integerValue);
     if(!billing||billing.fields?.proRevoked?.booleanValue!==false||!Number.isFinite(expiry)||expiry<=Date.now())return {status:'expired' as const};
+    // Supplier creation only depends on the manifest. Avoid reading historical months.
+    // Full-history callers retain the original behavior; monthly callers receive a bounded snapshot.
+    const manifest=old?parse(old):null;
+    const action=raw&&typeof raw==='object'?raw as {kind?:unknown;supplier?:unknown}:null;
+    if(requestedMonth&&action?.kind==='supplier'&&manifest?.schemaVersion===2&&Array.isArray(manifest.suppliers)&&Array.isArray(manifest.months)&&Number.isSafeInteger(manifest.allPendingCop)&&manifest.allPendingCop>=0){
+     const result=applyLedgerAction({suppliers:manifest.suppliers,purchases:[],payments:[]},action);
+     if(!result)return {status:'invalid' as const};
+     const target=manifest.months.includes(requestedMonth)?await read(monthPath(p,requestedMonth)):null;
+     const after=await read(p);if(after?.updateTime!==old!.updateTime)continue;
+     if(manifest.months.includes(requestedMonth)&&!target)throw new CommercialUnavailable();
+     const monthData=target?parse(target):{purchases:[],payments:[]};
+     if(!Array.isArray(monthData.purchases)||!Array.isArray(monthData.payments))throw new CommercialUnavailable();
+     const state:LedgerState={suppliers:result.state.suppliers,purchases:monthData.purchases,payments:monthData.payments};
+     if(result.duplicate)return {status:'ok' as const,state,allPendingCop:manifest.allPendingCop as number};
+     const writes=[{verify:billing.name,currentDocument:{updateTime:billing.updateTime}},write(p,{...manifest,suppliers:result.state.suppliers},old)];
+     if(expiry<=Date.now())return {status:'expired' as const};
+     const res=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
+     if(res.ok)return {status:'ok' as const,state,allPendingCop:manifest.allPendingCop as number};
+     const err=await res.json().catch(()=>({}));if(!['ABORTED','FAILED_PRECONDITION','ALREADY_EXISTS'].includes(err?.error?.status))throw new CommercialUnavailable();
+     continue;
+    }
     const loaded=await load(p,old),current=loaded.state;
     const restore=raw&&typeof raw==='object'&&(raw as {kind?:unknown}).kind==='restore';
     const merged=restore?mergePurchaseBackup(current,(raw as {backup?:unknown}).backup,r):null;
