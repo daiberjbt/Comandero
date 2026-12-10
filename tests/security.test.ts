@@ -630,6 +630,11 @@ test('promotion recovery requires original signed permission and active session;
   try{
    const payload={attemptId:'attempt1',cashSessionId:'cash1',orderVersion:2,uid:'forged'};
    process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS='false';
+   const prematureApply={operation:{kind:'apply',quote:{offerId:'offer1'}}};
+   assert.equal((await post('owner','permit',prematureApply)).status,503);
+   assert.equal((await post('owner','change',prematureApply)).status,503);
+   const previewOnly=await post('owner','available');
+   assert.equal(previewOnly.status,200);assert.equal((await previewOnly.json()).checkoutReady,false);
    assert.equal((await post('owner','checkout-claim',payload)).status,503);
    process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS='true';
    assert.equal((await post('owner','checkout-claim',{...payload,orderVersion:0})).status,400);
