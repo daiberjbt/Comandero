@@ -744,3 +744,9 @@ export async function reconcileLocalOrderOffer(params:{uid:string;restaurantId:s
  if(updated&&updated!==order)await tx.objectStore('orders').put(updated);
  await tx.done;return updated;
 }
+
+export const promotionJournalKey=(restaurantId:string,orderId:string)=>'promotionPending::'+restaurantId+'::'+orderId;
+export async function assertNoPendingPromotion(restaurantId:string,orderId:string){
+ const db=await getDb();
+ if((await db.get('meta',promotionJournalKey(restaurantId,orderId)))?.value)throw new Error('Hay una promoción sin confirmar. Revisa la cuenta antes de modificarla o cobrarla.');
+}

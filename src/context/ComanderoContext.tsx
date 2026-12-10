@@ -1,3 +1,4 @@
+import {reservePurchaseOperation,clearPurchaseOperation,type PurchaseJournalDb} from '../db/purchaseJournal';
 import { canKeepAppliedMenuOffer,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
 import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -20,6 +21,8 @@ import {
   cloudSyncPausedMetaKey,
   commitLocalMutation,
   reconcileLocalOrderOffer,
+  promotionJournalKey,
+  assertNoPendingPromotion,
   ensureSeededAndLoad,
   exportFullBackupJson,
   getDb,
@@ -1443,6 +1446,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const dstOrder = ordersRef.current.find((o) => o.id === dstTable.currentOrderId);
         if (!srcOrder || !dstOrder) return;
         if(srcOrder.appliedMenuOffer||dstOrder.appliedMenuOffer)throw new Error('Retira la promoción antes de unir cuentas.');
+        await assertNoPendingPromotion(srcOrder.restaurantId,srcOrder.id);await assertNoPendingPromotion(dstOrder.restaurantId,dstOrder.id);
         if (isTerminalOrderStatus(srcOrder.status) || isTerminalOrderStatus(dstOrder.status)) {
           throw new Error('No se pueden fusionar pedidos ya pagados o cancelados.');
         }
@@ -1869,6 +1873,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       const existing = ordersRef.current.find((o) => o.id === orderId);
       if (!existing) return;
+      await assertNoPendingPromotion(existing.restaurantId,existing.id);
       if (isTerminalOrderStatus(existing.status)) {
         throw new Error('Los pedidos pagados o cancelados son inmutables.');
       }
@@ -1943,15 +1948,22 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if(!stillCurrent()||!stored||stored.restaurantId!==cloudRestaurantId||stored.version!==expectedVersion||ops.some(op=>op.entityId===orderId||op.meta?.relatedOrderId===orderId||!!order.tableId&&(op.entityId===order.tableId||op.meta?.tableId===order.tableId||op.meta?.targetTableId===order.tableId))||issues.some(c=>c.entityId===orderId||c.entityId===order.tableId))throw new Error('La cuenta tiene cambios pendientes. Sincroniza antes de continuar.');
       const token=await user.getIdToken(),deviceId=await getOrCreateDeviceId();
       if(!stillCurrent())throw new Error('La sesión cambió.');
+      const journalKey=promotionJournalKey(cloudRestaurantId,orderId),journalDb=db as unknown as PurchaseJournalDb;
+      const pending={orderId,expectedVersion,operation};
+      const reservation=await reservePurchaseOperation(journalDb,journalKey,pending);
+      if(!reservation.ok)throw new Error('Existe una promoción pendiente de confirmar en esta cuenta.');
+      if(!stillCurrent())return;
       let response:Response;
       try{response=await fetch('/api/pro/menu-offers/change',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:session.generation,orderId,operation}),signal:AbortSignal.timeout(20000)});}catch{throw new Error('No se confirmó la operación. No repitas el cobro: actualiza la cuenta desde la nube.');}
       let data;
       try{data=await response.json();}catch{throw new Error('No se confirmó la respuesta. Actualiza la cuenta desde la nube antes de cobrar.');}
       if(!stillCurrent())return;
-      if(!response.ok||!data.ok)throw new Error(data.error||'No se confirmó la promoción.');
+      if(!response.ok||!data.ok){if([400,403,429].includes(response.status)||response.status===503&&data.error==='Aplicación de promociones aún no habilitada.')await clearPurchaseOperation(journalDb,journalKey,pending);throw new Error(data.error||'No se confirmó la promoción.');}
       const updated=await reconcileLocalOrderOffer({uid:user.uid,restaurantId:cloudRestaurantId,orderId,expectedVersion,response:data});
       if(!stillCurrent())return;
       if(!updated)throw new Error('El servidor confirmó la promoción, pero la cuenta local cambió. Revisa la sincronización antes de cobrar.');
+      await clearPurchaseOperation(journalDb,journalKey,pending);
+      if(!stillCurrent())return;
       // Listener may already have advanced the local snapshot; never regress the visible version.
       setOrders(prev=>{const current=prev.find(o=>o.id===orderId);if(!current||current.version>updated.version)return prev;const next=upsertById(prev,[updated]);ordersRef.current=next;return next;});
     }),[runWithOpLock,firebaseUser,cloudRestaurantId,entitlement,isOnline,effectiveCloudSyncEnabled,role,pendingEntityIds,conflicts]);
@@ -2076,6 +2088,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       const baseVer = draftBaseVersionRef.current.get(orderId) ?? existing.version;
+      await assertNoPendingPromotion(existing.restaurantId,existing.id);
       cancelPendingDraftTimer(orderId);
 
       const now = Date.now();
@@ -2190,6 +2203,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const src = ordersRef.current.find((o) => o.id === sourceOrderId);
         if (!src || isTerminalOrderStatus(src.status) || itemIds.length === 0) return null;
         if(src.appliedMenuOffer)throw new Error('Retira la promoción antes de dividir la cuenta.');
+        await assertNoPendingPromotion(src.restaurantId,src.id);
 
         if (src.paidAmount > 0 || src.payments.length > 0) {
           throw new Error(
@@ -2315,6 +2329,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         const existing = ordersRef.current.find((o) => o.id === orderId);
         if (!existing) throw new Error('Pedido no encontrado');
+        await assertNoPendingPromotion(existing.restaurantId,existing.id);
         if (isTerminalOrderStatus(existing.status)) {
           throw new Error('Este pedido ya está cerrado y no admite nuevos pagos directos.');
         }
