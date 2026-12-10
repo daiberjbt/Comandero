@@ -25,6 +25,8 @@ import {
   completePromotionRecovery,
   completeCheckoutSettlement,
   completeCheckoutRelease,
+  reserveCheckoutRelease,
+  readCheckoutRelease,
   readCheckoutSettlement,
   type CheckoutSettlementPayment,
   reserveOrderPromotion,
@@ -2002,7 +2004,10 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const current=()=>sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&restaurantIdRef.current===cloudRestaurantId&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
     const [token,deviceId,pending]=await Promise.all([user.getIdToken(),getOrCreateDeviceId(),readCheckoutSettlement(user.uid,cloudRestaurantId,orderId)]);
     if(!current()||pending)throw new Error('Existe un registro financiero pendiente o la sesión cambió. Revisa los pagos antes de liberar.');
-    const audit=await releaseCheckoutRecovery({restaurantId:cloudRestaurantId,orderId,deviceId,generation,ownerUid:user.uid,inspection,reason,noMoneyReceived},token,current);
+    if(!await reserveCheckoutRelease({uid:user.uid,restaurantId:cloudRestaurantId,orderId,inspection,reason,noMoneyReceived})||!current())throw new Error('No se pudo conservar la solicitud exacta de liberación. Revisa la reserva.');
+    const journal=await readCheckoutRelease(user.uid,cloudRestaurantId,orderId);
+    if(!journal||!current())throw new Error('La liberación requiere revisión.');
+    const audit=await releaseCheckoutRecovery({restaurantId:cloudRestaurantId,orderId,deviceId,generation,ownerUid:user.uid,inspection:journal.inspection,reason:journal.reason,noMoneyReceived:journal.noMoneyReceived},token,current);
     const order=await fetchPromotionRecoveryOrder(cloudRestaurantId,orderId);
     if(!current()||!await completeCheckoutRelease({uid:user.uid,audit,order})||!current())throw new Error('La liberación requiere conciliación local. No recibas dinero hasta verificar el estado.');
     await applyLocalDelta({orders:[order]});
