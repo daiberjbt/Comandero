@@ -207,6 +207,28 @@ async function run(){
  assert(recovered.filter(Boolean).length===1,'recovery did not commit exactly once');
  assert(!await readCheckoutRecovery(uid,restaurantId,orderId)&&!await readCheckoutSettlement(uid,restaurantId,orderId)&&!await readCheckoutAttempt(uid,restaurantId,orderId),'recovery journals not cleared atomically');
 
+
+ // Original cashier applies an owner's remote resolution without another sale.
+ const {completeOriginCheckout}=await import('../src/db/indexedDb');
+ const originOrder={...checkoutOrder,version:11};
+ await local.put('orders',originOrder);
+ const originAttempt={...protectedAttempt,orderVersion:11,attemptId:'originqa'};
+ assert(await reserveCheckoutAttempt(originAttempt),'origin fixture missing');
+ const originAudit={...releaseAudit,attemptId:originAttempt.attemptId,originalVersion:11,resolvedVersion:12,claimDeviceId:originAttempt.deviceId};
+ const originRelease={kind:'released' as const,audit:originAudit,order:{...originOrder,version:12}};
+ assert(!await completeOriginCheckout({attempt:originAttempt,resolution:{...originRelease,audit:{...originAudit,claimDeviceId:'wrong'}}}),'foreign device release accepted');
+ assert(await reserveCheckoutSettlement({attempt:originAttempt,authTimeSec:123,...settlement}),'origin payment journal missing');
+ assert(!await completeOriginCheckout({attempt:originAttempt,resolution:originRelease}),'origin release erased received-money journal');
+ const originReceipt={...recoveryReceipt,...originAttempt,settledVersion:12,recoveredBy:'ownerOther'};
+ const originPaid={...paidOrder,version:12,payments:paidOrder.payments.map(p=>({...p,cashierId:'ownerOther'}))};
+ const originResolved={kind:'settled' as const,receipt:originReceipt,order:originPaid,cash:{...cash,version:4},table:null};
+ assert(!await completeOriginCheckout({attempt:originAttempt,resolution:{...originResolved,receipt:{...originReceipt,digest:'wrong'}}}),'bad origin digest accepted');
+ assert(!await completeOriginCheckout({attempt:originAttempt,resolution:{...originResolved,order:{...originPaid,payments:originPaid.payments.map(p=>({...p,receivedAmount:3000}))}}}),'changed original payment accepted');
+ assert(!!await readCheckoutSettlement(uid,restaurantId,orderId),'failed origin reconciliation erased financial journal');
+ const originResults=await Promise.all([completeOriginCheckout({attempt:originAttempt,resolution:originResolved}),completeOriginCheckout({attempt:originAttempt,resolution:originResolved})]);
+ assert(originResults.filter(Boolean).length===1,'origin reconciliation did not commit exactly once');
+ assert(!await readCheckoutAttempt(uid,restaurantId,orderId)&&!await readCheckoutSettlement(uid,restaurantId,orderId),'origin journals not cleared atomically');
+
  local.close();document.body.textContent='PASS';
 }
 run().catch(e=>{document.body.textContent='FAIL: '+String(e);});
