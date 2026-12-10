@@ -207,7 +207,7 @@ function ComanderoAppShell() {
       setConflictModalOpen={setConflictOpen}
       hasActiveOperation={hasActiveOperation}
     >
-      {qrSignal.unread&&effectiveTab!=='orders'&&<button type="button" className="w-full mb-3 rounded-xl bg-[#FFD768] text-[#1E1B18] p-3 text-sm font-semibold text-left" onClick={()=>{qrSignal.acknowledge();handleTabChange('orders');}}>Nueva solicitud de menú QR · Ver pedidos</button>}
+      {qrSignal.unread&&effectiveTab!=='orders'&&<button type="button" className="w-full mb-3 rounded-xl bg-[#FFD768] text-[#1E1B18] p-3 text-sm font-semibold text-left" onClick={()=>{qrSignal.acknowledge();handleTabChange('orders');}}>Nueva solicitud de mesa · Ver pedidos</button>}
       <Suspense fallback={<ModuleLoadingFallback />}>
         {effectiveTab === 'tables' && (
           <FloorPlanView

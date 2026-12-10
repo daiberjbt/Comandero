@@ -16,6 +16,7 @@ export function registerPublicMenuRoutes(app:Express,deps:Dependencies){
  const globalLimit=createSlidingWindowRateLimiter(180,60000,1);
  const perToken=createSlidingWindowRateLimiter(40,60000,3000);
  const orderLimit=createSlidingWindowRateLimiter(8,60000,3000);
+ const callLimit=createSlidingWindowRateLimiter(4,60000,3000);
  const inboxLimit=createSlidingWindowRateLimiter(180,60000,3000);
  const adminLimit=createSlidingWindowRateLimiter(40,60000,3000);
  const limited=(res:Response,limit:{allowed:boolean;retryAfterSec:number})=>{if(limit.allowed)return false;res.setHeader('Retry-After',String(limit.retryAfterSec));res.status(429).json({ok:false,error:'Demasiadas solicitudes. Intenta nuevamente.'});return true;};
@@ -43,7 +44,7 @@ export function registerPublicMenuRoutes(app:Express,deps:Dependencies){
   if(!restaurant||restaurant.id!==link.restaurantId||!table||table.id!==link.tableId||table.restaurantId!==link.restaurantId||table.deleted||table.kind!=='table'||table.status==='out_of_service')return unavailable(res);
   const products=await repo.products(link.restaurantId);
   const ordering=await repo.ordering?.(link.restaurantId)===true;
-  return res.json({ok:true,menu:projectPublicMenu(restaurant,table,products,ordering&&typeof table.currentOrderId==='string'&&validId(table.currentOrderId)&&['occupied','preparing','ready'].includes(table.status))});
+  return res.json({ok:true,menu:{...projectPublicMenu(restaurant,table,products,ordering&&typeof table.currentOrderId==='string'&&validId(table.currentOrderId)&&['occupied','preparing','ready'].includes(table.status)),orderingConfigured:ordering}});
  }));
  app.post('/api/qr-menu/config',safe(async(req,res)=>{
   const {restaurantId,enabled}=req.body??{};
@@ -64,6 +65,16 @@ export function registerPublicMenuRoutes(app:Express,deps:Dependencies){
   const result=await repo.submit(link,requestId,lines);
   if(result==='invalid')return res.status(409).json({ok:false,error:'El menú cambió. Actualiza y revisa tu pedido.'});
   if(result==='unavailable')return res.status(409).json({ok:false,error:'No se puede enviar el pedido ahora. Consulta con el mesero o vuelve a intentar.'});
+  return res.json({ok:true});
+ }));
+ app.post('/api/qr-menu/call',safe(async(req,res)=>{
+  const token=req.body?.token;
+  if(typeof token!=='string'||!qrTokenPattern.test(token))return unavailable(res);
+  if(limited(res,globalLimit('global'))||limited(res,callLimit(token)))return;
+  const repo=deps.repository(),link=await repo.resolve(token);
+  if(!link||!repo.callWaiter||!hasPublicMenuPro(await deps.billing(link.restaurantId)))return unavailable(res);
+  const result=await repo.callWaiter(link);
+  if(result==='unavailable')return unavailable(res);
   return res.json({ok:true});
  }));
  app.post('/api/qr-menu/inbox',safe(async(req,res)=>{
