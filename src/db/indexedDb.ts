@@ -807,3 +807,38 @@ export async function reserveOrderPromotion(params:{uid:string;restaurantId:stri
  if(boundAccountScope()!==params.uid||!order||order.restaurantId!==params.restaurantId||order.version!==params.expectedVersion||order.paidAmount!==0||order.payments.length||['paid','cancelled'].includes(order.status)||journal||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId??'')||ids.has(o.meta?.tableId??'')||ids.has(o.meta?.targetTableId??''))||conflicts.some(c=>ids.has(c.entityId))){await tx.done;return false;}
  await tx.objectStore('meta').put({key,value:params.pending});await tx.done;return true;
 }
+
+
+// A checkout attempt must be durable before requesting authorization. A lost
+// response is ambiguous: retain the exact attempt, never generate a replacement.
+export interface CheckoutAttempt {
+ uid:string; restaurantId:string; orderId:string; orderVersion:number;
+ cashSessionId:string; deviceId:string; generation:number; attemptId:string;
+}
+export const checkoutAttemptKey=(restaurantId:string,orderId:string)=>'checkoutPending::'+restaurantId+'::'+orderId;
+const validCheckoutAttempt=(a:CheckoutAttempt)=>[a.uid,a.restaurantId,a.orderId,a.cashSessionId,a.deviceId,a.attemptId].every(v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(v))&&Number.isSafeInteger(a.orderVersion)&&a.orderVersion>0&&Number.isSafeInteger(a.generation)&&a.generation>0;
+const sameCheckoutAttempt=(a:CheckoutAttempt,b:CheckoutAttempt)=>a.uid===b.uid&&a.restaurantId===b.restaurantId&&a.orderId===b.orderId&&a.orderVersion===b.orderVersion&&a.cashSessionId===b.cashSessionId&&a.deviceId===b.deviceId&&a.generation===b.generation&&a.attemptId===b.attemptId;
+export async function reserveCheckoutAttempt(input:CheckoutAttempt):Promise<boolean>{
+ if(!validCheckoutAttempt(input)||boundAccountScope()!==input.uid)return false;
+ const db=await getDb();if(boundAccountScope()!==input.uid)return false;
+ const tx=db.transaction(['orders','cashSessions','meta','outbox','conflicts'],'readwrite');
+ const key=checkoutAttemptKey(input.restaurantId,input.orderId),tenant=makeTenantKey(input.restaurantId,input.uid);
+ const [order,cash,journal,promotion,ops,conflicts]=await Promise.all([
+  tx.objectStore('orders').get(input.orderId),tx.objectStore('cashSessions').get(input.cashSessionId),tx.objectStore('meta').get(key),tx.objectStore('meta').get(promotionJournalKey(input.restaurantId,input.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenant),tx.objectStore('conflicts').index('by-tenant').getAll(tenant)]);
+ if(boundAccountScope()!==input.uid){await tx.done;return false;}
+ if(journal){const saved=journal.value as CheckoutAttempt;await tx.done;return !!saved&&validCheckoutAttempt(saved)&&sameCheckoutAttempt(saved,input);}
+ const ids=new Set([input.orderId,input.cashSessionId,order?.tableId].filter(Boolean));
+ if(!order||order.restaurantId!==input.restaurantId||order.version!==input.orderVersion||!order.appliedMenuOffer||!['open','delivered'].includes(order.status)||order.total<=order.paidAmount||!cash||cash.restaurantId!==input.restaurantId||cash.status!=='open'||promotion||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId)||ids.has(o.meta?.tableId)||ids.has(o.meta?.targetTableId))||conflicts.some(c=>ids.has(c.entityId))){await tx.done;return false;}
+ await tx.objectStore('meta').put({key,value:{...input}});await tx.done;return true;
+}
+export async function readCheckoutAttempt(uid:string,restaurantId:string,orderId:string):Promise<CheckoutAttempt|null>{
+ if(boundAccountScope()!==uid)return null;
+ const db=await getDb();if(boundAccountScope()!==uid)return null;
+ const record=await db.get('meta',checkoutAttemptKey(restaurantId,orderId));
+ if(boundAccountScope()!==uid||!record)return null;
+ const saved=record.value as CheckoutAttempt;
+ if(!saved||!validCheckoutAttempt(saved)||saved.uid!==uid||saved.restaurantId!==restaurantId||saved.orderId!==orderId)throw new Error('Existe una reserva de cobro que requiere revisión.');
+ return saved;
+}
+// Deliberately no generic clear helper: only a future authoritative settlement
+// or audited recovery transaction may remove this journal.
