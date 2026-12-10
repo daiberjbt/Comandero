@@ -125,6 +125,25 @@ async function run(){
  assert((await submitCheckoutSettlement(authorized,settlement,'qa',()=>true,123,sendReceipt())).digest===digest,'valid receipt rejected');
  assert(!!await readCheckoutSettlement(uid,restaurantId,orderId)&&!!await readCheckoutAttempt(uid,restaurantId,orderId),'receipt alone cleared journal');
 
+
+ const {completeCheckoutSettlement}=await import('../src/db/indexedDb');
+ const paidOrder={...checkoutOrder,status:'paid' as const,version:7,total:1100,paidAmount:1100,tip:100,payments:[{...settlement.payments[0],methodName:'Efectivo',changeAmount:900,tipAmount:100,paidAtMs:1,cashierId:uid,cashierName:'QA'}]};
+ const cash={...await local.get('cashSessions','cash1'),id:'cash1',restaurantId,status:'open',version:2,totalSales:1100,expectedCash:1100,appliedPaymentIds:['pay1']} as import('../src/types/models').CashSession;
+ const input={journal,receipt,order:paidOrder,cash,table:null};
+ assert(!await completeCheckoutSettlement({...input,cash:{...cash,appliedPaymentIds:[]}}),'missing cash payment accepted');
+ assert(!await completeCheckoutSettlement({...input,order:{...paidOrder,paidAmount:1000}}),'incorrect order balance accepted');
+ assert(!await completeCheckoutSettlement({...input,order:{...paidOrder,payments:[{...paidOrder.payments[0],receivedAmount:1000}]}}),'incorrect received amount accepted');
+ assert(!await completeCheckoutSettlement({...input,receipt:{...receipt,digest:'bad'}}),'incorrect digest accepted');
+ await local.put('cashSessions',{...cash,version:3});
+ assert(!await completeCheckoutSettlement(input),'newer local cash overwritten');
+ await local.put('cashSessions',{...cash,version:1,totalSales:0,expectedCash:0,appliedPaymentIds:[]});
+ assert(!!await readCheckoutSettlement(uid,restaurantId,orderId),'failed reconciliation erased journal');
+ const reconciled=await Promise.all([completeCheckoutSettlement(input),completeCheckoutSettlement(input)]);
+ assert(reconciled.filter(Boolean).length===1,'reconciliation did not commit exactly once');
+ assert((await local.get('orders',orderId))?.status==='paid','paid order not persisted');
+ assert((await local.get('cashSessions','cash1'))?.totalSales===1100,'cash not reconciled');
+ assert(!await readCheckoutSettlement(uid,restaurantId,orderId)&&!await readCheckoutAttempt(uid,restaurantId,orderId),'journals not cleared atomically');
+
  local.close();document.body.textContent='PASS';
 }
 run().catch(e=>{document.body.textContent='FAIL: '+String(e);});
