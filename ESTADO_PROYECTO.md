@@ -2,7 +2,7 @@
 Actualizado: 2026-12-10.
 ## Producción
 - Render: https://comandero-7r25.onrender.com
-- Último despliegue verificado live: dep-dcdbvh2vcj2c73ajqi5g; main 2648807559f6c7b5365ff355c85f2dbde6552973.
+- Último despliegue verificado live: dep-dcddvul6e07s73f94qq0; main ec2076259487f970a95e0c6381290dddea9becfa (PR #6 fusionada; mismo árbol que 5dddb503 aprobado). Compras y proveedores publicado; pendiente validación funcional con restaurante real.
 - Sistema principal offline-first, administración de equipo/delegado, sincronización Pro, menú QR, pedidos del cliente, llamada al mesero: implementados. Usuario confirmó funcionamiento QR.
 - No repetir desarrollo de esas funciones. Pulido visual del QR pospuesto.
 ## Desarrollo activo
@@ -28,3 +28,15 @@ Funciones avanzadas Pro vigente, preservar diseño y offline principal, minimiza
 - 250aa80: QA falló TS2352 por fixture de UserSession sin issuedAtMs; contenedor aprobado. Corregido fixture con fecha de emisión realista. Extraído diario IndexedDB a módulo compartido y añadida prueba Chrome aislada (reapertura, aislamiento por restaurante, reserva simultánea, confirmación tardía). QA pendiente; prueba no equivale a E2E de interfaz completa. Sin cambios en producción.
 
 - 1cda07b: quality y firestore-rules aprobados, contenedor aprobado; purchase-browser falló sin resultado (DOM permaneció RUNNING, no excepción registrada), probable carrera de tiempo virtual frente a I/O IndexedDB. Sustituida captura DOM por espera de resultado real vía Chrome DevTools Protocol local con límite 30 s, sin dependencias nuevas. QA pendiente; no fusionar si falla.
+
+- 5dddb503: TODAS las validaciones aprobadas, QA 48600525181 (incluido navegador IndexedDB) y container 48600525206. GitHub falla al marcar PR #5 listo también desde app del propietario; rama release/pro-purchase-ledger creada con SHA idéntico, creación de nueva PR falló. No se fusionó ni desplegó. No modificar main directamente.
+## Gastos y rentabilidad
+- Rama feature/pro-expenses-ledger, PR #7 borrador, basada en 5dddb503 validado y publicado por PR #6. a63a85db aprobó QA 48603355767 y container 48603355917. Dominio puro de gastos por mes, categorías, alta idempotente y anulación conservando historial. Resultado operativo estimado excluye impuestos y propinas; exige costo de ventas ingresado y confirmación de historial; salidas de caja separadas para no duplicar. Sin nuevas lecturas ni dependencias en esta etapa. Pendiente repositorio privado Pro, autorización, interfaz, respaldo, pruebas. No presentar estimación como utilidad neta contable.
+
+- Gastos: repositorio REST privado mensual _proExpenseLedger/{restaurant}/months/{month}, 1 lectura por consulta y 2 lecturas + commit por alta normal (sin autorización), CAS con versión de facturación Pro, límites 1000 registros/750 KB por mes, anulación solo propietario conservando registro, sin tocar caja. Ruta HTTP autenticada y limitada, propietario puede consultar tras vencimiento. Pruebas emulator de concurrencia, repetición, vencimiento, aislamiento y conteo de solicitudes; prueba reglas de denegación directa. Pendiente ejecución QA, pruebas HTTP de roles, interfaz y respaldos. No desplegar gastos aún.
+
+- 13256d3: QA 48604705938 y container 48604705670 aprobados. Interfaz Gastos y rentabilidad añadida a Reportes (lazy), con filtro mensual, altas/anulación propietario, exportación mensual, diario IndexedDB reutilizado con clave independiente por cuenta/restaurante, indicadores sobre historial local y simulación de costo de ventas no persistida. No duplicar salidas de caja. Pendiente pruebas UI/HTTP, restauración, comprobación de cobertura del histórico y ajustes antes de publicación. Producción compras sigue live.
+
+- aa1c5a2: QA 48607560731 y contenedor 48607560721 aprobados. Restauración mensual de gastos añadida: solo dueño Pro, ruta específica 1 MB, archivo máximo 900 KB, validación de restaurante/mes, incorporación solo de faltantes, anulación existente nunca revertida, conflicto rechaza lote entero, CAS. Diario reutilizado; confirmación de rentabilidad se reinicia al actualizar. Pruebas unitarias y emulator nuevas pendientes. Pendiente pruebas HTTP roles, cobertura de ventas/ajustes y verificación final. Producción sin cambios.
+
+- 2d63d424: contenedor aprobado, QA falló por endpoint Chrome DevTools no disponible (no fallo de dominio). Corregido inicio Chrome con puerto dinámico y diagnóstico de logs, mayor espera. Añadidas pruebas HTTP de dueño/delegado/mesero/otro restaurante/sesión revocada, restauración/anulación dueño y vencimiento. Ajustes netos de ventas manuales explícitos (devoluciones/descuentos posteriores sin impuestos/propina), exigidos para estimación de margen, sin lecturas por pedido. No automatizar ajustes sin índice mensual y auditoría; limitación visible. Pendiente nueva QA, comprobación de historial y publicación.
