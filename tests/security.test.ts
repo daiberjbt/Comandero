@@ -621,7 +621,7 @@ test('promotion recovery requires original signed permission and active session;
  const server=await startTestServer({licensingStorePath,verifyIdTokenFn:async token=>users.includes(token)?{uid:token,emailVerified:true,authTimeSec}:null,
  fetchMembershipFn:async(rest,uid)=>rest!==r?null:{status:'active',role:uid==='cashier'?'cajero':uid==='waiter'?'mesero':'admin'},
  fetchRestaurantOwnerFn:async rest=>rest===r?'owner':'',
- menuOfferRepository:{list:async()=>[],quote:async()=>({status:'invalid' as const}),mutate:async()=>({status:'invalid' as const}),canAuthorizeRemoval:async()=>{removalChecks++;return true;},changeOrderOffer:async()=>{changes++;return {status:'expired' as const};},recoverOrderOffer:async()=>{recoveries++;return {status:'ok' as const,outcome:'fenced' as const,version:2,order};}}});
+ menuOfferRepository:{acquireCheckoutClaim:async()=>({status:'forbidden' as const}),list:async()=>[],quote:async()=>({status:'invalid' as const}),mutate:async()=>({status:'invalid' as const}),canAuthorizeRemoval:async()=>{removalChecks++;return true;},changeOrderOffer:async()=>{changes++;return {status:'expired' as const};},recoverOrderOffer:async()=>{recoveries++;return {status:'ok' as const,outcome:'fenced' as const,version:2,order};}}});
  try{
   const operation={kind:'remove',expectedVersion:1};
   const permit=(uid:string)=>issuePromotionRecoveryPermit(secret,uid,r,'ord1',operation);
