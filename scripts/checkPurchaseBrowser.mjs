@@ -1,10 +1,11 @@
 // Use real elapsed time rather than virtual-time-budget, which can expire before IndexedDB I/O.
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
-const endpoint='http://127.0.0.1:19222';
+let endpoint='';
 let target;
-for(let i=0;i<100;i++){
- try{const response=await fetch(endpoint+'/json/list');if(response.ok){target=(await response.json()).find(t=>t.type==='page');if(target)break;}}catch{}
+for(let i=0;i<200;i++){
+ try{const port=(await readFile('/tmp/purchase-journal-chrome/DevToolsActivePort','utf8')).split('\n')[0];if(!/^\d+$/.test(port))throw new Error('No port');endpoint='http://127.0.0.1:'+port;const response=await fetch(endpoint+'/json/list');if(response.ok){target=(await response.json()).find(t=>t.type==='page');if(target)break;}}catch{}
  await delay(200);
 }
 assert.ok(target?.webSocketDebuggerUrl,'Chrome debugging endpoint unavailable');

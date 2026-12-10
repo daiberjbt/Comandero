@@ -966,3 +966,14 @@ test('purchase ledger is inaccessible to all direct client roles',{skip:SKIP_MSG
  const anon=testEnv.unauthenticatedContext().firestore();
  await assertFails(getDoc(doc(anon,'_proPurchaseLedger','rest_1')));
 });
+
+test('expense ledger is inaccessible to direct client roles',{skip:SKIP_MSG},async()=>{
+ if(!testEnv)throw new Error('Missing emulator');
+ await testEnv.withSecurityRulesDisabled(async ctx=>{await setDoc(doc(ctx.firestore(),'_proExpenseLedger','rest_1','months','2026-12'),{payload:'private'});});
+ for(const uid of ['u_admin','u_waiter','u_platform','u_r2_admin']){
+  const db=verifiedCtx(uid).firestore(),ref=doc(db,'_proExpenseLedger','rest_1','months','2026-12');
+  await assertFails(getDoc(ref));await assertFails(setDoc(ref,{payload:'tampered'}));await assertFails(deleteDoc(ref));
+  await assertFails(getDocs(collection(db,'_proExpenseLedger','rest_1','months')));
+ }
+ await assertFails(getDoc(doc(testEnv.unauthenticatedContext().firestore(),'_proExpenseLedger','rest_1','months','2026-12')));
+});
