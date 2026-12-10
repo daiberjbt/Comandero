@@ -1,4 +1,4 @@
-import {authorizeCheckoutAttempt,submitCheckoutSettlement,inspectCheckoutRecovery,releaseCheckoutRecovery,submitCheckoutRecovery,type CheckoutRecoveryInspection,type CheckoutClaim} from '../services/checkoutClaimClient';
+import {authorizeCheckoutAttempt,submitCheckoutSettlement,inspectCheckoutRecovery,releaseCheckoutRecovery,submitCheckoutRecovery,fetchOwnerRecoverySnapshots,matchesCheckoutRecovery,type CheckoutRecoveryInspection,type CheckoutClaim} from '../services/checkoutClaimClient';
 import {clearPurchaseOperation,type PurchaseJournalDb} from '../db/purchaseJournal';
 import { canKeepAppliedMenuOffer,promotionalPaymentTotals,canApplyPromotionAtCheckout,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
 import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
@@ -87,6 +87,8 @@ import {
   fetchPromotionRecoveryOrder,
   fetchCheckoutReconciliation,
   mapFirestoreOrder,
+  mapFirestoreTable,
+  mapFirestoreCashSession,
   fetchIsPlatformAdmin,
   fetchOrderAdjustments,
   fetchRestaurantDevices,
@@ -2011,7 +2013,9 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const journal=await readCheckoutRelease(user.uid,cloudRestaurantId,orderId);
     if(!journal||!current())throw new Error('La liberación requiere revisión.');
     const audit=await releaseCheckoutRecovery({restaurantId:cloudRestaurantId,orderId,deviceId,generation,ownerUid:user.uid,inspection:journal.inspection,reason:journal.reason,noMoneyReceived:journal.noMoneyReceived},token,current);
-    const order=await fetchPromotionRecoveryOrder(cloudRestaurantId,orderId);
+    const remote=await fetchOwnerRecoverySnapshots({restaurantId:cloudRestaurantId,orderId,deviceId,generation,attemptId:audit.attemptId,kind:'released'},token,current);
+    if(remote.kind!=='released'||remote.audit.attemptId!==audit.attemptId||remote.audit.originalVersion!==audit.originalVersion||remote.audit.resolvedVersion!==audit.resolvedVersion||remote.audit.ownerUid!==audit.ownerUid||remote.audit.reason!==audit.reason||remote.audit.resolvedAtMs!==audit.resolvedAtMs||remote.audit.previousPaidAmount!==audit.previousPaidAmount||remote.audit.cashSessionId!==audit.cashSessionId||remote.audit.claimedBy!==audit.claimedBy)throw new Error('La auditoría remota no coincide.');
+    const order=mapFirestoreOrder(remote.order);
     if(!current()||!await completeCheckoutRelease({uid:user.uid,audit,order})||!current())throw new Error('La liberación requiere conciliación local. No recibas dinero hasta verificar el estado.');
     await applyLocalDelta({orders:[order]});
     return order;
@@ -2027,7 +2031,9 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const receipt=await submitCheckoutRecovery({uid:user.uid,restaurantId:cloudRestaurantId,orderId,inspection,reason,moneyReceived,tip:payment.tip,payments:payment.payments},{deviceId,generation,authTimeSec},token.token,current);
     const journal=await readCheckoutRecovery(user.uid,cloudRestaurantId,orderId);
     if(!journal||!current())throw new Error('El cobro requiere conciliación. No recibas dinero nuevamente.');
-    const snapshots=await fetchCheckoutReconciliation(cloudRestaurantId,orderId,inspection.cashSessionId);
+    const remote=await fetchOwnerRecoverySnapshots({restaurantId:cloudRestaurantId,orderId,deviceId,generation,attemptId:receipt.attemptId,kind:'settled'},token.token,current);
+    if(remote.kind!=='settled'||!await matchesCheckoutRecovery(journal,remote.receipt)||remote.receipt.digest!==receipt.digest||remote.receipt.settledAtMs!==receipt.settledAtMs||remote.receipt.authTimeSec!==receipt.authTimeSec||remote.receipt.deviceId!==receipt.deviceId||remote.receipt.generation!==receipt.generation)throw new Error('El comprobante remoto no coincide.');
+    const snapshots={order:mapFirestoreOrder(remote.order),cash:mapFirestoreCashSession(remote.cash),table:remote.table?mapFirestoreTable(remote.table):null};
     if(!current()||!await completeCheckoutRecovery({journal,receipt,...snapshots})||!current())throw new Error('La recuperación requiere conciliación local. No repitas el cobro.');
     await applyLocalDelta({orders:[snapshots.order],cashSessions:[snapshots.cash],...(snapshots.table?{tables:[snapshots.table]}:{})});
     return snapshots.order;
