@@ -64,3 +64,22 @@ export async function submitCheckoutSettlement(claim:CheckoutClaim,payment:{tip:
  if(!saved||JSON.stringify(saved)!==JSON.stringify(journal)||!isCurrent())throw fail();
  return result.receipt as CheckoutSettlementReceipt;
 }
+
+
+export type CheckoutRecoveryInspection=
+ |{outcome:'pending_review';attemptId:string;orderVersion:number;cashSessionId:string;claimedBy:string;createdAtMs:number;paidAmount:number;total:number}
+ |{outcome:'settled';attemptId:string;orderVersion:number;paidAmount:number;paymentIds:string[]}
+ |{outcome:'unconfirmed';orderVersion:number;paidAmount:number};
+export async function inspectCheckoutRecovery(input:{restaurantId:string;orderId:string;deviceId:string;generation:number},token:string,isCurrent:()=>boolean,request:typeof fetch=fetch):Promise<CheckoutRecoveryInspection>{
+ const fail=()=>new Error('No se pudo verificar el cobro. No recibas ni repitas el pago.');
+ if(!token||!isCurrent())throw fail();
+ let response:Response,data:any;
+ try{response=await request('/api/pro/menu-offers/checkout-recovery',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({...input,action:'inspect'}),signal:AbortSignal.timeout(20000)});data=await response.json();}catch{throw fail();}
+ const id=(v:unknown)=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(v);
+ const nonnegative=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
+ if(!isCurrent()||!response.ok||data?.ok!==true||data.status!=='ok'||!Number.isSafeInteger(data.orderVersion)||data.orderVersion<1||!nonnegative(data.paidAmount))throw fail();
+ if(data.outcome==='pending_review'&&[data.attemptId,data.cashSessionId,data.claimedBy].every(id)&&nonnegative(data.createdAtMs)&&nonnegative(data.total)&&data.total>data.paidAmount)return {outcome:data.outcome,attemptId:data.attemptId,orderVersion:data.orderVersion,cashSessionId:data.cashSessionId,claimedBy:data.claimedBy,createdAtMs:data.createdAtMs,paidAmount:data.paidAmount,total:data.total};
+ if(data.outcome==='settled'&&id(data.attemptId)&&Array.isArray(data.paymentIds)&&data.paymentIds.length>0&&data.paymentIds.every(id))return {outcome:data.outcome,attemptId:data.attemptId,orderVersion:data.orderVersion,paidAmount:data.paidAmount,paymentIds:data.paymentIds};
+ if(data.outcome==='unconfirmed')return {outcome:data.outcome,orderVersion:data.orderVersion,paidAmount:data.paidAmount};
+ throw fail();
+}
