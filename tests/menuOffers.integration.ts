@@ -163,6 +163,17 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  const tableOffer=await a.changeOrderOffer(r,tableOrderId,{kind:'apply',quote:tableQuote.quote});if(tableOffer.status!=='ok')throw new Error('Missing table offer');
  const tableAttempt={...winner,orderId:tableOrderId,orderVersion:tableOffer.version,attemptId:'tableattempt'};
  assert.equal((await a.acquireCheckoutClaim(tableAttempt,winnerSession)).status,'ok');
+ const lockPath='_proCheckoutClaims/'+r+'/cashLocks/cash1';
+ const lockFields=(await (await get(lockPath)).json()).fields;
+ assert.deepEqual(lockFields.orderIds.arrayValue.values.map((x:any)=>x.stringValue),[tableOrderId]);
+ // A second active claim in the same shift must survive settlement of the first.
+ const secondId='ord_second';
+ await put('restaurants/'+r+'/orders/'+secondId,{...fullOrder,id:secondId,orderType:'direct'});
+ const secondQuote=await a.quote(r,secondId,'lunch');if(secondQuote.status!=='ok')throw new Error('Missing second quote');
+ const secondOffer=await a.changeOrderOffer(r,secondId,{kind:'apply',quote:secondQuote.quote});if(secondOffer.status!=='ok')throw new Error('Missing second offer');
+ const secondAttempt={...winner,orderId:secondId,orderVersion:secondOffer.version,attemptId:'secondattempt'};
+ assert.equal((await a.acquireCheckoutClaim(secondAttempt,winnerSession)).status,'ok');
+
  const tablePayment={tip:0,payments:[{paymentId:'tablepayment',methodId:'cash',amount:tableOffer.totals.total,receivedAmount:tableOffer.totals.total}]};
  await put('restaurants/'+r+'/tables/'+tableId,{id:tableId,restaurantId:r,currentOrderId:'different',status:'occupied',deleted:false,version:2});
  assert.equal((await a.settleCheckoutClaim(tableAttempt,winnerSession,tablePayment)).status,'invalid');
@@ -177,6 +188,13 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  assert.equal((await (await get('restaurants/'+r+'/cashSessions/cash1')).json()).fields.totalSales.integerValue,String(claimApplied.totals.total+tableOffer.totals.total));
  assert.equal((await get('_proCheckoutClaims/'+r+'/orders/'+tableOrderId)).status,404);
  assert.ok((await get('_proCheckoutReceipts/'+r+'/orders/'+tableOrderId)).ok);
+
+ const remainingLock=(await (await get(lockPath)).json()).fields;
+ assert.deepEqual(remainingLock.orderIds.arrayValue.values.map((x:any)=>x.stringValue),[secondId]);
+ const secondPayment={tip:0,payments:[{paymentId:'secondpayment',methodId:'cash',amount:secondOffer.totals.total,receivedAmount:secondOffer.totals.total}]};
+ assert.equal((await a.settleCheckoutClaim(secondAttempt,winnerSession,secondPayment)).status,'ok');
+ assert.equal((await get(lockPath)).status,404);
+
 
 
 
