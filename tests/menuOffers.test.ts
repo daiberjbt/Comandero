@@ -150,3 +150,12 @@ test('stale promotional payment is a conflict before any remote cash update',asy
  assert.ok(conflict.conflictReason);assert.deepEqual(conflict.resolved,remote);
  assert.equal(mergeOrderRecords(local,{...local,version:4},0,0,2,'admin').conflictReason,null);
 });
+
+test('promotional checkout rejects missing/closed cash, moved or freed tables before financial writes',async()=>{
+ const {promotionalCheckoutConflict}=await import('../src/utils/menuOffers');
+ const valid={orderId:'o1',localTableId:'t1',remoteTableId:'t1',cashSessionId:'c1',cashExists:true,cashOpen:true,releaseTableId:'t1',tableExists:true,tableOrderId:'o1'};
+ assert.equal(promotionalCheckoutConflict(valid),'');
+ for(const patch of [{cashExists:false},{cashOpen:false},{remoteTableId:'t2'},{tableExists:false},{tableOrderId:'o2'},{tableOrderId:undefined},{releaseTableId:'t2'}])assert.ok(promotionalCheckoutConflict({...valid,...patch}));
+ assert.equal(promotionalCheckoutConflict({...valid,releaseTableId:undefined,tableExists:false,tableOrderId:undefined}),'');
+ assert.equal(promotionalCheckoutConflict({orderId:'o1',cashExists:false,cashOpen:false,tableExists:false}),'');
+});

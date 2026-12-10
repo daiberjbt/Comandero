@@ -1,4 +1,4 @@
-import { parseAppliedMenuOffer } from '../utils/menuOffers';
+import { parseAppliedMenuOffer,promotionalCheckoutConflict } from '../utils/menuOffers';
 import {
   collection,
   deleteField,
@@ -2091,9 +2091,7 @@ async function syncSingleOutboxOp(
       // A promotional payment must not silently close an order while losing its
       // associated cash shift or releasing a table moved to another order.
       if(local.appliedMenuOffer&&op.meta?.kind==='payment_atomic'){
-        const problem=cashSessionId&&!cashSnap?.exists()?'La caja asociada ya no existe.':
-          releaseTableId&&(!tableSnap?.exists()||!!tableSnap.data()?.currentOrderId&&tableSnap.data()?.currentOrderId!==local.id)?'La mesa cambió o ya no existe.':
-          remoteOrderSnapshot&&remoteOrderSnapshot.tableId!==local.tableId?'El pedido fue transferido a otra mesa.':'';
+        const problem=promotionalCheckoutConflict({orderId:local.id,localTableId:local.tableId,remoteTableId:remoteOrderSnapshot?.tableId,cashSessionId,cashExists:!!cashSnap?.exists(),cashOpen:cashSnap?.data()?.status==='open',releaseTableId,tableExists:!!tableSnap?.exists(),tableOrderId:tableSnap?.data()?.currentOrderId});
         if(problem)return {status:'conflict',remoteOrder:remoteOrderSnapshot??local,conflict:{id:generateLocalId('conf'),restaurantId,uid,tenantKey,entityType:'order',entityId:local.id,title:'Cobro promocional pendiente de conciliación',description:problem+' Verifica el dinero recibido antes de volver a cobrar.',localSnapshot:local,remoteSnapshot:remoteOrderSnapshot??local,createdAtMs:Date.now()}};
       }
       let updatedCashSession: CashSession | undefined;
@@ -2125,7 +2123,7 @@ async function syncSingleOutboxOp(
         }
         const appliedResult = applyPaymentsToCashSessionIdempotent(
           remoteSession,
-          finalOrder.payments,
+          local.appliedMenuOffer?finalOrder.payments.filter(p=>op.meta?.paymentIds?.includes(p.paymentId)):finalOrder.payments,
           cashMethodIds
         );
         if (appliedResult.appliedCount > 0) {

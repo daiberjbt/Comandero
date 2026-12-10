@@ -182,3 +182,11 @@ export function promotionalPaymentTotals(order:import('../types/models').OrderRe
  if(!order.appliedMenuOffer||!canKeepAppliedMenuOffer(order.appliedMenuOffer,order.items,order.discount)||!integer(tip,0,100000000)||!integer(order.subtotal,0,500000000)||!integer(order.discount,1,order.subtotal)||!integer(order.tax,0,order.subtotal)||!integer(order.ivaTax,0,order.tax)||!integer(order.incTax,0,order.tax)||order.ivaTax+order.incTax!==order.tax||order.total!==order.subtotal-order.discount+order.tax+order.tip)throw new Error('Los valores de la promoción no coinciden con la cuenta.');
  return {subtotal:order.subtotal,discount:order.discount,ivaTax:order.ivaTax,incTax:order.incTax,tax:order.tax,tip,total:order.subtotal-order.discount+order.tax+tip};
 }
+
+/** Validate coupled checkout documents before ANY transaction writes. */
+export function promotionalCheckoutConflict(input:{orderId:string;localTableId?:string;remoteTableId?:string;cashSessionId?:string;cashExists:boolean;cashOpen:boolean;releaseTableId?:string;tableExists:boolean;tableOrderId?:string}):string{
+ if(input.cashSessionId&&(!input.cashExists||!input.cashOpen))return 'La caja asociada no existe o ya está cerrada.';
+ if(input.remoteTableId!==input.localTableId)return 'El pedido fue transferido a otra mesa.';
+ if(input.releaseTableId&&(!input.tableExists||input.releaseTableId!==input.localTableId||input.tableOrderId!==input.orderId))return 'La mesa cambió o ya no existe.';
+ return '';
+}
