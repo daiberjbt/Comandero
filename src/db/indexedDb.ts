@@ -453,6 +453,22 @@ export async function commitLocalMutation(params: AtomicMutationParams): Promise
     'readwrite'
   );
 
+  // Checkout journals also fence local writes while the remote outcome is unknown.
+  const checkoutRows=(await tx.objectStore('meta').getAll()).filter(row=>row.key.startsWith('checkoutPending::'));
+  const checkoutAttempts=checkoutRows.map(row=>row.value as CheckoutAttempt);
+  if(!params.remoteAcknowledgement&&checkoutAttempts.some(a=>a&&(
+    (params.orders??[]).some(o=>o.restaurantId===a.restaurantId&&o.id===a.orderId)||
+    (params.tables??[]).some(t=>t.restaurantId===a.restaurantId&&t.currentOrderId===a.orderId)||
+    (params.cashSessions??[]).some(c=>c.restaurantId===a.restaurantId&&c.id===a.cashSessionId&&c.status!=='open')||
+    (params.outboxOps??[]).some(o=>o.restaurantId===a.restaurantId&&(o.entityId===a.orderId||o.meta?.relatedOrderId===a.orderId))
+  ))){await tx.done;throw new Error('Hay un cobro pendiente de conciliación.');}
+  if(!params.remoteAcknowledgement){
+    for(const t of params.tables??[]){
+      const previous=await tx.objectStore('tables').get(t.id);
+      if(previous&&checkoutAttempts.some(a=>a?.restaurantId===t.restaurantId&&a.orderId===previous.currentOrderId)){await tx.done;throw new Error('La mesa tiene un cobro pendiente.');}
+    }
+  }
+
   // Check within the same transaction as the financial mutation; a separate
   // preflight alone leaves a race with a promotion journal reserved in another tab.
   for(const order of params.orders??[]){
@@ -802,9 +818,9 @@ export async function reserveOrderPromotion(params:{uid:string;restaurantId:stri
  const db=await getDb();if(boundAccountScope()!==params.uid)return false;
  const tx=db.transaction(['orders','meta','outbox','conflicts'],'readwrite');
  const key=promotionJournalKey(params.restaurantId,params.orderId),tenantKey=makeTenantKey(params.restaurantId,params.uid);
- const [order,journal,ops,conflicts]=await Promise.all([tx.objectStore('orders').get(params.orderId),tx.objectStore('meta').get(key),tx.objectStore('outbox').index('by-tenant').getAll(tenantKey),tx.objectStore('conflicts').index('by-tenant').getAll(tenantKey)]);
+ const [order,journal,checkout,ops,conflicts]=await Promise.all([tx.objectStore('orders').get(params.orderId),tx.objectStore('meta').get(key),tx.objectStore('meta').get(checkoutAttemptKey(params.restaurantId,params.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenantKey),tx.objectStore('conflicts').index('by-tenant').getAll(tenantKey)]);
  const ids=new Set<string>([params.orderId,...(order?.tableId?[order.tableId]:[])]);
- if(boundAccountScope()!==params.uid||!order||order.restaurantId!==params.restaurantId||order.version!==params.expectedVersion||order.paidAmount!==0||order.payments.length||['paid','cancelled'].includes(order.status)||journal||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId??'')||ids.has(o.meta?.tableId??'')||ids.has(o.meta?.targetTableId??''))||conflicts.some(c=>ids.has(c.entityId))){await tx.done;return false;}
+ if(boundAccountScope()!==params.uid||!order||order.restaurantId!==params.restaurantId||order.version!==params.expectedVersion||order.paidAmount!==0||order.payments.length||['paid','cancelled'].includes(order.status)||journal||checkout||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId??'')||ids.has(o.meta?.tableId??'')||ids.has(o.meta?.targetTableId??''))||conflicts.some(c=>ids.has(c.entityId))){await tx.done;return false;}
  await tx.objectStore('meta').put({key,value:params.pending});await tx.done;return true;
 }
 
