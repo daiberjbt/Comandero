@@ -19,6 +19,7 @@ test('operating estimate excludes taxes, tips, foreign tenant and duplicate cash
  const input={restaurantId:'r1',month,orders:[order,{...order,id:'foreign',restaurantId:'r2'},{...order,id:'next',closedAtMs:Date.parse('2027-01-01T05:00:00Z')}],cashSessions:[{id:'c',restaurantId:'r1',movements:[{id:'m',type:'expense' as const,amount:100000,reason:'Arriendo',createdBy:'u',createdAtMs:order.closedAtMs}]}],expenses:[expense],costOfGoodsSoldCop:400000,historyConfirmed:true};
  const result=summarizeOperatingResult(input);
  assert.equal(result.netSalesCop,1000000);assert.equal(result.recordedExpensesCop,100000);assert.equal(result.cashOutflowsCop,100000);assert.equal(result.operatingResultCop,500000);assert.equal(result.marginPct,50);
+ const adjusted=summarizeOperatingResult({...input,netSalesAdjustmentCop:-100000});assert.equal(adjusted.adjustedNetSalesCop,900000);assert.equal(adjusted.operatingResultCop,400000);assert.throws(()=>summarizeOperatingResult({...input,netSalesAdjustmentCop:NaN}),/Ajuste/);
  assert.equal(summarizeOperatingResult({...input,costOfGoodsSoldCop:null}).operatingResultCop,null);
  assert.equal(summarizeOperatingResult({...input,historyConfirmed:false}).operatingResultCop,null);
  assert.throws(()=>summarizeOperatingResult({...input,orders:[order,order]}),/duplicado/);

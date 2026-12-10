@@ -32,8 +32,9 @@ export function applyExpenseAction(entries:readonly ExpenseEntry[],raw:unknown,m
  return null;
 }
 const bogotaDay=(ts:number)=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Bogota',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(ts));
-export function summarizeOperatingResult(input:{restaurantId:string;month:string;orders:readonly Pick<OrderRecord,'id'|'restaurantId'|'status'|'closedAtMs'|'total'|'tax'|'tip'>[];cashSessions:readonly Pick<CashSession,'id'|'restaurantId'|'movements'>[];expenses:readonly ExpenseEntry[];costOfGoodsSoldCop:number|null;historyConfirmed:boolean}){
- const {restaurantId,month,orders,cashSessions,expenses,costOfGoodsSoldCop,historyConfirmed}=input;
+export function summarizeOperatingResult(input:{restaurantId:string;month:string;orders:readonly Pick<OrderRecord,'id'|'restaurantId'|'status'|'closedAtMs'|'total'|'tax'|'tip'>[];cashSessions:readonly Pick<CashSession,'id'|'restaurantId'|'movements'>[];expenses:readonly ExpenseEntry[];costOfGoodsSoldCop:number|null;historyConfirmed:boolean;netSalesAdjustmentCop?:number}){
+ const {restaurantId,month,orders,cashSessions,expenses,costOfGoodsSoldCop,historyConfirmed,netSalesAdjustmentCop=0}=input;
+ if(!Number.isSafeInteger(netSalesAdjustmentCop)||Math.abs(netSalesAdjustmentCop)>500000000)throw new Error('Ajuste de ventas inválido.');
  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)||costOfGoodsSoldCop!==null&&!money(costOfGoodsSoldCop))throw new Error('Datos del período inválidos.');
  const seen=new Set<string>(),movements=new Set<string>(),expenseIds=new Set<string>();
  let netSalesCop=0,recordedExpensesCop=0,cashOutflowsCop=0,paidOrders=0;
@@ -53,8 +54,9 @@ export function summarizeOperatingResult(input:{restaurantId:string;month:string
   if(movements.has(m.id))throw new Error('Movimiento duplicado.');movements.add(m.id);
   if(!money(m.amount))throw new Error('Movimiento inválido.');cashOutflowsCop+=m.amount;
  }}
- const operatingResultCop=historyConfirmed&&costOfGoodsSoldCop!==null?netSalesCop-costOfGoodsSoldCop-recordedExpensesCop:null;
- return {netSalesCop,recordedExpensesCop,cashOutflowsCop,paidOrders,operatingResultCop,marginPct:operatingResultCop!==null&&netSalesCop>0?100*operatingResultCop/netSalesCop:null};
+ const adjustedNetSalesCop=netSalesCop+netSalesAdjustmentCop;
+ const operatingResultCop=historyConfirmed&&costOfGoodsSoldCop!==null?adjustedNetSalesCop-costOfGoodsSoldCop-recordedExpensesCop:null;
+ return {netSalesCop,adjustedNetSalesCop,recordedExpensesCop,cashOutflowsCop,paidOrders,operatingResultCop,marginPct:operatingResultCop!==null&&adjustedNetSalesCop>0?100*operatingResultCop/adjustedNetSalesCop:null};
 }
 
 /** Restore only missing entries. Existing records, including their cancellation state, are immutable. */
