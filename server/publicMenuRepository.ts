@@ -123,7 +123,7 @@ export function createPublicMenuRepository(project:string,database:string,token:
    const products=docs.map(d=>fields(d!.fields) as unknown as MenuProduct);
    const lines=validateQRRequest(raw,products,r);if(!lines)return 'invalid';
    const record:QRRequest={id,restaurantId:r,tableId:t,tableName:String(tf.name),...(typeof tf.currentOrderId==='string'&&tf.currentOrderId?{orderId:tf.currentOrderId}:{}),lines,createdAtMs:Date.now(),status:'pending'};
-   const liveOrder=record.orderId?await read('restaurants/'+r+'/orders/'+checked(orderId)):null;
+   const liveOrder=record.orderId?await read('restaurants/'+r+'/orders/'+checked(record.orderId)):null;
    const orderFields=fields(liveOrder?.fields);
    if(record.orderId&&(!liveOrder||orderFields.restaurantId!==r||orderFields.tableId!==t||orderFields.id!==tf.currentOrderId||!['open','pending','preparing','ready','delivered'].includes(String(orderFields.status))||orderFields.paidAmount!==0||!Array.isArray(orderFields.payments)||orderFields.payments.length))return 'unavailable';
    const checks=[config,qr!,table,billing,...(liveOrder?[liveOrder]:[]),...docs.map(d=>d!)].map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}}));
@@ -170,7 +170,7 @@ export function createPublicMenuRepository(project:string,database:string,token:
     const orderId=record.orderId??expectedOrderId;
     if(!orderId||!idPattern.test(orderId)||(expectedOrderId&&expectedOrderId!==orderId))return null;
     const table=await read('restaurants/'+checked(r)+'/tables/'+checked(record.tableId));
-    const order=await read('restaurants/'+r+'/orders/'+checked(record.orderId));
+    const order=await read('restaurants/'+r+'/orders/'+checked(orderId));
     const restaurant=await read('restaurants/'+r);
     const billing=await read('_platformCommercialV2/config/restaurants/'+r);
     const t=fields(table?.fields),o=fields(order?.fields) as unknown as OrderRecord,config=fields(restaurant?.fields),b=fields(billing?.fields);
