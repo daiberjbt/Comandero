@@ -57,6 +57,14 @@ test('Purchase ledger REST: concurrent payments, duplicate retries, tenant isola
  const jan=await fetch(root+'/_proPurchaseLedger/'+r+'/months/2027-01',{headers:{Authorization:'Bearer owner'}});
  assert.ok(jan.ok);
  assert.equal((await b.list(r)).purchases.length,2);
+ const reads:string[]=[];
+ const measured=createPurchaseRepository(project,database,async()=> 'owner',(input,init)=>{reads.push(String(input));return request(input,init);});
+ const january=await measured.listMonth(r,'2027-01');
+ assert.equal(january.state.purchases.length,1);assert.equal(january.state.purchases[0].id,'p2');assert.equal(january.allPendingCop,100000);
+ assert.equal(reads.length,3);assert.ok(!reads.some(s=>s.endsWith('/months/2026-12')));
+ const december=await measured.listMonth(r,'2026-12');assert.equal(december.state.purchases[0].paidCop,100000);assert.equal(december.allPendingCop,100000);
+ const missing=await measured.listMonth(r,'2027-02');assert.equal(missing.state.purchases.length,0);assert.equal(missing.allPendingCop,100000);
+
  // The old single-document format is migrated atomically on the first write.
  const legacy=other+'_legacy';await billing(legacy,Date.now()+3600000);
  const seed=await fetch(root+'/_proPurchaseLedger/'+legacy,{method:'PATCH',headers:{Authorization:'Bearer owner','Content-Type':'application/json'},body:JSON.stringify({fields:{payload:{stringValue:JSON.stringify(snapshot)}}})});

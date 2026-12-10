@@ -23,6 +23,7 @@ export function PurchaseLedgerView(){
  const [supplierName,setSupplierName]=useState(''),[contact,setContact]=useState('');
  const [supplierId,setSupplierId]=useState(''),[description,setDescription]=useState(''),[category,setCategory]=useState<PurchaseCategory>('food'),[date,setDate]=useState(localDate),[amount,setAmount]=useState(''),[paid,setPaid]=useState('0'),[reference,setReference]=useState(''),[notes,setNotes]=useState(''),[purchaseId,setPurchaseId]=useState('');
  const [month,setMonth]=useState(()=>localDate().slice(0,7));
+ const [allPending,setAllPending]=useState<number|null>(null);
  const [pending,setPending]=useState<PendingAction|null>(null);
  const epoch=useRef(0),running=useRef(false);
  const [recovered,setRecovered]=useState(false);
@@ -34,7 +35,7 @@ export function PurchaseLedgerView(){
   void (async()=>{try{const db=await getDb();const row=await db.get('meta',pendingKey);if(!cancelled){setPending((row?.value as PendingAction|undefined)??null);setRecovered(true);}}catch{if(!cancelled)setMessage('No se pudo recuperar el registro local. No se habilitarán nuevos guardados.');}})();
   return()=>{cancelled=true;};
  },[pendingKey,role,accountSession.generation]);
- useEffect(()=>{epoch.current++;running.current=false;setState(null);setReadOnly(true);setMessage('');setBusy(false);setPending(null);setForm(null);setSupplierName('');setContact('');setSupplierId('');setDescription('');setCategory('food');setDate(localDate());setAmount('');setPaid('0');setReference('');setNotes('');setPurchaseId('');return()=>{epoch.current++;running.current=false;};},[firebaseUser?.uid,cloudRestaurantId,accountSession.generation,role]);
+ useEffect(()=>{epoch.current++;running.current=false;setState(null);setAllPending(null);setReadOnly(true);setMessage('');setBusy(false);setPending(null);setForm(null);setSupplierName('');setContact('');setSupplierId('');setDescription('');setCategory('food');setDate(localDate());setAmount('');setPaid('0');setReference('');setNotes('');setPurchaseId('');return()=>{epoch.current++;running.current=false;};},[firebaseUser?.uid,cloudRestaurantId,accountSession.generation,role]);
  async function request(action?:PendingAction){
   if(!ready||!firebaseUser||running.current||(action&&(!writable||!recovered)))return;
   const stamp=epoch.current;running.current=true;setBusy(true);setMessage('');
@@ -49,16 +50,17 @@ export function PurchaseLedgerView(){
    }
    const deviceId=await getOrCreateDeviceId(),token=await firebaseUser.getIdToken();
    if(stamp!==epoch.current)return;
-   const response=await fetch(action?.kind==='restore'?'/api/pro/purchases/restore':'/api/pro/purchases',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:accountSession.generation,action}),signal:AbortSignal.timeout(20000)});
+   const response=await fetch(action?.kind==='restore'?'/api/pro/purchases/restore':'/api/pro/purchases',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:accountSession.generation,action,month}),signal:AbortSignal.timeout(20000)});
    const data=await response.json();if(stamp!==epoch.current)return;
    if(!response.ok||!data.ok){if(response.status===400&&action&&journalDb){await journalDb.delete('meta',pendingKey);if(stamp===epoch.current)setPending(null);}if(response.status===403){setState(null);setReadOnly(true);}throw new Error(data.error||'No se pudo completar la solicitud.');}
    if(!Array.isArray(data.state?.suppliers)||!Array.isArray(data.state?.purchases)||!Array.isArray(data.state?.payments))throw new Error('Respuesta inválida.');
-   setState(data.state);setReadOnly(data.readOnly===true);
+   if(!Number.isSafeInteger(data.allPendingCop)||data.allPendingCop<0)throw new Error('Saldo inválido.');
+   setState(data.state);setAllPending(data.allPendingCop);setReadOnly(data.readOnly===true);
    if(action&&journalDb){await journalDb.delete('meta',pendingKey);if(stamp===epoch.current){setPending(null);setForm(null);setMessage('Registro guardado correctamente.');}}
   }catch(e){if(stamp===epoch.current)setMessage(e instanceof Error?e.message:'No se pudo confirmar la operación.');}
   finally{if(stamp===epoch.current){running.current=false;setBusy(false);}}
  }
- useEffect(()=>{if(ready)void request();},[ready,cloudRestaurantId,firebaseUser?.uid,accountSession.generation,role]);
+ useEffect(()=>{if(ready)void request();},[ready,cloudRestaurantId,firebaseUser?.uid,accountSession.generation,role,month]);
  const canEdit=recovered&&writable&&!readOnly&&!!state&&!busy&&!pending;
  function open(next:'supplier'|'purchase'|'payment',id=''){
   if(!canEdit)return;
@@ -91,9 +93,14 @@ export function PurchaseLedgerView(){
    await request({kind:'restore',backup});
   }catch{if(stamp===epoch.current)setMessage('No se pudo leer el respaldo.');}
  }
- function download(onlyMonth=false){
-  if(!state||!ready)return;
-  const blob=new Blob([JSON.stringify(onlyMonth?monthlyPurchaseBackup(state,cloudRestaurantId!,month):{schemaVersion:1,restaurantId:cloudRestaurantId,exportedAt:new Date().toISOString(),...state})],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='comandero-compras-'+(onlyMonth?month:localDate())+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ async function download(onlyMonth=false){
+  if(!state||!ready||!firebaseUser||running.current)return;
+  const stamp=epoch.current;running.current=true;setBusy(true);
+  try{
+   let exportState=state;
+   if(!onlyMonth){const deviceId=await getOrCreateDeviceId(),token=await firebaseUser.getIdToken();if(stamp!==epoch.current)return;const response=await fetch('/api/pro/purchases',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:accountSession.generation}),signal:AbortSignal.timeout(60000)});const data=await response.json();if(stamp!==epoch.current)return;if(!response.ok||!data.ok||!Array.isArray(data.state?.purchases))throw new Error(data.error||'No se pudo descargar el historial.');exportState=data.state;}
+  const blob=new Blob([JSON.stringify(onlyMonth?monthlyPurchaseBackup(exportState,cloudRestaurantId!,month):{schemaVersion:1,restaurantId:cloudRestaurantId,exportedAt:new Date().toISOString(),...exportState})],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='comandero-compras-'+(onlyMonth?month:localDate())+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }catch(e){if(stamp===epoch.current)setMessage(e instanceof Error?e.message:'No se pudo descargar.');}finally{if(stamp===epoch.current){running.current=false;setBusy(false);}}
  }
  if(role!=='admin')return null;
  const lastDay=month&&/^\d{4}-\d{2}$/.test(month)?new Date(Number(month.slice(0,4)),Number(month.slice(5)),0).getDate():0;
@@ -105,12 +112,12 @@ export function PurchaseLedgerView(){
   {!ready&&<p className="text-sm">Conéctate y valida tu sesión para consultar este módulo. Los pedidos y la caja siguen funcionando sin conexión.</p>}
   {message&&<p role="status" className="text-sm rounded-xl bg-[#F3EDE2] dark:bg-[#292521] p-3">{message}</p>}
   {pending&&<div className="space-y-2"><p className="text-xs">No se confirmó el guardado. Reintenta la misma operación para evitar duplicados.</p><button className={primary} disabled={busy||!writable||!recovered} onClick={()=>void request(pending)}>Reintentar guardado</button></div>}
+  {ready&&<label className="block text-xs font-semibold">Mes de compras<input type="month" className={field} disabled={busy||!!pending||!!form} value={month} onChange={e=>{if(/^\d{4}-(0[1-9]|1[0-2])$/.test(e.target.value)){setState(null);setMonth(e.target.value);}}}/></label>}
   {ready&&state&&<>
    <button type="button" className={secondary} onClick={()=>download(true)}>Descargar respaldo del mes seleccionado</button>
    <p className="text-xs opacity-75">Para historiales extensos, restaura respaldos mensuales por separado. El historial completo también puede descargarse para consulta.</p>
    {owner&&<label className="block text-sm font-semibold">Restaurar respaldo de compras<input type="file" accept=".json,application/json" className={field} disabled={!canEdit} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void restore(file);}}/><span className="text-xs font-normal opacity-75">Solo archivos de este restaurante. No se reemplaza el historial existente.</span></label>}
-   <label className="block text-xs font-semibold">Mes de compras<input type="month" className={field} value={month} onChange={e=>{if(/^\d{4}-\d{2}$/.test(e.target.value))setMonth(e.target.value);}}/></label>
-   {summary&&<div className="grid grid-cols-2 lg:grid-cols-4 gap-2">{[['Compras del mes',formatCOP(summary.totalCop)],['Pagado de estas compras',formatCOP(summary.paidCop)],['Deuda total con proveedores',formatCOP(summary.allPendingCop)],['Compras del mes',String(summary.count)]].map(([label,value],i)=><div key={i} className="rounded-xl bg-[#F6F2EA] dark:bg-[#292521] p-3"><p className="text-xs opacity-80">{label}</p><p className="text-lg font-bold tabular-nums">{value}</p></div>)}</div>}
+   {summary&&<div className="grid grid-cols-2 lg:grid-cols-4 gap-2">{[['Compras del mes',formatCOP(summary.totalCop)],['Pagado de estas compras',formatCOP(summary.paidCop)],['Deuda total con proveedores',allPending===null?'—':formatCOP(allPending)],['Compras del mes',String(summary.count)]].map(([label,value],i)=><div key={i} className="rounded-xl bg-[#F6F2EA] dark:bg-[#292521] p-3"><p className="text-xs opacity-80">{label}</p><p className="text-lg font-bold tabular-nums">{value}</p></div>)}</div>}
    <p className="text-xs opacity-75">Estos registros no descuentan dinero de caja automáticamente. Las compras no representan por sí solas el costo de los platos vendidos.</p>
    <div className="flex flex-wrap gap-2"><button className={primary} disabled={!canEdit||!state.suppliers.some(s=>!s.archived)} onClick={()=>open('purchase')}><Package className="inline w-4 h-4 mr-1"/>Registrar compra</button><button className={secondary} disabled={!canEdit} onClick={()=>open('supplier')}>Nuevo proveedor</button><button className={secondary} onClick={()=>download()}><Download className="inline w-4 h-4 mr-1"/>Descargar historial</button></div>
    {form&&<form className="space-y-3 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] p-3" onSubmit={e=>{e.preventDefault();submit();}}><h3 className="font-bold">{form==='supplier'?'Nuevo proveedor':form==='purchase'?'Registrar compra':'Registrar abono'}</h3>

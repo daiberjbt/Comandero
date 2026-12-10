@@ -35,11 +35,36 @@ export function createPurchaseRepository(project:string,database:string,token:()
   }
   return {state,docs,legacy:false};
  };
+ const debt=(state:LedgerState)=>state.purchases.reduce((sum,p)=>sum+p.amountCop-p.paidCop,0);
+ const validMonth=(month:string)=>/^\d{4}-(0[1-9]|1[0-2])$/.test(month);
+ const monthly=(state:LedgerState,month:string)=>{const data=partitionPurchaseLedger(state).get(month);return {state:{suppliers:state.suppliers,purchases:data?.purchases??[],payments:data?.payments??[]},allPendingCop:debt(state)};};
  const write=(p:string,value:unknown,old:Doc|null)=>({update:{name:root+'/'+p,fields:{payload:{stringValue:JSON.stringify(value)}}},currentDocument:old?{updateTime:old.updateTime}:{exists:false}});
  return {
   async list(r:string){
    const p=path(r);
    for(let i=0;i<3;i++){const old=await read(p),loaded=await load(p,old),after=await read(p);if(old?.updateTime===after?.updateTime)return loaded.state;}
+   throw new CommercialUnavailable();
+  },
+  async listMonth(r:string,month:string){
+   if(!validMonth(month))throw new Error('Invalid month');
+   const p=path(r);
+   for(let i=0;i<3;i++){
+    const old=await read(p);
+    if(!old)return monthly(empty(),month);
+    const manifest=parse(old);
+    if(manifest.schemaVersion!==2||!Number.isSafeInteger(manifest.allPendingCop)||manifest.allPendingCop<0){
+     const loaded=await load(p,old),after=await read(p);
+     if(after?.updateTime===old.updateTime)return monthly(loaded.state,month);
+     continue;
+    }
+    if(!Array.isArray(manifest.suppliers)||!Array.isArray(manifest.months))throw new CommercialUnavailable();
+    const doc=manifest.months.includes(month)?await read(monthPath(p,month)):null;
+    const after=await read(p);if(after?.updateTime!==old.updateTime)continue;
+    if(manifest.months.includes(month)&&!doc)throw new CommercialUnavailable();
+    const value=doc?parse(doc):{purchases:[],payments:[]};
+    if(!Array.isArray(value.purchases)||!Array.isArray(value.payments)||value.purchases.some((e:{date:string})=>e.date.slice(0,7)!==month))throw new CommercialUnavailable();
+    return {state:{suppliers:manifest.suppliers,purchases:value.purchases,payments:value.payments} as LedgerState,allPendingCop:manifest.allPendingCop as number};
+   }
    throw new CommercialUnavailable();
   },
   async mutate(r:string,raw:unknown){
@@ -55,10 +80,10 @@ export function createPurchaseRepository(project:string,database:string,token:()
     // Manifest version guards a coherent snapshot, including invalid/duplicate outcomes.
     const after=await read(p);if(after?.updateTime!==old?.updateTime)continue;
     if(!result)return {status:'invalid' as const};
-    if(result.duplicate&&!loaded.legacy)return {status:'ok' as const,state:result.state};
+    if(result.duplicate&&!loaded.legacy&&old&&Number.isSafeInteger(parse(old).allPendingCop))return {status:'ok' as const,state:result.state};
     const groups=partitionPurchaseLedger(result.state),months=[...groups.keys()].sort();
     if(months.length>240)return {status:'capacity' as const};
-    const writes:unknown[]=[{verify:billing.name,currentDocument:{updateTime:billing.updateTime}},write(p,{schemaVersion:2,suppliers:result.state.suppliers,months},old)];
+    const writes:unknown[]=[{verify:billing.name,currentDocument:{updateTime:billing.updateTime}},write(p,{schemaVersion:2,suppliers:result.state.suppliers,months,allPendingCop:debt(result.state)},old)];
     for(const month of months){
      const value=groups.get(month)!;
      if(Buffer.byteLength(JSON.stringify(value),'utf8')>750000)return {status:'capacity' as const};
