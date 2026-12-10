@@ -323,7 +323,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [accountSession, setAccountSession] = useState<SessionResult>({mode:'blocked'});
   const accountSessionRef = useRef<SessionResult>({mode:'blocked'});
   const sessionBusyRef = useRef(false);
-  const setSession = useCallback((next:SessionResult) => {if(sameSessionState(accountSessionRef.current,next))return;accountSessionRef.current=next;setAccountSession(next);},[]);
+  const sessionEpochRef=useRef(0);
+  const setSession = useCallback((next:SessionResult) => {if(sameSessionState(accountSessionRef.current,next))return;if(['member_revoked','subscription_suspended','replaced'].includes(next.mode))sessionEpochRef.current++;accountSessionRef.current=next;setAccountSession(next);},[]);
   const assertNewOrderSession = useCallback(() => {const s=accountSessionRef.current;if(s.mode!=='active'||!s.expiresAtMs||Date.now()>=s.expiresAtMs)throw new Error('Conéctate a internet para validar tu sesión antes de crear nuevos pedidos.');},[]);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [canDismissOnboarding, setCanDismissOnboarding] = useState(false);
@@ -409,7 +410,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const activeUid = firebaseUser?.uid || 'local';
   activeUidRef.current = activeUid;
   const activeTenantKey = makeTenantKey(restaurant.id, activeUid);
-  activeSyncScopeRef.current = effectiveCloudSyncEnabled && isOnline ? `${activeTenantKey}:${role}` : '';
+  activeSyncScopeRef.current = effectiveCloudSyncEnabled && isOnline ? `${activeTenantKey}:${role}:${accountSession.generation??0}` : '';
 
   const activePendingOutbox = useMemo(
     () => outbox.filter((op) => !op.failedPermanent),
@@ -799,11 +800,13 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const user=auth.currentUser;
     if(!user?.emailVerified||sessionBusyRef.current)return;
     sessionBusyRef.current=true;
+    const epoch=sessionEpochRef.current;
+    const stillCurrent=()=>auth.currentUser?.uid===user.uid&&sessionEpochRef.current===epoch;
     try {
       const dev=await getOrCreateDeviceId();
       const rest=restaurantIdRef.current;
-      const result=await authorizeSession(user,dev,rest&&!rest.startsWith('local_')?rest:'acct_'+user.uid,confirmGeneration);
-      if(auth.currentUser?.uid!==user.uid)return;
+      const result=await authorizeSession(user,dev,rest&&!rest.startsWith('local_')?rest:'acct_'+user.uid,confirmGeneration,stillCurrent);
+      if(!stillCurrent())return;
       // Rehydrate verified membership and license after explicit transfer before enabling sync.
       if((result.mode==='active'||result.mode==='access_restored')&&(confirmGeneration!==undefined||result.mode==='access_restored'||(result.restaurantId&&result.restaurantId!=='acct_'+user.uid&&result.restaurantId!==rest))){
         activeSyncScopeRef.current='';
@@ -811,10 +814,10 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         try{
           await hydrateCloudSessionForUser(user,true,result.restaurantId);
         }catch{
-          if(auth.currentUser?.uid===user.uid)setSession({mode:'unavailable'});
+          if(stillCurrent())setSession({mode:'unavailable'});
           return;
         }
-        if(auth.currentUser?.uid!==user.uid)return;
+        if(!stillCurrent())return;
       }
       setSession(result);
       if(result.mode==='subscription_suspended'){await suspendStaffSession(user);return;}
@@ -1002,6 +1005,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!effectiveCloudSyncEnabled || !isOnline || !firebaseUser || syncingRef.current) return;
     syncingRef.current = true;
     const scope = activeSyncScopeRef.current;
+    const epoch=sessionEpochRef.current;
+    const stillCurrent=()=>Boolean(scope)&&activeSyncScopeRef.current===scope&&sessionEpochRef.current===epoch&&auth.currentUser?.uid===firebaseUser.uid;
     setIsSyncing(true);
     try {
       await processOutboxQueue(
@@ -1011,8 +1016,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         restaurant.incRate,
         cashMethodIds,
         role,
-        applyLocalDelta,
-        () => activeSyncScopeRef.current === scope
+        async delta=>{if(stillCurrent())await applyLocalDelta(delta);},
+        stillCurrent
       );
     } finally {
       syncingRef.current = false;
@@ -2880,9 +2885,10 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [firebaseUser, isCloudLinked, restaurant.id]);
 
   const signOutCloud = useCallback(async () => {
+    sessionEpochRef.current++;
     activeSyncScopeRef.current='';
-    if(auth.currentUser) await clearSessionLease(auth.currentUser.uid);
     setSession({mode:'blocked'});
+    if(auth.currentUser) await clearSessionLease(auth.currentUser.uid);
     await signOut(auth);
     setEmailVerified(false);
     setCloudRestaurantId('');

@@ -1365,7 +1365,7 @@ export async function processOutboxQueue(
   onLocalDelta: (delta: LocalDeltaPayload) => Promise<void>,
   canContinue: () => boolean = () => true
 ): Promise<{ processed: number; conflicts: number; failed: number }> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified || !navigator.onLine) {
+  if (!auth.currentUser || auth.currentUser.uid!==uid || !auth.currentUser.emailVerified || !navigator.onLine || !canContinue()) {
     return { processed: 0, conflicts: 0, failed: 0 };
   }
   if (restaurantId.startsWith('local_') || !uid) {
@@ -1397,6 +1397,7 @@ export async function processOutboxQueue(
       if (!canContinue() || !navigator.onLine || auth.currentUser?.uid !== uid) break;
       const freshOp = await claimOutboxOp(op.id, generateLocalId('claim'));
       if (!freshOp) continue;
+      if(!canContinue()||auth.currentUser?.uid!==uid||!navigator.onLine){await finishClaimedOutboxOp(freshOp,{...freshOp,nextRetryAt:Date.now()});break;}
       try {
         const res = await syncSingleOutboxOp(
           freshOp,
@@ -1458,7 +1459,7 @@ export async function processOutboxQueue(
     const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     recordSyncRunDuration(endMs - startMs);
 
-    if (processed > 0 || conflicts > 0 || failed > 0) {
+    if (canContinue()&&auth.currentUser?.uid===uid&&(processed > 0 || conflicts > 0 || failed > 0)) {
       await onLocalDelta({
         ...accumulatedDelta,
         outboxUpdatedForTenant: true,
@@ -2526,10 +2527,10 @@ export function attachActiveRestaurantListeners(params: {
         if (!existingLocal || (existingLocal.version === 1 && existingLocal.name === 'Mi Restaurante')) {
           const snap = await getDoc(doc(db, 'restaurants', restaurantId));
           recordQueryExecuted(snap.exists() ? 1 : 0);
-          if (snap.exists()) {
+          if (!disposed&&auth.currentUser?.uid===uid&&snap.exists()) {
             const merged = mapFirestoreRestaurant(snap.data(), existingLocal?.logoDataUrl);
             await commitLocalMutation({ restaurant: merged });
-            await onLocalDelta({ restaurant: merged });
+            if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ restaurant: merged });
           }
         }
       } catch {
@@ -2781,12 +2782,12 @@ export function attachActiveRestaurantListeners(params: {
 
         recordQueryExecuted(changes.length, skippedCount);
 
-        if (ordersToSave.length > 0 || tablesToRelease.length > 0) {
+        if (!disposed&&auth.currentUser?.uid===uid&&(ordersToSave.length > 0 || tablesToRelease.length > 0)) {
           await commitLocalMutation({
             ...(ordersToSave.length > 0 ? { orders: ordersToSave } : {}),
             ...(tablesToRelease.length > 0 ? { tables: tablesToRelease } : {}),
           });
-          await onLocalDelta({
+          if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({
             ...(ordersToSave.length > 0 ? { orders: ordersToSave } : {}),
             ...(tablesToRelease.length > 0 ? { tables: tablesToRelease } : {}),
           });
@@ -2873,9 +2874,9 @@ export function attachActiveRestaurantListeners(params: {
 
           recordQueryExecuted(changes.length, skippedCount);
 
-          if (sessionsToSave.length > 0) {
+          if (!disposed&&auth.currentUser?.uid===uid&&sessionsToSave.length > 0) {
             await commitLocalMutation({ cashSessions: sessionsToSave });
-            await onLocalDelta({ cashSessions: sessionsToSave });
+            if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ cashSessions: sessionsToSave });
           }
         },
         (err) => {

@@ -1,20 +1,23 @@
 import {doc,onSnapshot} from 'firebase/firestore';
-import {db} from './firebaseClient';
+import {db,auth} from './firebaseClient';
 import {getMeta,setMeta} from '../db/indexedDb';
 import type {User} from 'firebase/auth';
-export type SessionLease={uid:string;deviceId:string;generation:number;issuedAtMs:number;expiresAtMs:number;kind:string;keyId:string;staffProExpiresAtMs?:number};
+export type SessionLease={uid:string;deviceId:string;generation:number;issuedAtMs:number;expiresAtMs:number;kind:string;keyId:string;staffProExpiresAtMs?:number;restaurantId?:string};
 type Envelope={token:string;signingPublicKey:{keyId:string;publicJwk:JsonWebKey}};
 export type SessionResult={mode:'active'|'finish_only'|'blocked'|'conflict'|'limit'|'unavailable'|'replaced'|'reauthenticate'|'slot_unavailable'|'subscription_suspended'|'member_revoked'|'access_restored';restaurantId?:string;generation?:number;expiresAtMs?:number};
 const key=(uid:string)=>'sessionLease::'+uid;
 const decode=(s:string)=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));
 async function verify(e:Envelope,uid:string,deviceId:string):Promise<SessionLease|null>{
  try{
+ if(typeof e?.token!=='string'||e.token.length>8192)return null;
  const [p,s,...rest]=e.token.split('.');if(!p||!s||rest.length)return null;
  const jwk=e.signingPublicKey.publicJwk;if(jwk.kty!=='EC'||jwk.crv!=='P-256')return null;
  const k=await crypto.subtle.importKey('jwk',jwk,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
  if(!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},k,decode(s),new TextEncoder().encode(p)))return null;
  const l=JSON.parse(new TextDecoder().decode(decode(p))) as SessionLease;
  if(l.kind!=='comandero-session-v1'||l.keyId!==e.signingPublicKey.keyId||l.uid!==uid||l.deviceId!==deviceId||![l.generation,l.issuedAtMs,l.expiresAtMs].every(Number.isSafeInteger)||l.generation<1||l.expiresAtMs<=l.issuedAtMs||l.expiresAtMs-l.issuedAtMs>72*3600000)return null;
+ if(l.restaurantId!==undefined&&(typeof l.restaurantId!=='string'||! /^[a-zA-Z0-9_-]{1,128}$/.test(l.restaurantId)))return null;
+ if(l.staffProExpiresAtMs!==undefined&&(!Number.isSafeInteger(l.staffProExpiresAtMs)||l.staffProExpiresAtMs<l.issuedAtMs))return null;
  return l;
  }catch{return null;}
 }
@@ -26,14 +29,18 @@ export async function checkOfflineSession(uid:string,deviceId:string):Promise<Se
  if(now+60000<Math.max(previous,l.issuedAtMs))return {mode:'blocked'};
  await setMeta('sessionClock::'+uid,Math.max(now,previous,l.issuedAtMs));
  if(typeof l.staffProExpiresAtMs==='number'&&now>=l.staffProExpiresAtMs)return {mode:'subscription_suspended'};
- return {mode:now>=l.expiresAtMs?'finish_only':'active',generation:l.generation,expiresAtMs:l.expiresAtMs};
+ return {mode:now>=l.expiresAtMs?'finish_only':'active',generation:l.generation,expiresAtMs:l.expiresAtMs,restaurantId:l.restaurantId};
 }
-export async function authorizeSession(user:User,deviceId:string,restaurantId:string,confirmGeneration?:number):Promise<SessionResult>{
+export async function authorizeSession(user:User,deviceId:string,restaurantId:string,confirmGeneration?:number,canContinue:()=>boolean=()=>true):Promise<SessionResult>{
+ const current=()=>canContinue()&&auth.currentUser?.uid===user.uid;
+ if(!current())return {mode:'blocked'};
  const cached=await checkOfflineSession(user.uid,deviceId);
+ if(!current())return {mode:'blocked'};
  if(!navigator.onLine)return cached;
  try{
  const response=await fetch('/api/session/authorize',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+await user.getIdToken()},body:JSON.stringify({deviceId,restaurantId,confirmGeneration}),signal:AbortSignal.timeout(15000)});
  const data=await response.json();
+ if(!current())return {mode:'blocked'};
  if(response.status===409){
  if(data.code==='session_conflict'||data.code==='session_changed'){
  const replaced=cached.generation!==undefined&&confirmGeneration===undefined;await clearSessionLease(user.uid);return {mode:replaced?'replaced':'conflict',generation:data.generation};
@@ -47,12 +54,14 @@ export async function authorizeSession(user:User,deviceId:string,restaurantId:st
  if(response.status===401||response.status===403){await clearSessionLease(user.uid);return {mode:'blocked'};}
  if(!response.ok||!data.ok)return response.status>=500||response.status===429?(cached.mode==='blocked'?{mode:'unavailable'}:cached):{mode:'blocked'};
  const envelope:Envelope={token:data.token,signingPublicKey:data.signingPublicKey};
- const l=await verify(envelope,user.uid,deviceId);if(!l)return {mode:'blocked'};
+ const l=await verify(envelope,user.uid,deviceId);if(!l||!current()||(l.restaurantId&&l.restaurantId!==data.restaurantId))return {mode:'blocked'};
  await setMeta(key(user.uid),envelope);
+ if(!current()){await clearSessionLease(user.uid);return {mode:'blocked'};}
  await setMeta('sessionClock::'+user.uid,l.issuedAtMs);
  const result=await checkOfflineSession(user.uid,deviceId);
- return {...result,restaurantId:typeof data.restaurantId==='string'?data.restaurantId:undefined,mode:data.restored===true&&result.mode==='active'?'access_restored':result.mode};
- }catch{return cached.mode==='blocked'?{mode:'unavailable'}:cached;}
+ if(!current()){await clearSessionLease(user.uid);return {mode:'blocked'};}
+ return {...result,restaurantId:l.restaurantId??(typeof data.restaurantId==='string'?data.restaurantId:undefined),mode:data.restored===true&&result.mode==='active'?'access_restored':result.mode};
+ }catch{return !current()?{mode:'blocked'}:cached.mode==='blocked'?{mode:'unavailable'}:cached;}
 }
 
 export async function checkRemoteSession(user:User,deviceId:string,generation:number):Promise<'current'|'replaced'|'unavailable'|'subscription_suspended'|'member_revoked'>{
