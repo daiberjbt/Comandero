@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateMenuToken, hashMenuToken, hasPublicMenuPro, projectPublicMenu } from '../server/publicMenuPolicy';
+import { generateMenuToken, hashMenuToken, hasPublicMenuPro, projectPublicMenu, validateQRRequest } from '../server/publicMenuPolicy';
 import type { RestaurantConfig, TableNode, MenuProduct } from '../src/types/models';
 test('QR requires strictly active non-revoked Pro', () => {
   assert.equal(hasPublicMenuPro(undefined,100),false);
@@ -22,4 +22,16 @@ test('public projection excludes foreign, unavailable and private records', () =
   assert.equal(result.products[0].imageUrl,undefined);
   assert.doesNotMatch(JSON.stringify(result),/secret|private|ownerId|currentOrderId/);
   assert.throws(()=>projectPublicMenu(r,{...t,restaurantId:'r2'},[p],true));
+});
+
+test('QR orders calculate canonical price and reject invalid selections',()=>{
+ const product={id:'p1',restaurantId:'r1',name:'Cafe',price:5000,available:true,deleted:false,variants:[{id:'v1',name:'Grande',extraPrice:1000}],addons:[{id:'a1',name:'Leche',extraPrice:500}]} as unknown as MenuProduct;
+ const line={productId:'p1',quantity:2,variantId:'v1',addonIds:['a1'],notes:'Sin azúcar',unitPrice:1};
+ const result=validateQRRequest([line],[product],'r1');
+ assert.equal(result?.[0].unitPrice,5000);assert.equal(result?.[0].variantPrice,1000);assert.equal(result?.[0].addons[0].extraPrice,500);
+ assert.equal(validateQRRequest([{...line,quantity:11}],[product],'r1'),null);
+ assert.equal(validateQRRequest([{...line,variantId:'bad'}],[product],'r1'),null);
+ assert.equal(validateQRRequest([{...line,addonIds:['a1','a1']}],[product],'r1'),null);
+ assert.equal(validateQRRequest([line],[product],'r2'),null);
+ assert.equal(validateQRRequest([line],[{...product,available:false}],'r1'),null);
 });

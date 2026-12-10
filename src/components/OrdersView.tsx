@@ -1,3 +1,4 @@
+import { QRRequestsPanel } from './QRRequestsPanel';
 import React, { useMemo } from 'react';
 import { ChevronRight, ClipboardList, Clock, Plus, ShoppingBag } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
@@ -38,6 +39,8 @@ export const OrdersView: React.FC<{
         onNavigate={onNavigate}
         onOpenConflicts={onOpenConflicts}
       />
+
+      <QRRequestsPanel onOpenOrder={onOpenOrder}/>
 
       {/* Main White Card matching MagicPath Screenshot 4 */}
       <div className="rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] p-5 sm:p-6 space-y-4">
