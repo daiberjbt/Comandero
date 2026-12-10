@@ -101,7 +101,9 @@ export function createMenuOfferRepository(project:string,database:string,token:(
    if(!validId(orderId)||!validId(r)||!operation||!['apply','remove'].includes(operation.kind))return {status:'invalid' as const};
    const expectedVersion=operation.kind==='apply'?operation.quote?.orderVersion:operation.expectedVersion;
    if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||expectedVersion>=Number.MAX_SAFE_INTEGER)return {status:'invalid' as const};
-   const [orderDoc,billing,restaurant]=await Promise.all([read('restaurants/'+r+'/orders/'+orderId),read('_platformCommercialV2/config/restaurants/'+r),read('restaurants/'+r)]);
+   const claimPath='_proCheckoutClaims/'+r+'/orders/'+orderId;
+   const [orderDoc,billing,restaurant,claim]=await Promise.all([read('restaurants/'+r+'/orders/'+orderId),read('_platformCommercialV2/config/restaurants/'+r),read('restaurants/'+r),read(claimPath)]);
+   if(claim)return {status:'conflict' as const};
    const expiry=Number(billing?.fields?.proExpiresAtMs?.integerValue);
    if(!billing||billing.fields?.proRevoked?.booleanValue!==false||!Number.isSafeInteger(expiry)||expiry<=Date.now())return {status:'expired' as const};
    const order=unpack(orderDoc?.fields) as unknown as OrderRecord,config=unpack(restaurant?.fields);
@@ -129,7 +131,7 @@ export function createMenuOfferRepository(project:string,database:string,token:(
    const patch={...totals,version:order.version+1,...(applied?{appliedMenuOffer:applied}:{})};
    const fields=Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,pack(v)]));
    const fieldPaths=[...Object.keys(fields),...(!applied?['appliedMenuOffer']:[])];
-   const writes=[...checks.map(doc=>({verify:doc.name,currentDocument:{updateTime:doc.updateTime}})),{update:{name:orderDoc.name,fields},updateMask:{fieldPaths},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}],currentDocument:{updateTime:orderDoc.updateTime}}];
+   const writes=[{verify:root+'/'+claimPath,currentDocument:{exists:false}},...checks.map(doc=>({verify:doc.name,currentDocument:{updateTime:doc.updateTime}})),{update:{name:orderDoc.name,fields},updateMask:{fieldPaths},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}],currentDocument:{updateTime:orderDoc.updateTime}}];
    if(expiry<=Date.now())return {status:'expired' as const};
    const response=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
    if(response.ok)return {status:'ok' as const,version:patch.version,totals,appliedMenuOffer:applied??null};
@@ -141,8 +143,8 @@ export function createMenuOfferRepository(project:string,database:string,token:(
   // If a concurrent commit wins, re-read instead of declaring the operation absent.
   async canAuthorizeRemoval(r:string,orderId:string,expectedVersion:number){
    if(!validId(r)||!validId(orderId)||!Number.isSafeInteger(expectedVersion)||expectedVersion<1||expectedVersion>=Number.MAX_SAFE_INTEGER)return false;
-   const doc=await read('restaurants/'+r+'/orders/'+orderId);
-   if(!doc)return false;
+   const [doc,claim]=await Promise.all([read('restaurants/'+r+'/orders/'+orderId),read('_proCheckoutClaims/'+r+'/orders/'+orderId)]);
+   if(!doc||claim)return false;
    const order=unpack(doc.fields) as unknown as OrderRecord;
    return order.id===orderId&&order.restaurantId===r&&order.version===expectedVersion&&['open','pending','preparing','ready','delivered'].includes(order.status)&&order.paidAmount===0&&Array.isArray(order.payments)&&order.payments.length===0&&Array.isArray(order.items)&&!!order.appliedMenuOffer&&canKeepAppliedMenuOffer(order.appliedMenuOffer,order.items,order.discount);
   },
@@ -151,7 +153,9 @@ export function createMenuOfferRepository(project:string,database:string,token:(
    const expected=operation.kind==='apply'?operation.quote?.orderVersion:operation.expectedVersion;
    if(!Number.isSafeInteger(expected)||expected<1||expected>=Number.MAX_SAFE_INTEGER||operation.kind==='apply'&&operation.quote?.orderId!==orderId)return {status:'invalid' as const};
    for(let i=0;i<3;i++){
-    const doc=await read('restaurants/'+r+'/orders/'+orderId);
+    const claimPath='_proCheckoutClaims/'+r+'/orders/'+orderId;
+    const [doc,claim]=await Promise.all([read('restaurants/'+r+'/orders/'+orderId),read(claimPath)]);
+    if(claim)return {status:'conflict' as const};
     if(!doc)return {status:'invalid' as const};
     const order=unpack(doc.fields) as unknown as OrderRecord;
     if(order.id!==orderId||order.restaurantId!==r||!Array.isArray(order.items)||!Array.isArray(order.payments))return {status:'invalid' as const};
@@ -159,7 +163,7 @@ export function createMenuOfferRepository(project:string,database:string,token:(
     if(!outcome)return {status:'invalid' as const};
     if(outcome!=='fenced')return {status:'ok' as const,outcome,version:order.version,order:{...order,updatedAtMs:Date.parse(doc.updateTime)}};
     if(['paid','cancelled'].includes(order.status))return {status:'invalid' as const};
-    const writes=[{update:{name:doc.name,fields:{version:{integerValue:String(expected+1)}}},updateMask:{fieldPaths:['version']},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}],currentDocument:{updateTime:doc.updateTime}}];
+    const writes=[{verify:root+'/'+claimPath,currentDocument:{exists:false}},{update:{name:doc.name,fields:{version:{integerValue:String(expected+1)}}},updateMask:{fieldPaths:['version']},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}],currentDocument:{updateTime:doc.updateTime}}];
     const response=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
     if(response.ok){const commit=await response.json();const updatedAtMs=Date.parse(commit.commitTime);if(!Number.isFinite(updatedAtMs))throw new CommercialUnavailable();return {status:'ok' as const,outcome:'fenced' as const,version:expected+1,order:{...order,version:expected+1,updatedAtMs}};}
     const err=await response.json().catch(()=>({}));
