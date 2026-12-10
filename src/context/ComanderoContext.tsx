@@ -1,4 +1,4 @@
-import {reservePurchaseOperation,clearPurchaseOperation,type PurchaseJournalDb} from '../db/purchaseJournal';
+import {clearPurchaseOperation,type PurchaseJournalDb} from '../db/purchaseJournal';
 import { canKeepAppliedMenuOffer,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
 import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -22,6 +22,7 @@ import {
   commitLocalMutation,
   reconcileLocalOrderOffer,
   completePromotionRecovery,
+  reserveOrderPromotion,
   promotionJournalKey,
   assertNoPendingPromotion,
   ensureSeededAndLoad,
@@ -1957,8 +1958,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if(!stillCurrent())return;
       if(!permission.ok||!authorization.ok||typeof authorization.permit!=='string')throw new Error(authorization.error||'No se autorizó la promoción.');
       const pending={orderId,expectedVersion,operation,permit:authorization.permit};
-      const reservation=await reservePurchaseOperation(journalDb,journalKey,pending);
-      if(!reservation.ok)throw new Error('Existe una promoción pendiente de confirmar en esta cuenta.');
+      const reservation=await reserveOrderPromotion({uid:user.uid,restaurantId:cloudRestaurantId,orderId,expectedVersion,pending});
+      if(!reservation)throw new Error('La cuenta cambió o tiene una operación pendiente. Actualiza antes de continuar.');
       if(!stillCurrent())return;
       let response:Response;
       try{response=await fetch('/api/pro/menu-offers/change',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:session.generation,orderId,operation,permit:pending.permit}),signal:AbortSignal.timeout(20000)});}catch{throw new Error('No se confirmó la operación. No repitas el cobro: actualiza la cuenta desde la nube.');}

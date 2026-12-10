@@ -451,6 +451,14 @@ export async function commitLocalMutation(params: AtomicMutationParams): Promise
     'readwrite'
   );
 
+  // Check within the same transaction as the financial mutation; a separate
+  // preflight alone leaves a race with a promotion journal reserved in another tab.
+  for(const order of params.orders??[]){
+    if((await tx.objectStore('meta').get(promotionJournalKey(order.restaurantId,order.id)))?.value){
+      await tx.done;
+      throw new Error('Hay una promoción sin confirmar. Recupera la cuenta antes de modificarla.');
+    }
+  }
   if (params.restaurant) {
     await tx.objectStore('restaurant').put(params.restaurant);
   }
@@ -761,4 +769,17 @@ export async function completePromotionRecovery(params:{uid:string;restaurantId:
  const ids=new Set([params.order.id,params.order.tableId,local?.tableId].filter(Boolean));
  if(boundAccountScope()!==params.uid||!local||local.restaurantId!==params.restaurantId||local.version>params.order.version||!journal||JSON.stringify(journal.value)!==JSON.stringify(params.pending)||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId)||ids.has(o.meta?.tableId)||ids.has(o.meta?.targetTableId))||conflicts.some(c=>ids.has(c.entityId))){await tx.done;return null;}
  await tx.objectStore('orders').put(params.order);await tx.objectStore('meta').delete(key);await tx.done;return params.order;
+}
+
+/** Reserve an exact promotion attempt only if the persisted order still matches
+ * its quoted version and no local operation or conflict arrived during authorization. */
+export async function reserveOrderPromotion(params:{uid:string;restaurantId:string;orderId:string;expectedVersion:number;pending:unknown}):Promise<boolean>{
+ if(boundAccountScope()!==params.uid)return false;
+ const db=await getDb();if(boundAccountScope()!==params.uid)return false;
+ const tx=db.transaction(['orders','meta','outbox','conflicts'],'readwrite');
+ const key=promotionJournalKey(params.restaurantId,params.orderId),tenantKey=makeTenantKey(params.restaurantId,params.uid);
+ const [order,journal,ops,conflicts]=await Promise.all([tx.objectStore('orders').get(params.orderId),tx.objectStore('meta').get(key),tx.objectStore('outbox').index('by-tenant').getAll(tenantKey),tx.objectStore('conflicts').index('by-tenant').getAll(tenantKey)]);
+ const ids=new Set<string>([params.orderId,...(order?.tableId?[order.tableId]:[])]);
+ if(boundAccountScope()!==params.uid||!order||order.restaurantId!==params.restaurantId||order.version!==params.expectedVersion||order.paidAmount!==0||order.payments.length||['paid','cancelled'].includes(order.status)||journal||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId??'')||ids.has(o.meta?.tableId??'')||ids.has(o.meta?.targetTableId??''))||conflicts.some(c=>ids.has(c.entityId))){await tx.done;return false;}
+ await tx.objectStore('meta').put({key,value:params.pending});await tx.done;return true;
 }
