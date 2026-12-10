@@ -38,7 +38,7 @@ export function validateQRRequest(raw:unknown,products:MenuProduct[],restaurantI
   if(!p||!Number.isSafeInteger(p.price)||p.price<0)return null;
   const variant=line.variantId? p.variants.find(v=>v.id===line.variantId):undefined;
   if((line.variantId&&!variant)||(p.variants.length&&!variant))return null;
-  const addons=line.addonIds.map((id:unknown)=>p.addons.find(a=>a.id===id));
+  const addons=(line.addonIds as unknown[]).map((id:unknown)=>p.addons.find(a=>a.id===id));
   if(addons.some(a=>!a||!Number.isSafeInteger(a.extraPrice)||a.extraPrice<0)|| (variant&&(!Number.isSafeInteger(variant.extraPrice)||variant.extraPrice<0)))return null;
   const extra=addons.map(a=>({id:a!.id,name:a!.name,extraPrice:a!.extraPrice}));
   count+=line.quantity;total+=line.quantity*(p.price+(variant?.extraPrice??0)+extra.reduce((n,a)=>n+a.extraPrice,0));
