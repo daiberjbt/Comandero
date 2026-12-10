@@ -15,3 +15,7 @@ coverage
 **/entitlements.json
 **/gha-creds-*.json
 **/service-account*.json
+
+dev-dist
+tests
+firestore.rules.test.ts

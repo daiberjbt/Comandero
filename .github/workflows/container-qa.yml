@@ -25,6 +25,12 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:18080/healthz
-          curl -fsS http://127.0.0.1:18080/ >/dev/null
+          curl -fsS http://127.0.0.1:18080/ >/tmp/comandero-index.html
+          curl -fsS http://127.0.0.1:18080/manifest.webmanifest >/tmp/comandero-manifest.json
+          curl -fsS http://127.0.0.1:18080/sw.js >/tmp/comandero-sw.js
+          node -e 'const m=require("/tmp/comandero-manifest.json");if(m.start_url!=="/"||m.display!=="standalone"||!m.icons?.length)process.exit(1)'
+          grep -q 'precacheAndRoute' /tmp/comandero-sw.js
+          grep -q 'NetworkOnly' /tmp/comandero-sw.js
+          curl -fsSI http://127.0.0.1:18080/ | grep -qi 'x-frame-options: DENY'
           curl -fsS http://127.0.0.1:18080/api/licensing/public-config >/dev/null
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/unknown)" = 404
