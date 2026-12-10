@@ -955,6 +955,31 @@ export function createServerApp(options?: ServerAppOptions): Express {
     res.status(forbidden?403:409).json({ok:false,error:'No se confirmó la liquidación. Conserva el intento y verifica el dinero recibido antes de continuar.'});
   }));
 
+  // Separate recovery gate: once claims are released publicly, recovery must
+  // remain available even if new promotional mutations are switched off.
+  routePost('/api/pro/menu-offers/checkout-recovery',safe(async(req,res)=>{
+    if(process.env.PRO_MENU_OFFER_CHECKOUT_RECOVERY!=='true'){res.status(503).json({ok:false,error:'Recuperación de cobros aún no habilitada.'});return;}
+    const {restaurantId,deviceId,generation,orderId,action,attemptId,cashSessionId,orderVersion,reason,noMoneyReceived,moneyReceived,payment}=req.body??{};
+    const validId=(v:unknown)=>typeof v==='string'&&ID_PATTERN.test(v);
+    if(![restaurantId,deviceId,orderId].every(validId)||!Number.isSafeInteger(generation)||generation<1||!['inspect','release','reconcile'].includes(action)){res.status(400).json({ok:false,error:'Solicitud de recuperación inválida.'});return;}
+    if(action!=='inspect'&&(!validId(attemptId)||!Number.isSafeInteger(orderVersion)||orderVersion<1||typeof reason!=='string'||reason.trim().length<10||reason.trim().length>500)){res.status(400).json({ok:false,error:'Datos de conciliación inválidos.'});return;}
+    if(action==='release'&&(noMoneyReceived!==true||moneyReceived!==undefined||payment!==undefined)){res.status(400).json({ok:false,error:'Confirma que no recibiste dinero.'});return;}
+    if(action==='reconcile'&&(moneyReceived!==true||noMoneyReceived!==undefined||!validId(cashSessionId)||!payment||!Number.isSafeInteger(payment.tip)||payment.tip<0||payment.tip>100000000||!Array.isArray(payment.payments)||payment.payments.length<1||payment.payments.length>20||payment.payments.some((p:any)=>!p||![p.paymentId,p.methodId].every(validId)||!Number.isSafeInteger(p.amount)||p.amount<=0||p.amount>600000000||!Number.isSafeInteger(p.receivedAmount)||p.receivedAmount<0||p.receivedAmount>600000000))){res.status(400).json({ok:false,error:'Datos del dinero recibido inválidos.'});return;}
+    const caller=await authenticateCaller(req,res);if(!caller)return;
+    const uid=caller.user.uid,authTimeSec=caller.user.authTimeSec;
+    if(typeof authTimeSec!=='number'||!Number.isSafeInteger(authTimeSec)||authTimeSec<1){res.status(403).json({ok:false,error:'Sesión no autorizada.'});return;}
+    if(!menuOfferLimiter(uid).allowed){res.status(429).json({ok:false,error:'Demasiadas solicitudes.'});return;}
+    const session={deviceId,generation,authTimeSec};
+    // The repository checks ownership, active membership and session again
+    // using canonical documents, and fences mutations against concurrent changes.
+    menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
+    const result=action==='inspect'?await menuOfferRepository.inspectCheckoutRecovery(restaurantId,orderId,uid,session):
+      action==='release'?await menuOfferRepository.releaseCheckoutWithoutPayment(restaurantId,orderId,uid,session,{attemptId,expectedVersion:orderVersion,noMoneyReceived:true,reason:reason.trim()}):
+      await menuOfferRepository.settleCheckoutClaim({restaurantId,orderId,uid,cashSessionId,attemptId,orderVersion},session,{tip:payment.tip,payments:payment.payments.map((p:any)=>({paymentId:p.paymentId,methodId:p.methodId,amount:p.amount,receivedAmount:p.receivedAmount}))},{moneyReceived:true,reason:reason.trim()});
+    if(result.status==='ok'){res.json({ok:true,...result});return;}
+    res.status(result.status==='forbidden'||result.status==='expired'?403:409).json({ok:false,error:'No se confirmó la recuperación. Conserva la reserva y verifica el dinero recibido.'});
+  }));
+
   // Authorize the exact attempt before the client persists its recovery journal.
   routePost('/api/pro/menu-offers/permit',safe(async(req,res)=>{
     const {restaurantId,deviceId,generation,orderId,operation}=req.body??{};
