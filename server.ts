@@ -922,6 +922,23 @@ export function createServerApp(options?: ServerAppOptions): Express {
     res.status(result.status==='expired'?403:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':'La promoción no aplica a la versión guardada del pedido.'});
   }));
 
+  // Staged endpoint: keep disabled until settlement and reconciliation enforce claims.
+  routePost('/api/pro/menu-offers/checkout-claim',safe(async(req,res)=>{
+    if(process.env.PRO_MENU_OFFER_MUTATIONS!=='true'||process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS!=='true'){res.status(503).json({ok:false,error:'Reserva de cobro aún no habilitada.'});return;}
+    const {restaurantId,deviceId,generation,orderId,attemptId,cashSessionId,orderVersion}=req.body??{};
+    if([restaurantId,deviceId,orderId,attemptId,cashSessionId].some(v=>typeof v!=='string'||!ID_PATTERN.test(v))||!Number.isSafeInteger(generation)||generation<1||!Number.isSafeInteger(orderVersion)||orderVersion<1){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
+    const caller=await authenticateCaller(req,res);if(!caller)return;
+    const uid=caller.user.uid,authTimeSec=caller.user.authTimeSec;
+    if(!Number.isSafeInteger(authTimeSec)||typeof authTimeSec!=='number'||authTimeSec<1){res.status(403).json({ok:false,error:'Sesión no autorizada.'});return;}
+    if(!menuOfferLimiter(uid).allowed){res.status(429).json({ok:false,error:'Demasiadas solicitudes.'});return;}
+    // Repository rechecks all authorization and canonical state in the conditional commit.
+    menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
+    const result=await menuOfferRepository.acquireCheckoutClaim({restaurantId,orderId,uid,attemptId,cashSessionId,orderVersion},{deviceId,generation,authTimeSec});
+    if(result.status==='ok'){res.json({ok:true,claim:result.claim});return;}
+    const forbidden=result.status==='expired'||result.status==='forbidden';
+    res.status(forbidden?403:409).json({ok:false,error:forbidden?'Sesión o Plan Pro no autorizado.':'La cuenta no admite la reserva o ya tiene un intento pendiente. No recibas dinero hasta verificarla.'});
+  }));
+
   // Authorize the exact attempt before the client persists its recovery journal.
   routePost('/api/pro/menu-offers/permit',safe(async(req,res)=>{
     const {restaurantId,deviceId,generation,orderId,operation}=req.body??{};
