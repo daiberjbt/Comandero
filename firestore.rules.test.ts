@@ -11,6 +11,7 @@ import {
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -986,4 +987,45 @@ test('menu offer storage denies direct client access',{skip:SKIP_MSG},async()=>{
   await assertFails(getDoc(ref));await assertFails(setDoc(ref,{payload:'tampered'}));await assertFails(deleteDoc(ref));
  }
  await assertFails(getDoc(doc(testEnv.unauthenticatedContext().firestore(),'_proMenuOffers','rest_1')));
+});
+
+test('promotional checkout: concurrent authenticated transactions preserve one payment and atomic cash/table state',{skip:SKIP_MSG},async()=>{
+ if(!testEnv)throw new Error('Missing emulator');
+ const {promotionalCheckoutConflict}=await import('./src/utils/menuOffers');
+ const seed=async(closed=false,reassigned=false)=>{
+  await testEnv!.withSecurityRulesDisabled(async ctx=>{
+   const db=ctx.firestore();
+   await setDoc(doc(db,'restaurants','rest_1','orders','ord_promo'),buildOrderDoc('rest_1','ord_promo',{status:'delivered',tableId:'tbl_1',discount:3000,tax:2160,ivaTax:0,incTax:2160,total:29160,appliedMenuOffer:{offerId:'promo1',offerRevision:1,name:'Combo',discountCop:3000,appliedAtMs:Date.now(),basketKey:'qa'}}));
+   await updateDoc(doc(db,'restaurants','rest_1','tables','tbl_1'),{status:'occupied',currentOrderId:reassigned?'ord_pending':'ord_promo'});
+   await updateDoc(doc(db,'restaurants','rest_1','cashSessions','cs_open'),{status:closed?'closed':'open',expectedCash:100000,totalSales:0,appliedPaymentIds:[],salesByMethod:{}});
+  });
+ };
+ const pay=async(uid:string,id:string)=>{
+  const db=verifiedCtx(uid).firestore();
+  const order=doc(db,'restaurants','rest_1','orders','ord_promo'),cash=doc(db,'restaurants','rest_1','cashSessions','cs_open'),table=doc(db,'restaurants','rest_1','tables','tbl_1');
+  return runTransaction(db,async tx=>{
+   const [o,c,t]=await Promise.all([tx.get(order),tx.get(cash),tx.get(table)]);
+   const data=o.data()!,shift=c.data()!;
+   if(data.status==='paid'||data.version!==1)return false;
+   if(promotionalCheckoutConflict({orderId:'ord_promo',localTableId:'tbl_1',remoteTableId:data.tableId,cashSessionId:'cs_open',cashExists:c.exists(),cashOpen:shift.status==='open',releaseTableId:'tbl_1',tableExists:t.exists(),tableOrderId:t.data()?.currentOrderId}))return false;
+   tx.update(order,{status:'paid',paidAmount:29160,payments:[{paymentId:id,methodId:'pm_cash',methodName:'Efectivo',amount:29160,receivedAmount:29160,changeAmount:0,tipAmount:0,paidAtMs:Date.now(),cashierId:uid,cashierName:uid}],closedAtMs:Date.now(),version:2,updatedAt:serverTimestamp()});
+   tx.update(cash,{expectedCash:129160,totalSales:29160,appliedPaymentIds:[id],salesByMethod:{Efectivo:29160},version:2,updatedAt:serverTimestamp()});
+   tx.update(table,{status:'available',currentOrderId:deleteField(),version:2,updatedAt:serverTimestamp()});
+   return true;
+  });
+ };
+ const verify=async(paid:boolean,reassigned=false)=>{
+  const db=verifiedCtx('u_admin').firestore();
+  const [o,c,t]=await Promise.all([getDoc(doc(db,'restaurants','rest_1','orders','ord_promo')),getDoc(doc(db,'restaurants','rest_1','cashSessions','cs_open')),getDoc(doc(db,'restaurants','rest_1','tables','tbl_1'))]);
+  assert.equal(o.data()?.paidAmount,paid?29160:0);assert.equal(o.data()?.payments.length,paid?1:0);assert.equal(c.data()?.totalSales,paid?29160:0);assert.equal(c.data()?.appliedPaymentIds.length,paid?1:0);assert.equal(t.data()?.currentOrderId,paid?undefined:reassigned?'ord_pending':'ord_promo');
+ };
+ await seed(true);assert.equal(await pay('u_admin','closed'),false);await verify(false);
+ await seed(false,true);assert.equal(await pay('u_admin','moved'),false);await verify(false,true);
+ await seed();
+ const db=verifiedCtx('u_admin').firestore();
+ await assertFails(updateDoc(doc(db,'restaurants','rest_1','orders','ord_promo'),{discount:1,updatedAt:serverTimestamp()}));
+ await assertFails(pay('u_waiter','unauthorized'));
+ await verify(false);
+ const results=await Promise.all([pay('u_admin','p1'),pay('u_cashier','p2')]);
+ assert.equal(results.filter(Boolean).length,1);await verify(true);
 });
