@@ -1057,10 +1057,19 @@ test('promotional checkout: concurrent authenticated transactions preserve one p
   await assertFails(getDoc(claim));await assertFails(setDoc(claim,{uid}));await assertFails(deleteDoc(claim));
   await assertFails(updateDoc(doc(client,'restaurants','rest_1','orders','ord_promo'),{tip:0,version:2,updatedAt:serverTimestamp()}));
  }
+ await testEnv!.withSecurityRulesDisabled(async ctx=>{
+  await setDoc(doc(ctx.firestore(),'_proCheckoutClaims','rest_1','cashLocks','cs_open'),{orderIds:['ord_promo']});
+ });
+ const cashLock=doc(db,'_proCheckoutClaims','rest_1','cashLocks','cs_open');
+ await assertFails(getDoc(cashLock));await assertFails(deleteDoc(cashLock));
+ await assertFails(updateDoc(td,{status:'available',currentOrderId:deleteField(),version:2,updatedAt:serverTimestamp()}));
+ await assertFails(deleteDoc(td));
+ const closure={status:'closed',countedCash:100000,difference:0,closedBy:'u_admin',closedByName:'Admin',closedAtMs:Date.now(),version:2,updatedAt:serverTimestamp()};
+ await assertFails(updateDoc(cd,closure));
  await assertFails(pay('u_admin','claimed-admin'));
  await assertFails(pay('u_cashier','claimed-cashier'));
  await verify(false);
- await testEnv!.withSecurityRulesDisabled(async ctx=>{await deleteDoc(doc(ctx.firestore(),'_proCheckoutClaims','rest_1','orders','ord_promo'));});
+ await testEnv!.withSecurityRulesDisabled(async ctx=>{await deleteDoc(doc(ctx.firestore(),'_proCheckoutClaims','rest_1','orders','ord_promo'));await deleteDoc(doc(ctx.firestore(),'_proCheckoutClaims','rest_1','cashLocks','cs_open'));});
  assert.equal(await pay('u_admin','after-server-release'),true);await verify(true);
 
 });
