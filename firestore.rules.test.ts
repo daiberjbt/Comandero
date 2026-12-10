@@ -948,3 +948,21 @@ test('QR notification is readable only by eligible staff; private QR documents r
  await testEnv!.withSecurityRulesDisabled(async ctx=>{await updateDoc(doc(ctx.firestore(),'_platformCommercialV2','config','restaurants','rest_1'),{proExpiresAtMs:Date.now()-1000});});
  await assertFails(getDoc(doc(verifiedCtx('u_admin').firestore(),'restaurants','rest_1','qrSignals','inbox')));
 });
+
+test('purchase ledger is inaccessible to all direct client roles',{skip:SKIP_MSG},async()=>{
+ if(!testEnv)throw new Error('Missing emulator');
+ await testEnv.withSecurityRulesDisabled(async ctx=>{
+  const db=ctx.firestore();
+  await setDoc(doc(db,'_proPurchaseLedger','rest_1'),{payload:'private'});
+  await setDoc(doc(db,'_proPurchaseLedger','rest_1','months','2026-12'),{payload:'private'});
+ });
+ for(const uid of ['u_admin','u_waiter','u_platform','u_r2_admin']){
+  const db=verifiedCtx(uid).firestore();
+  for(const ref of [doc(db,'_proPurchaseLedger','rest_1'),doc(db,'_proPurchaseLedger','rest_1','months','2026-12')]){
+   await assertFails(getDoc(ref));await assertFails(setDoc(ref,{payload:'tampered'}));await assertFails(deleteDoc(ref));
+  }
+  await assertFails(getDocs(collection(db,'_proPurchaseLedger','rest_1','months')));
+ }
+ const anon=testEnv.unauthenticatedContext().firestore();
+ await assertFails(getDoc(doc(anon,'_proPurchaseLedger','rest_1')));
+});

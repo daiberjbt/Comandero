@@ -41,4 +41,25 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: npx --yes firebase-tools@13.35.1 emulators:exec --only firestore --project demo-comandero-qa --config firebase.qa.json "bun run test:rules"
 
-      - run: npx --yes firebase-tools@13.35.1 emulators:exec --only firestore --project demo-comandero-qa --config firebase.qa.json "bunx tsx --test --test-concurrency=1 tests/splitCommercial.integration.ts tests/publicMenu.integration.ts"
+      - run: npx --yes firebase-tools@13.35.1 emulators:exec --only firestore --project demo-comandero-qa --config firebase.qa.json "bunx tsx --test --test-concurrency=1 tests/splitCommercial.integration.ts tests/publicMenu.integration.ts tests/purchaseLedger.integration.ts"
+
+  purchase-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Test IndexedDB recovery in Chrome with isolated data
+        run: |
+          set -euo pipefail
+          bunx esbuild tests/purchaseJournal.browser.ts --bundle --format=esm --outfile=/tmp/purchase-journal-qa/test.js
+          printf '<!doctype html><body>RUNNING<script type="module" src="./test.js"></script></body>' >/tmp/purchase-journal-qa/index.html
+          python3 -m http.server 18765 --bind 127.0.0.1 --directory /tmp/purchase-journal-qa >/tmp/purchase-journal-server.log 2>&1 &
+          PID=$!
+          trap 'kill "$PID" || true' EXIT
+          for i in $(seq 1 15); do curl -fsS http://127.0.0.1:18765/ >/dev/null && break; sleep 1; done
+          google-chrome --headless --no-sandbox --disable-dev-shm-usage --disable-background-networking --user-data-dir=/tmp/purchase-journal-chrome --remote-debugging-address=127.0.0.1 --remote-debugging-port=19222 about:blank >/tmp/purchase-chrome.log 2>&1 &
+          CHROME_PID=$!
+          trap 'kill "$CHROME_PID" "$PID" 2>/dev/null || true' EXIT
+          node scripts/checkPurchaseBrowser.mjs

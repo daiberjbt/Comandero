@@ -1,3 +1,4 @@
+import { createPurchaseRepository } from './server/purchaseRepository.ts';
 import { registerPublicMenuRoutes } from './server/publicMenuRoutes.ts';
 import { createPublicMenuRepository, type PublicMenuRepository } from './server/publicMenuRepository.ts';
 import { decideSession, transferDeviceSlot, hasLivePro, staffLeaseEnd, ownerOnlyDevices } from './server/sessionPolicy.ts';
@@ -63,6 +64,7 @@ export interface PersistedEntitlement extends LegacyEntitlementRecord {}
 
 export interface ServerAppOptions {
   publicMenuRepository?: PublicMenuRepository;
+  purchaseRepository?: ReturnType<typeof createPurchaseRepository>;
   commercialRepository?: CommercialRepository | SplitCommercialRepository;
   entitlementSecret?: string;
   activationSecret?: string;
@@ -567,6 +569,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
     res.once('finish',release);res.once('close',release);
     next();
   });
+  const purchaseRestoreParser=express.json({limit:'1mb'});
+  app.use((req,res,next)=>req.method==='POST'&&req.path==='/api/pro/purchases/restore'?purchaseRestoreParser(req,res,next):next());
   app.use(express.json({ limit: '32kb' }));
 
   const firebaseCfg = loadFirebaseAppletConfig();
@@ -794,6 +798,36 @@ export function createServerApp(options?: ServerAppOptions): Express {
       return true;
     }
   });
+
+
+  // Private purchase ledger: owner/delegated administrator only, never public QR access.
+  let purchaseRepository=options?.purchaseRepository;
+  const purchaseLimiter=createSlidingWindowRateLimiter(30,60000,3000);
+  routePost(['/api/pro/purchases','/api/pro/purchases/restore'],safe(async(req,res)=>{
+    const {restaurantId,deviceId,generation,action,month}=req.body??{};
+    if(typeof restaurantId!=='string'||!ID_PATTERN.test(restaurantId)||typeof deviceId!=='string'||!ID_PATTERN.test(deviceId)||!Number.isSafeInteger(generation)){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
+    const caller=await authenticateCaller(req,res);if(!caller)return;
+    const uid=caller.user.uid;
+    if(!purchaseLimiter(uid).allowed){res.status(429).json({ok:false,error:'Demasiadas solicitudes.'});return;}
+    const accountId='acct_'+uid;
+    const session=(await readCommercial({restaurantId:accountId})).store.restaurants[accountId]?.accountSession;
+    if(!session||!Number.isSafeInteger(caller.user.authTimeSec)||session.uid!==uid||session.deviceId!==deviceId||session.generation!==generation||session.authTimeSec!==caller.user.authTimeSec||session.expiresAtMs<=Date.now()||session.restaurantId!==restaurantId){res.status(403).json({ok:false,error:'Sesión no autorizada.'});return;}
+    const member=await fetchMembershipFn(restaurantId,uid,caller.idToken);
+    if(!member||member.status!=='active'||member.role!=='admin'||!await canManageTeam(restaurantId,uid,caller.idToken)){res.status(403).json({ok:false,error:'Acceso reservado a administradores autorizados.'});return;}
+    const billing=(await readCommercial({restaurantId})).store.restaurants[restaurantId];
+    const active=hasLivePro(billing,Date.now());
+    // Owner can export existing data after expiration, but cannot modify it.
+    if(!active&&(action!==undefined||!await isOwner(restaurantId,uid,caller.idToken))){res.status(403).json({ok:false,error:'Necesitas Plan Pro vigente.'});return;}
+    const restoring=req.path==='/api/pro/purchases/restore';
+    if(restoring!==(action?.kind==='restore')){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
+    if(restoring&&!await isOwner(restaurantId,uid,caller.idToken)){res.status(403).json({ok:false,error:'Solo el propietario puede restaurar respaldos.'});return;}
+    purchaseRepository??=createPurchaseRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
+    if(month!==undefined&&(typeof month!=='string'||!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))){res.status(400).json({ok:false,error:'Mes inválido.'});return;}
+    if(action===undefined){if(month!==undefined){res.json({ok:true,readOnly:!active,...await purchaseRepository.listMonth(restaurantId,month)});return;}res.json({ok:true,readOnly:!active,state:await purchaseRepository.list(restaurantId)});return;}
+    const result=await purchaseRepository.mutate(restaurantId,action,month);
+    if(result.status==='ok'){if(month!==undefined){const purchases=result.state.purchases.filter(p=>p.date.startsWith(month+'-')),ids=new Set(purchases.map(p=>p.id));res.json({ok:true,readOnly:false,state:{suppliers:result.state.suppliers,purchases,payments:result.state.payments.filter(p=>ids.has(p.purchaseId))},allPendingCop:'allPendingCop' in result?result.allPendingCop:result.state.purchases.reduce((n,p)=>n+p.amountCop-p.paidCop,0)});return;}res.json({ok:true,readOnly:false,state:result.state});return;}
+    res.status(result.status==='expired'?403:result.status==='invalid'?400:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':result.status==='capacity'?'Se alcanzó el límite del registro. No se perdió información.':result.status==='conflict'?'Otro dispositivo modificó los datos. Actualiza e intenta nuevamente.':'Datos inválidos, duplicados o saldo insuficiente.'});
+  }));
 
   // Legal contact information is intentionally public; configure only business contact details.
   routeGet('/api/legal/profile',safe((_req,res)=>{
