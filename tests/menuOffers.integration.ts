@@ -116,6 +116,12 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  const retry=await b.acquireCheckoutClaim(winner,winnerSession);
  assert.equal(retry.status,'ok');
  if(retry.status==='ok')assert.deepEqual(retry.claim,claims.find(x=>x.status==='ok')?.claim);
+ // A legitimately renewed session still cannot reuse a claim from the old epoch.
+ const renewed={...winnerSession,generation:2,authTimeSec:124};
+ await put('_platformCommercialV2/config/restaurants/acct_'+winner.uid,{payload:JSON.stringify({accountSession:{uid:winner.uid,deviceId:renewed.deviceId,restaurantId:r,generation:renewed.generation,authTimeSec:renewed.authTimeSec,expiresAtMs:expiry}})});
+ assert.equal((await a.acquireCheckoutClaim(winner,winnerSession)).status,'forbidden');
+ assert.equal((await a.acquireCheckoutClaim(winner,renewed)).status,'conflict');
+ await put('_platformCommercialV2/config/restaurants/acct_'+winner.uid,{payload:JSON.stringify({accountSession:{uid:winner.uid,deviceId:winnerSession.deviceId,restaurantId:r,generation:winnerSession.generation,authTimeSec:winnerSession.authTimeSec,expiresAtMs:expiry}})});
  await put('restaurants/'+r+'/members/'+winner.uid,{status:'revoked',role:'cajero'});
  assert.equal((await a.acquireCheckoutClaim(winner,winnerSession)).status,'forbidden');
  await billing(Date.now()-1000);
