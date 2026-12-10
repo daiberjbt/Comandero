@@ -51,11 +51,13 @@ export function createMenuOfferRepository(project:string,database:string,token:(
    if(![r,orderId,uid,cashSessionId,input.attemptId,session.deviceId].every(validId)||!Number.isSafeInteger(input.orderVersion)||input.orderVersion<1||!Number.isSafeInteger(session.generation)||session.generation<1||!Number.isSafeInteger(session.authTimeSec)||session.authTimeSec<1)return {status:'invalid' as const};
    const p='_proCheckoutClaims/'+r+'/orders/'+orderId;
    const cashLockPath='_proCheckoutClaims/'+r+'/cashLocks/'+cashSessionId;
+   const auditPath='_proCheckoutRecoveryAudit/'+r+'/orders/'+orderId+'/attempts/'+input.attemptId;
    const accountPath='_platformCommercialV2/config/restaurants/acct_'+uid;
    const billingPath='_platformCommercialV2/config/restaurants/'+r;
    for(let i=0;i<3;i++){
-    const [old,orderDoc,cash,billing,member,account,cashLock]=await Promise.all([
-     read(p),read('restaurants/'+r+'/orders/'+orderId),read('restaurants/'+r+'/cashSessions/'+cashSessionId),read(billingPath),read('restaurants/'+r+'/members/'+uid),read(accountPath),read(cashLockPath)]);
+    const [old,orderDoc,cash,billing,member,account,cashLock,audit]=await Promise.all([
+     read(p),read('restaurants/'+r+'/orders/'+orderId),read('restaurants/'+r+'/cashSessions/'+cashSessionId),read(billingPath),read('restaurants/'+r+'/members/'+uid),read(accountPath),read(cashLockPath),read(auditPath)]);
+    if(audit)return {status:'conflict' as const};
     const now=Date.now(),expiry=Number(billing?.fields?.proExpiresAtMs?.integerValue);
     if(!billing||billing.fields?.proRevoked?.booleanValue!==false||!Number.isSafeInteger(expiry)||expiry<=now)return {status:'expired' as const};
     if(!account||!member||member.fields?.status?.stringValue!=='active'||!['admin','cajero'].includes(member.fields?.role?.stringValue??'')||billing.fields?.authorizedDevices?.mapValue?.fields?.[session.deviceId]?.stringValue!==uid)return {status:'forbidden' as const};
@@ -73,7 +75,7 @@ export function createMenuOfferRepository(project:string,database:string,token:(
     if(plan.status!=='acquire'&&plan.status!=='same')return {status:plan.status};
     // Verify even on retry; never return a stale authorization after a concurrent change.
     const checks=[...new Map([orderDoc,cash,billing,member,account,...(table?[table]:[])].map(d=>[d.name,d])).values()];
-    const writes:Record<string,unknown>[] = checks.map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}}));
+    const writes:Record<string,unknown>[] = [...checks.map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}})),{verify:root+'/'+auditPath,currentDocument:{exists:false}}];
     const lockOrders=cashLock?unpack(cashLock.fields).orderIds:[];
     if(!Array.isArray(lockOrders)||lockOrders.length>100||!lockOrders.every(validId)||new Set(lockOrders).size!==lockOrders.length)throw new CommercialUnavailable();
     if(old){
