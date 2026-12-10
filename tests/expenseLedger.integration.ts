@@ -32,4 +32,13 @@ test('Expense REST atomic writes, isolated months, retries, void and subscriptio
  await billing(Date.now()+3600000);
  calls.length=0;assert.equal((await a.list(r,month)).length,2);assert.equal(calls.length,1);
  calls.length=0;assert.equal((await a.mutate(r,month,action())).status,'ok');assert.equal(calls.length,3);
+
+ const snapshot=await a.list(r,month);
+ const backup={schemaVersion:1,restaurantId:r,month,entries:snapshot};
+ assert.equal((await a.mutate(r,month,{kind:'restore',backup})).status,'ok');
+ assert.equal((await a.mutate(r,month,{kind:'restore',backup:{...backup,restaurantId:other}})).status,'invalid');
+ assert.deepEqual(await a.list(r,month),snapshot);
+ const extra=action().expense;
+ assert.equal((await a.mutate(r,month,{kind:'restore',backup:{...backup,entries:[extra]}})).status,'ok');
+ assert.equal((await a.list(r,month)).length,snapshot.length+1);
 });

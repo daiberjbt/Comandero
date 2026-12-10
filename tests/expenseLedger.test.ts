@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {applyExpenseAction,summarizeOperatingResult} from '../src/utils/expenseLedger';
+import {applyExpenseAction,mergeExpenseBackup,summarizeOperatingResult} from '../src/utils/expenseLedger';
 const month='2026-12',id='m2026-12_12345678-1234-1234-1234-123456789abc';
 const expense={id,date:'2026-12-10',category:'rent' as const,description:'Arriendo',amountCop:100000,reference:'',notes:''};
 test('expense append, retry, conflict and void retain audit history',()=>{
@@ -22,4 +22,19 @@ test('operating estimate excludes taxes, tips, foreign tenant and duplicate cash
  assert.equal(summarizeOperatingResult({...input,costOfGoodsSoldCop:null}).operatingResultCop,null);
  assert.equal(summarizeOperatingResult({...input,historyConfirmed:false}).operatingResultCop,null);
  assert.throws(()=>summarizeOperatingResult({...input,orders:[order,order]}),/duplicado/);
+});
+
+test('expense backup preserves existing cancellation and rejects conflicts or foreign month/tenant',()=>{
+ const backup={schemaVersion:1,restaurantId:'r1',month,entries:[expense]};
+ const restored=mergeExpenseBackup([],backup,'r1',month)!;
+ assert.deepEqual(restored.entries,[expense]);assert.equal(restored.duplicate,false);
+ assert.equal(mergeExpenseBackup(restored.entries,backup,'r1',month)?.duplicate,true);
+ assert.equal(mergeExpenseBackup([],backup,'r2',month),null);
+ assert.equal(mergeExpenseBackup([],backup,'r1','2027-01'),null);
+ assert.equal(mergeExpenseBackup([], {...backup,entries:[expense,expense]},'r1',month),null);
+ const cancelled={...expense,voided:true as const};
+ assert.deepEqual(mergeExpenseBackup([cancelled],backup,'r1',month)?.entries,[cancelled]);
+ assert.equal(mergeExpenseBackup([expense],{...backup,entries:[cancelled]},'r1',month),null);
+ assert.equal(mergeExpenseBackup([expense],{...backup,entries:[{...expense,amountCop:1}]},'r1',month),null);
+ assert.deepEqual(mergeExpenseBackup([],{...backup,entries:[cancelled]},'r1',month)?.entries,[cancelled]);
 });

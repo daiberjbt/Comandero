@@ -1,4 +1,4 @@
-import {applyExpenseAction,validateExpense,type ExpenseEntry} from '../src/utils/expenseLedger.ts';
+import {applyExpenseAction,mergeExpenseBackup,validateExpense,type ExpenseEntry} from '../src/utils/expenseLedger.ts';
 import {CommercialUnavailable} from './commercialRepository.ts';
 type Doc={name:string;updateTime:string;fields?:Record<string,{stringValue?:string;integerValue?:string;booleanValue?:boolean}>};
 export function createExpenseRepository(project:string,database:string,token:()=>Promise<string>,request:typeof fetch=fetch){
@@ -24,7 +24,9 @@ export function createExpenseRepository(project:string,database:string,token:()=
     const [old,billing]=await Promise.all([read(p),read('_platformCommercialV2/config/restaurants/'+r)]);
     const expiry=Number(billing?.fields?.proExpiresAtMs?.integerValue);
     if(!billing||billing.fields?.proRevoked?.booleanValue!==false||!Number.isSafeInteger(expiry)||expiry<=Date.now())return {status:'expired' as const};
-    const result=applyExpenseAction(decode(old,month),raw,month);
+    const entries=decode(old,month);
+    const restore=raw&&typeof raw==='object'&&(raw as {kind?:unknown}).kind==='restore';
+    const result=restore?mergeExpenseBackup(entries,(raw as {backup?:unknown}).backup,r,month):applyExpenseAction(entries,raw,month);
     if(!result)return {status:'invalid' as const};
     if(expiry<=Date.now())return {status:'expired' as const};
     if(result.duplicate)return {status:'ok' as const,entries:result.entries};

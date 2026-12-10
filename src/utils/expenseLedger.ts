@@ -5,7 +5,7 @@ export const expenseCategories={rent:'Arriendo',utilities:'Servicios públicos',
 export type ExpenseCategory=keyof typeof expenseCategories;
 export type Expense={id:string;date:string;category:ExpenseCategory;description:string;amountCop:number;reference:string;notes:string};
 export type ExpenseEntry=Expense&{voided?:true};
-export type ExpenseAction={kind:'expense';expense:Expense}|{kind:'void';id:string};
+export type ExpenseAction={kind:'expense';expense:Expense}|{kind:'void';id:string}|{kind:'restore';backup:unknown};
 const money=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=500000000;
 const text=(v:unknown,max:number)=>typeof v==='string'&&v.trim().length<=max?v.trim():null;
 export function validateExpense(raw:unknown):Expense|null{
@@ -55,4 +55,27 @@ export function summarizeOperatingResult(input:{restaurantId:string;month:string
  }}
  const operatingResultCop=historyConfirmed&&costOfGoodsSoldCop!==null?netSalesCop-costOfGoodsSoldCop-recordedExpensesCop:null;
  return {netSalesCop,recordedExpensesCop,cashOutflowsCop,paidOrders,operatingResultCop,marginPct:operatingResultCop!==null&&netSalesCop>0?100*operatingResultCop/netSalesCop:null};
+}
+
+/** Restore only missing entries. Existing records, including their cancellation state, are immutable. */
+export function mergeExpenseBackup(current:readonly ExpenseEntry[],raw:unknown,restaurantId:string,month:string):{entries:ExpenseEntry[];duplicate:boolean}|null{
+ if(!raw||typeof raw!=='object')return null;
+ const x=raw as Record<string,unknown>;
+ if(x.schemaVersion!==1||x.restaurantId!==restaurantId||x.month!==month||!Array.isArray(x.entries)||x.entries.length>1000)return null;
+ const merged=new Map(current.map(e=>[e.id,e])),seen=new Set<string>();
+ for(const rawEntry of x.entries){
+  const entry=validateExpense(rawEntry);
+  if(!entry||entry.date.slice(0,7)!==month||seen.has(entry.id)||(rawEntry.voided!==undefined&&rawEntry.voided!==true))return null;
+  seen.add(entry.id);
+  const candidate:ExpenseEntry={...entry,...(rawEntry.voided?{voided:true as const}:{})};
+  const old=merged.get(entry.id);
+  if(old){
+   const {voided:oldVoid,...original}=old;
+   if(JSON.stringify(original)!==JSON.stringify(entry))return null;
+   // A stale export may not undo a cancellation. An imported cancellation may not void a live entry.
+   if(candidate.voided&&!oldVoid)return null;
+  }else merged.set(entry.id,candidate);
+ }
+ if(merged.size>1000)return null;
+ return {entries:[...merged.values()],duplicate:merged.size===current.length};
 }

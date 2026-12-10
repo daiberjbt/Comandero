@@ -572,7 +572,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     next();
   });
   const purchaseRestoreParser=express.json({limit:'1mb'});
-  app.use((req,res,next)=>req.method==='POST'&&req.path==='/api/pro/purchases/restore'?purchaseRestoreParser(req,res,next):next());
+  app.use((req,res,next)=>req.method==='POST'&&['/api/pro/purchases/restore','/api/pro/expenses/restore'].includes(req.path)?purchaseRestoreParser(req,res,next):next());
   app.use(express.json({ limit: '32kb' }));
 
   const firebaseCfg = loadFirebaseAppletConfig();
@@ -834,7 +834,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
   // Expenses are private, independent of cash movements and purchase obligations.
   let expenseRepository=options?.expenseRepository;
   const expenseLimiter=createSlidingWindowRateLimiter(30,60000,3000);
-  routePost('/api/pro/expenses',safe(async(req,res)=>{
+  routePost(['/api/pro/expenses','/api/pro/expenses/restore'],safe(async(req,res)=>{
     const {restaurantId,deviceId,generation,action,month}=req.body??{};
     if(typeof restaurantId!=='string'||!ID_PATTERN.test(restaurantId)||typeof deviceId!=='string'||!ID_PATTERN.test(deviceId)||!Number.isSafeInteger(generation)||generation<1||typeof month!=='string'||!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
     const caller=await authenticateCaller(req,res);if(!caller)return;
@@ -849,8 +849,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const active=hasLivePro(billing,Date.now());
     if(!active&&(action!==undefined||!await isOwner(restaurantId,uid,caller.idToken))){res.status(403).json({ok:false,error:'Necesitas Plan Pro vigente.'});return;}
     // Cancellation is destructive to financial totals, so restrict it to the owner.
-    if(action!==undefined&&(!action||!['expense','void'].includes(action.kind))){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
-    if(action?.kind==='void'&&!await isOwner(restaurantId,uid,caller.idToken)){res.status(403).json({ok:false,error:'Solo el propietario puede anular gastos.'});return;}
+    if(action!==undefined&&(!action||!['expense','void','restore'].includes(action.kind))){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
+    if((req.path==='/api/pro/expenses/restore')!==(action?.kind==='restore')){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
+    if(['void','restore'].includes(action?.kind)&&!await isOwner(restaurantId,uid,caller.idToken)){res.status(403).json({ok:false,error:'Solo el propietario puede anular gastos o restaurar respaldos.'});return;}
     expenseRepository??=createExpenseRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
     if(action===undefined){res.json({ok:true,readOnly:!active,entries:await expenseRepository.list(restaurantId,month)});return;}
     const result=await expenseRepository.mutate(restaurantId,month,action);
