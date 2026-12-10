@@ -939,6 +939,22 @@ export function createServerApp(options?: ServerAppOptions): Express {
     res.status(forbidden?403:409).json({ok:false,error:forbidden?'Sesión o Plan Pro no autorizado.':'La cuenta no admite la reserva o ya tiene un intento pendiente. No recibas dinero hasta verificarla.'});
   }));
 
+  // Staged settlement endpoint; keep both gates disabled until recovery and UI are ready.
+  routePost('/api/pro/menu-offers/checkout-settle',safe(async(req,res)=>{
+    if(process.env.PRO_MENU_OFFER_MUTATIONS!=='true'||process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS!=='true'){res.status(503).json({ok:false,error:'Liquidación promocional aún no habilitada.'});return;}
+    const {restaurantId,deviceId,generation,orderId,attemptId,cashSessionId,orderVersion,payment}=req.body??{};
+    if([restaurantId,deviceId,orderId,attemptId,cashSessionId].some(v=>typeof v!=='string'||!ID_PATTERN.test(v))||![generation,orderVersion].every(v=>Number.isSafeInteger(v)&&v>0)||!payment||!Number.isSafeInteger(payment.tip)||payment.tip<0||payment.tip>100000000||!Array.isArray(payment.payments)||payment.payments.length<1||payment.payments.length>20||payment.payments.some((p:any)=>!p||[p.paymentId,p.methodId].some(v=>typeof v!=='string'||!ID_PATTERN.test(v))||!Number.isSafeInteger(p.amount)||p.amount<=0||p.amount>600000000||!Number.isSafeInteger(p.receivedAmount)||p.receivedAmount<0||p.receivedAmount>600000000)){res.status(400).json({ok:false,error:'Solicitud de liquidación inválida.'});return;}
+    const caller=await authenticateCaller(req,res);if(!caller)return;
+    const uid=caller.user.uid,authTimeSec=caller.user.authTimeSec;
+    if(typeof authTimeSec!=='number'||!Number.isSafeInteger(authTimeSec)||authTimeSec<1){res.status(403).json({ok:false,error:'Sesión no autorizada.'});return;}
+    if(!menuOfferLimiter(uid).allowed){res.status(429).json({ok:false,error:'Demasiadas solicitudes.'});return;}
+    menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
+    const result=await menuOfferRepository.settleCheckoutClaim({restaurantId,orderId,uid,attemptId,cashSessionId,orderVersion},{deviceId,generation,authTimeSec},{tip:payment.tip,payments:payment.payments.map((p:any)=>({paymentId:p.paymentId,methodId:p.methodId,amount:p.amount,receivedAmount:p.receivedAmount}))});
+    if(result.status==='ok'){res.json({ok:true,duplicate:result.duplicate,receipt:result.receipt});return;}
+    const forbidden=result.status==='expired'||result.status==='forbidden';
+    res.status(forbidden?403:409).json({ok:false,error:'No se confirmó la liquidación. Conserva el intento y verifica el dinero recibido antes de continuar.'});
+  }));
+
   // Authorize the exact attempt before the client persists its recovery journal.
   routePost('/api/pro/menu-offers/permit',safe(async(req,res)=>{
     const {restaurantId,deviceId,generation,orderId,operation}=req.body??{};
