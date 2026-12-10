@@ -37,25 +37,25 @@ function showDetail(p){
  if(p.addons.length){body.append(node('h3','Adiciones'));for(const a of p.addons){const label=node('label');label.className='option';const input=node('input');input.type='checkbox';if(menu.orderingEnabled){label.append(input);checks.push({input,a});}label.append(document.createTextNode(a.name+' · +'+currency(a.extraPrice)));body.append(label);}}
  if(menu.orderingEnabled){
   const qty=node('select');qty.setAttribute('aria-label','Cantidad');for(let i=1;i<=10;i++){const o=node('option',String(i));o.value=String(i);qty.append(o);}
-  const notes=node('textarea');notes.placeholder='Ej. Sin cebolla';notes.maxLength=200;notes.setAttribute('aria-label','Observaciones');
-  body.append(node('h3','Cantidad'),qty,node('h3','Observaciones'),notes);
+  const notes=node('textarea');notes.placeholder='Ej. Sin cebolla, salsa aparte';notes.maxLength=200;notes.rows=3;notes.setAttribute('aria-label','Observaciones');
+  const counter=node('p','0 / 200 caracteres · opcional');notes.addEventListener('input',()=>{counter.textContent=notes.value.length+' / 200 caracteres · opcional';});body.append(node('h3','Cantidad'),qty,node('h3','Observaciones'),notes,counter);
   const add=node('button');add.className='primary detail-add';add.disabled=sending||!!requestId;
   const price=()=>p.price+(p.variants.find(v=>v.id===variant.value)?.extraPrice||0)+checks.filter(c=>c.input.checked).reduce((n,c)=>n+c.a.extraPrice,0);
   const update=()=>{add.textContent='Añadir · '+currency(price()*Number(qty.value));};variant.addEventListener('change',update);qty.addEventListener('change',update);checks.forEach(c=>c.input.addEventListener('change',update));update();
-  add.addEventListener('click',()=>{if(sending||requestId||cart.length>=20||cart.reduce((n,l)=>n+l.quantity,0)+Number(qty.value)>40){add.textContent='Límite de pedido alcanzado';return;}const v=p.variants.find(v=>v.id===variant.value),addons=checks.filter(c=>c.input.checked).map(c=>c.a);cart.push({productId:p.id,productName:p.name,quantity:Number(qty.value),variantId:v?.id,addonIds:addons.map(a=>a.id),notes:notes.value.trim(),price:price()});renderCart();dialog.close();});body.append(add);
+  add.addEventListener('click',()=>{if(sending||requestId||cart.length>=20||cart.reduce((n,l)=>n+l.quantity,0)+Number(qty.value)>40){add.textContent='Límite de pedido alcanzado';return;}const v=p.variants.find(v=>v.id===variant.value),addons=checks.filter(c=>c.input.checked).map(c=>c.a);cart.push({productId:p.id,productName:p.name,quantity:Number(qty.value),variantId:v?.id,variantName:v?.name,addonIds:addons.map(a=>a.id),addonNames:addons.map(a=>a.name),notes:notes.value.trim(),price:price()});renderCart();dialog.close();});body.append(add);
  }
  dialog.showModal();
 }
 function renderCart(){
  const panel=el('cart');panel.hidden=!menu?.orderingEnabled&&!requestId;
  el('consultNotice').hidden=!!menu?.orderingEnabled;
- el('consultNotice').textContent=menu?.orderingConfigured?'El restaurante permite pedidos digitales. Solicita al mesero que abra tu mesa y actualiza el menú.':'Consulta la carta y solicita atención al mesero.';
+ el('consultNotice').textContent=menu?.orderingConfigured?'Los pedidos digitales no están disponibles en esta mesa por el momento. Solicita atención al mesero.':'Consulta la carta y solicita atención al mesero.';
  el('modeLabel').textContent=menu?.orderingEnabled?'Pedidos disponibles':'Solo consulta';
  el('jumpCart').hidden=!menu?.orderingEnabled&&!requestId;
  el('jumpCart').textContent='Ver pedido · '+cart.reduce((n,l)=>n+l.quantity,0);
  const items=el('cartItems');items.replaceChildren();
  for(const [i,line] of cart.entries()){
-  const row=node('article'),description=node('div');description.append(node('strong',line.productName),node('p',currency(line.price)+' × '+line.quantity),node('p',line.notes||''));
+  const row=node('article'),description=node('div');description.append(node('strong',line.productName),node('p',currency(line.price)+' × '+line.quantity),node('p',[line.variantName,...(line.addonNames||[]),line.notes].filter(Boolean).join(' · ')));
   const qty=node('select');qty.setAttribute('aria-label','Cantidad de '+line.productName);qty.disabled=sending||!!requestId;
   for(let n=1;n<=10;n++){const opt=node('option',String(n));opt.value=String(n);qty.append(opt);}qty.value=String(line.quantity);
   qty.addEventListener('change',()=>{line.quantity=Number(qty.value);renderCart();});

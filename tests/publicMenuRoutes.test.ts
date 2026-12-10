@@ -8,12 +8,13 @@ import type { RestaurantConfig, TableNode, MenuProduct } from '../src/types/mode
 
 test('QR routes enforce active subscription, owner authorization, token revocation and limited projection',async()=>{
  const token='a'.repeat(64);
- let pro=true,enabled=true,foreign=false,deleted=false,mutations=0;
+ let pro=true,enabled=true,foreign=false,deleted=false,mutations=0,ordering=false;
  const restaurant={id:'r1',name:'Cafe',currency:'COP',categories:[],ownerId:'private-owner'} as unknown as RestaurantConfig;
- const table=()=>({id:'t1',restaurantId:foreign?'r2':'r1',name:'Mesa 1',kind:'table',status:'available',deleted,currentOrderId:'private-order'}) as TableNode;
+ const table=()=>({id:'t1',restaurantId:foreign?'r2':'r1',name:'Mesa 1',kind:'table',status:'available',deleted,...(ordering?{}:{currentOrderId:'private-order'})}) as TableNode;
  const product={id:'p1',restaurantId:'r1',name:'Cafe',price:5000,available:true,deleted:false,variants:[],addons:[]} as unknown as MenuProduct;
  const record=()=>({restaurantId:'r1',tableId:'t1',token,enabled});
  const repository:PublicMenuRepository={
+  ordering:async()=>ordering,
   getLink:async()=>record(),
   changeLink:async(_r,_t,action)=>{mutations++;enabled=action!=='disable';return record();},
   resolve:async raw=>raw===token&&enabled?record():null,
@@ -30,6 +31,7 @@ test('QR routes enforce active subscription, owner authorization, token revocati
   assert.equal((await post('view',{token:'invalid'})).status,404);
   assert.equal((await manage('disable')).status,403);assert.equal(mutations,0);
   const ok=await view();assert.equal(ok.status,200);const body=await ok.json();assert.equal(body.menu.orderingEnabled,false);assert.equal(body.menu.products.length,1);assert.doesNotMatch(JSON.stringify(body),/private-owner|private-order/);
+  ordering=true;assert.equal((await (await view()).json()).menu.orderingEnabled,true);ordering=false;
   pro=false;assert.equal((await view()).status,404);assert.equal((await manage('rotate',true)).status,403);assert.equal(mutations,0);
   pro=true;foreign=true;assert.equal((await view()).status,404);foreign=false;
   deleted=true;assert.equal((await view()).status,404);deleted=false;

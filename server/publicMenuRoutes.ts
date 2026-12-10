@@ -44,7 +44,7 @@ export function registerPublicMenuRoutes(app:Express,deps:Dependencies){
   if(!restaurant||restaurant.id!==link.restaurantId||!table||table.id!==link.tableId||table.restaurantId!==link.restaurantId||table.deleted||table.kind!=='table'||table.status==='out_of_service')return unavailable(res);
   const products=await repo.products(link.restaurantId);
   const ordering=await repo.ordering?.(link.restaurantId)===true;
-  return res.json({ok:true,menu:{...projectPublicMenu(restaurant,table,products,ordering&&typeof table.currentOrderId==='string'&&validId(table.currentOrderId)&&['occupied','preparing','ready'].includes(table.status)),orderingConfigured:ordering}});
+  return res.json({ok:true,menu:{...projectPublicMenu(restaurant,table,products,ordering&&((table.status==='available'&&!table.currentOrderId)||(typeof table.currentOrderId==='string'&&validId(table.currentOrderId)&&['occupied','preparing','ready'].includes(table.status)))),orderingConfigured:ordering}});
  }));
  app.post('/api/qr-menu/config',safe(async(req,res)=>{
   const {restaurantId,enabled}=req.body??{};
@@ -78,8 +78,8 @@ export function registerPublicMenuRoutes(app:Express,deps:Dependencies){
   return res.json({ok:true});
  }));
  app.post('/api/qr-menu/inbox',safe(async(req,res)=>{
-  const {restaurantId,id,status}=req.body??{};
-  if(!validId(restaurantId)||(id!==undefined&&(!validId(id)||!['accepted','rejected'].includes(status))))return res.status(400).json({ok:false});
+  const {restaurantId,id,status,expectedOrderId}=req.body??{};
+  if(!validId(restaurantId)||(expectedOrderId!==undefined&&!validId(expectedOrderId))||(id!==undefined&&(!validId(id)||!['accepted','rejected'].includes(status))))return res.status(400).json({ok:false});
   if(!await (deps.authorizeStaff??deps.authorizeOwner)(req,res,restaurantId))return;
   if(limited(res,inboxLimit(restaurantId)))return;
   if(!hasPublicMenuPro(await deps.billing(restaurantId)))return res.status(403).json({ok:false});
@@ -87,8 +87,8 @@ export function registerPublicMenuRoutes(app:Express,deps:Dependencies){
   let orderId:string|null=null;
   if(id!==undefined&&status==='accepted'){
    if(!repo.acceptRequest)return res.status(503).json({ok:false});
-   orderId=await repo.acceptRequest(restaurantId,id);
-   if(!orderId)return res.status(409).json({ok:false,error:'La comanda cambió, se cerró o tiene pagos. Revisa la mesa antes de continuar.'});
+   orderId=await repo.acceptRequest(restaurantId,id,expectedOrderId);
+   if(!orderId)return res.status(409).json({ok:false,error:'La comanda aún no se ha sincronizado, cambió o tiene pagos. Revisa la mesa y vuelve a intentar.'});
   }else if(id!==undefined&&!await repo.resolveRequest(restaurantId,id,'rejected'))return res.status(409).json({ok:false,error:'La solicitud ya cambió.'});
   return res.json({ok:true,orderId,requests:await repo.inbox(restaurantId)});
  }));
