@@ -461,8 +461,14 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     if (delta.orders && delta.orders.length > 0) {
       const incoming = delta.orders;
+      // Use the persisted order when a delayed remote delta was rejected by IndexedDB.
+      const idb=await getDb();
+      const accepted=await Promise.all(incoming.map(async o=>{
+        const current=await idb.get('orders',o.id);
+        return current&&current.restaurantId===o.restaurantId&&current.version>o.version?current:o;
+      }));
       setOrders((prev) => {
-        const next = upsertById(prev, incoming).sort((a, b) => b.openedAtMs - a.openedAtMs);
+        const next = upsertById(prev, accepted).sort((a, b) => b.openedAtMs - a.openedAtMs);
         ordersRef.current = next;
         return next;
       });

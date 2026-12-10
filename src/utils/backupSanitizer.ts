@@ -1,3 +1,4 @@
+import {parseAppliedMenuOffer,canKeepAppliedMenuOffer} from './menuOffers';
 import type {
   CashMovement,
   CashSession,
@@ -317,7 +318,12 @@ export function parseAndSanitizeBackup(
             Object.assign(totals,{subtotal,discount,tax,tip,total,ivaTax:hasTaxSplit?o.ivaTax:undefined,incTax:hasTaxSplit?o.incTax:undefined});
           }
 
+          // Preserve promotional attribution only for validated historical orders.
+          // Restored active orders are never reopened by the importer.
+          const appliedMenuOffer=o.appliedMenuOffer===undefined?undefined:parseAppliedMenuOffer(o.appliedMenuOffer);
+          if(appliedMenuOffer&&(!canKeepAppliedMenuOffer(appliedMenuOffer,items,totals.discount)||!original.every(monetary)))throw new Error('Un pedido con promoción tiene datos inconsistentes. No se importó el respaldo.');
           return {
+            ...(appliedMenuOffer?{appliedMenuOffer}:{}),
             id: safeId(o.id, 'ord', idx),
             restaurantId: targetRestId,
             orderNumber: Math.max(1, Math.round(asFiniteNum(o.orderNumber, idx + 1))),
