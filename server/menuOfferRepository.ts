@@ -1,8 +1,9 @@
-import {createHmac,timingSafeEqual} from 'node:crypto';
+import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
 import {calculateOrderTotals} from '../src/utils/currency.ts';
 import {applyMenuOfferAction,validateMenuOffer,quoteOrderMenuOffer,sameOrderOfferQuote,freezeMenuOffer,canKeepAppliedMenuOffer,classifyPromotionRecovery,canApplyPromotionAtCheckout,type OrderOfferQuote,type MenuOfferRecord} from '../src/utils/menuOffers.ts';
 import {CommercialUnavailable} from './commercialRepository.ts';
-import type {OrderRecord} from '../src/types/models';
+import type {OrderRecord,CashSession,TableNode,PaymentMethodConfig} from '../src/types/models';
+import {planPromotionalSettlement,type SettlementInput} from './promotionalSettlement';
 type Field={stringValue?:string;integerValue?:string;booleanValue?:boolean;doubleValue?:number;arrayValue?:{values?:Field[]};mapValue?:{fields?:Record<string,Field>};nullValue?:null;timestampValue?:string};
 type Doc={name:string;updateTime:string;fields?:Record<string,Field>};
 function fieldValue(f:Field):unknown{
@@ -74,6 +75,52 @@ export function createMenuOfferRepository(project:string,database:string,token:(
     if(Math.min(expiry,active.expiresAtMs)<=Date.now())return {status:'expired' as const};
     const response=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
     if(response.ok)return {status:'ok' as const,claim:plan.claim};
+    const err=await response.json().catch(()=>({}));
+    if(!['ABORTED','FAILED_PRECONDITION','ALREADY_EXISTS'].includes(err?.error?.status))throw new CommercialUnavailable();
+   }
+   return {status:'conflict' as const};
+  },
+
+  // Server-only settlement. An immutable receipt distinguishes a lost HTTP response
+  // from a failed commit and is created atomically with the financial writes.
+  async settleCheckoutClaim(input:Omit<PromotionalCheckoutClaim,'createdAtMs'|'deviceId'|'generation'|'authTimeSec'>,session:{deviceId:string;generation:number;authTimeSec:number},payment:SettlementInput){
+   const {restaurantId:r,orderId,uid,cashSessionId,attemptId,orderVersion}=input;
+   if(![r,orderId,uid,cashSessionId,attemptId,session.deviceId].every(validId)||![orderVersion,session.generation,session.authTimeSec].every(v=>Number.isSafeInteger(v)&&v>0)||!payment||!Number.isSafeInteger(payment.tip)||!Array.isArray(payment.payments)||payment.payments.length<1||payment.payments.length>20)return {status:'invalid' as const};
+   if(payment.payments.some(p=>!p||!validId(p.paymentId)||!validId(p.methodId)||!Number.isSafeInteger(p.amount)||!Number.isSafeInteger(p.receivedAmount)))return {status:'invalid' as const};
+   const digest=createHash('sha256').update(JSON.stringify({tip:payment.tip,payments:payment.payments.map(p=>({paymentId:p.paymentId,methodId:p.methodId,amount:p.amount,receivedAmount:p.receivedAmount}))})).digest('hex');
+   const claimPath='_proCheckoutClaims/'+r+'/orders/'+orderId,receiptPath='_proCheckoutReceipts/'+r+'/orders/'+orderId;
+   for(let i=0;i<3;i++){
+    const [claimDoc,receipt,orderDoc,cashDoc,billing,member,account,config]=await Promise.all([read(claimPath),read(receiptPath),read('restaurants/'+r+'/orders/'+orderId),read('restaurants/'+r+'/cashSessions/'+cashSessionId),read('_platformCommercialV2/config/restaurants/'+r),read('restaurants/'+r+'/members/'+uid),read('_platformCommercialV2/config/restaurants/acct_'+uid),read('restaurants/'+r)]);
+    const now=Date.now(),expiry=Number(billing?.fields?.proExpiresAtMs?.integerValue);
+    if(!billing||billing.fields?.proRevoked?.booleanValue!==false||!Number.isSafeInteger(expiry)||expiry<=now)return {status:'expired' as const};
+    if(!account||!member||member.fields?.status?.stringValue!=='active'||!['admin','cajero'].includes(member.fields?.role?.stringValue??'')||billing.fields?.authorizedDevices?.mapValue?.fields?.[session.deviceId]?.stringValue!==uid)return {status:'forbidden' as const};
+    let active:any;try{active=JSON.parse(account.fields?.payload?.stringValue??'null')?.accountSession;}catch{throw new CommercialUnavailable();}
+    if(!active||active.uid!==uid||active.restaurantId!==r||active.deviceId!==session.deviceId||active.generation!==session.generation||active.authTimeSec!==session.authTimeSec||!Number.isSafeInteger(active.expiresAtMs)||active.expiresAtMs<=now)return {status:'forbidden' as const};
+    const identity={restaurantId:r,orderId,uid,cashSessionId,attemptId,orderVersion,deviceId:session.deviceId,generation:session.generation,authTimeSec:session.authTimeSec};
+    const matches=(doc:Doc)=>{const v=unpack(doc.fields);return Object.entries(identity).every(([k,x])=>v[k]===x);};
+    if(receipt){
+     const saved=unpack(receipt.fields);
+     return matches(receipt)&&saved.digest===digest?{status:'ok' as const,duplicate:true,receipt:saved}:{status:'conflict' as const};
+    }
+    if(!claimDoc||!matches(claimDoc)||!orderDoc||!cashDoc||!config)return {status:'conflict' as const};
+    const order=unpack(orderDoc.fields) as unknown as OrderRecord,cash=unpack(cashDoc.fields) as unknown as CashSession;
+    if(order.tableId!==undefined&&!validId(order.tableId))return {status:'invalid' as const};
+    const tableDoc=order.tableId?await read('restaurants/'+r+'/tables/'+order.tableId):null;
+    const table=tableDoc?unpack(tableDoc.fields) as unknown as TableNode:null;
+    const methods=unpack(config.fields).paymentMethods as PaymentMethodConfig[];
+    const plan=planPromotionalSettlement(unpack(claimDoc.fields) as unknown as PromotionalCheckoutClaim,order,cash,table,methods,payment,now);
+    if(!plan)return {status:'invalid' as const};
+    const patch=(doc:Doc,data:Record<string,unknown>,removed:string[]=[])=>({update:{name:doc.name,fields:Object.fromEntries(Object.entries(data).map(([k,v])=>[k,pack(v)]))},updateMask:{fieldPaths:[...Object.keys(data),...removed]},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}],currentDocument:{updateTime:doc.updateTime}});
+    const result={...identity,digest,settledAtMs:now,paidAmount:plan.order.paidAmount,settledVersion:plan.order.version,paymentIds:payment.payments.map(p=>p.paymentId)};
+    const writes:Record<string,unknown>[]=[...[...new Map([billing,member,account,config].map(d=>[d.name,d])).values()].map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}})),
+     patch(orderDoc,{status:plan.order.status,tip:plan.order.tip,total:plan.order.total,paidAmount:plan.order.paidAmount,payments:plan.order.payments,closedAtMs:now,version:plan.order.version}),
+     patch(cashDoc,{expectedCash:plan.cash.expectedCash,totalSales:plan.cash.totalSales,salesByMethod:plan.cash.salesByMethod??{},appliedPaymentIds:plan.cash.appliedPaymentIds??[],version:plan.cash.version}),
+     {delete:claimDoc.name,currentDocument:{updateTime:claimDoc.updateTime}},
+     {update:{name:root+'/'+receiptPath,fields:Object.fromEntries(Object.entries(result).map(([k,v])=>[k,pack(v)]))},currentDocument:{exists:false}}];
+    if(tableDoc&&plan.table)writes.push(patch(tableDoc,{status:plan.table.status,version:plan.table.version},['currentOrderId','guestCount','occupiedAt']));
+    if(Math.min(expiry,active.expiresAtMs)<=Date.now())return {status:'expired' as const};
+    const response=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
+    if(response.ok)return {status:'ok' as const,duplicate:false,receipt:result};
     const err=await response.json().catch(()=>({}));
     if(!['ABORTED','FAILED_PRECONDITION','ALREADY_EXISTS'].includes(err?.error?.status))throw new CommercialUnavailable();
    }
