@@ -1,4 +1,5 @@
-import {applyMenuOfferAction,validateMenuOffer,quoteOrderMenuOffer,type MenuOfferRecord} from '../src/utils/menuOffers.ts';
+import {calculateOrderTotals} from '../src/utils/currency.ts';
+import {applyMenuOfferAction,validateMenuOffer,quoteOrderMenuOffer,sameOrderOfferQuote,freezeMenuOffer,canKeepAppliedMenuOffer,type OrderOfferQuote,type MenuOfferRecord} from '../src/utils/menuOffers.ts';
 import {CommercialUnavailable} from './commercialRepository.ts';
 import type {OrderRecord} from '../src/types/models';
 type Field={stringValue?:string;integerValue?:string;booleanValue?:boolean;doubleValue?:number;arrayValue?:{values?:Field[]};mapValue?:{fields?:Record<string,Field>};nullValue?:null};
@@ -13,6 +14,14 @@ function fieldValue(f:Field):unknown{
  return null;
 }
 const unpack=(fields:Record<string,Field>={})=>Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,fieldValue(v)]));
+function pack(v:unknown):Field{
+ if(typeof v==='string')return {stringValue:v};
+ if(typeof v==='boolean')return {booleanValue:v};
+ if(typeof v==='number'&&Number.isFinite(v))return Number.isSafeInteger(v)?{integerValue:String(v)}:{doubleValue:v};
+ if(Array.isArray(v))return {arrayValue:{values:v.map(pack)}};
+ if(v&&typeof v==='object')return {mapValue:{fields:Object.fromEntries(Object.entries(v).filter(([,x])=>x!==undefined).map(([k,x])=>[k,pack(x)]))}};
+ throw new CommercialUnavailable();
+}
 const validId=(v:unknown):v is string=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(v);
 
 export function createMenuOfferRepository(project:string,database:string,token:()=>Promise<string>,request:typeof fetch=fetch){
@@ -47,6 +56,47 @@ export function createMenuOfferRepository(project:string,database:string,token:(
    products.forEach((doc,i)=>{if(!doc)return;const product=unpack(doc.fields),expected=record.offer.requirements[i].productId;if(product.id===expected&&product.restaurantId===r&&product.deleted===false&&product.available===true)available.add(expected);});
    const quote=quoteOrderMenuOffer({record,order,restaurantId:r,nowMs:Date.now(),proExpiresAtMs:expiry,proVerified:true,availableProductIds:available});
    return quote?{status:'ok' as const,quote}:{status:'invalid' as const};
+  },
+  // Not exposed by HTTP until the UI and all order mutation paths are ready.
+  async changeOrderOffer(r:string,orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number}){
+   if(!validId(orderId)||!validId(r)||!operation||!['apply','remove'].includes(operation.kind))return {status:'invalid' as const};
+   const expectedVersion=operation.kind==='apply'?operation.quote?.orderVersion:operation.expectedVersion;
+   if(!Number.isSafeInteger(expectedVersion)||expectedVersion<1||expectedVersion>=Number.MAX_SAFE_INTEGER)return {status:'invalid' as const};
+   const [orderDoc,billing,restaurant]=await Promise.all([read('restaurants/'+r+'/orders/'+orderId),read('_platformCommercialV2/config/restaurants/'+r),read('restaurants/'+r)]);
+   const expiry=Number(billing?.fields?.proExpiresAtMs?.integerValue);
+   if(!billing||billing.fields?.proRevoked?.booleanValue!==false||!Number.isSafeInteger(expiry)||expiry<=Date.now())return {status:'expired' as const};
+   const order=unpack(orderDoc?.fields) as unknown as OrderRecord,config=unpack(restaurant?.fields);
+   if(!orderDoc||!restaurant||config.id!==r||order.id!==orderId||order.restaurantId!==r||!['open','pending','preparing','ready','delivered'].includes(order.status)||order.paidAmount!==0||!Array.isArray(order.payments)||order.payments.length||!Array.isArray(order.items)||order.items.length>100)return {status:'invalid' as const};
+   if(order.version!==expectedVersion)return {status:'conflict' as const};
+   if(![config.taxRate,config.incRate].every(v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=100)||!Number.isSafeInteger(order.tip)||order.tip<0||order.tip>100000000)return {status:'invalid' as const};
+   const checks:Doc[]=[billing,restaurant];
+   let applied:OrderRecord['appliedMenuOffer'];
+   if(operation.kind==='apply'){
+    const expected=operation.quote;
+    if(order.appliedMenuOffer||!expected||expected.orderId!==orderId||!validId(expected.offerId))return {status:'invalid' as const};
+    const offerDoc=await read(path(r)),record=decode(offerDoc).find(x=>x.offer.id===expected.offerId);
+    if(!offerDoc||!record)return {status:'invalid' as const};
+    const products=await Promise.all(record.offer.requirements.map(req=>read('restaurants/'+r+'/products/'+req.productId)));
+    const available=new Set<string>();
+    products.forEach((doc,i)=>{if(!doc)return;const product=unpack(doc.fields),id=record.offer.requirements[i].productId;if(product.id===id&&product.restaurantId===r&&product.deleted===false&&product.available===true)available.add(id);});
+    const actual=quoteOrderMenuOffer({record,order,restaurantId:r,nowMs:Date.now(),proExpiresAtMs:expiry,proVerified:true,availableProductIds:available});
+    if(!actual||!sameOrderOfferQuote(expected,actual))return {status:'conflict' as const};
+    applied=freezeMenuOffer(actual,order.items,Date.now())??undefined;
+    if(!applied)return {status:'invalid' as const};
+    checks.push(offerDoc,...products.filter((d):d is Doc=>!!d));
+   }else if(!order.appliedMenuOffer||!canKeepAppliedMenuOffer(order.appliedMenuOffer,order.items,order.discount))return {status:'invalid' as const};
+   const totals=calculateOrderTotals({items:order.items,discount:applied?.discountCop??0,taxRate:Number(config.taxRate),incRate:Number(config.incRate),tipAmount:order.tip});
+   if(!Object.values(totals).every(Number.isSafeInteger)||totals.subtotal!==order.subtotal||totals.discount!==(applied?.discountCop??0)||totals.subtotal>500000000||totals.tax>totals.subtotal||totals.total>600000000||totals.total<=0)return {status:'invalid' as const};
+   const patch={...totals,version:order.version+1,...(applied?{appliedMenuOffer:applied}:{})};
+   const fields=Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,pack(v)]));
+   const fieldPaths=[...Object.keys(fields),...(!applied?['appliedMenuOffer']:[])];
+   const writes=[...checks.map(doc=>({verify:doc.name,currentDocument:{updateTime:doc.updateTime}})),{update:{name:orderDoc.name,fields},updateMask:{fieldPaths},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}],currentDocument:{updateTime:orderDoc.updateTime}}];
+   if(expiry<=Date.now())return {status:'expired' as const};
+   const response=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
+   if(response.ok)return {status:'ok' as const,version:patch.version,totals,appliedMenuOffer:applied??null};
+   const err=await response.json().catch(()=>({}));
+   if(['ABORTED','FAILED_PRECONDITION','ALREADY_EXISTS'].includes(err?.error?.status))return {status:'conflict' as const};
+   throw new CommercialUnavailable();
   },
   async mutate(r:string,raw:unknown){
    const p=path(r);

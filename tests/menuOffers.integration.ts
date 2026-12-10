@@ -44,4 +44,22 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  await put('restaurants/'+r+'/orders/ord1',{...order,paidAmount:1});
  assert.equal((await a.quote(r,'ord1','lunch')).status,'invalid');
  await billing(Date.now()-1000);assert.equal((await a.quote(r,'ord1','lunch')).status,'expired');
+
+ // Atomic application/removal on a real emulator document; the original order items stay intact.
+ await billing(Date.now()+3600000);
+ await put('restaurants/'+r,{id:r,taxRate:0,incRate:8});
+ const fullOrder={...order,subtotal:20000,tax:1600,tip:0,total:21600,items:[{...order.items[0],variantPrice:0,addons:[]}]};
+ await put('restaurants/'+r+'/orders/ord1',fullOrder);
+ const current=await a.quote(r,'ord1','lunch');assert.equal(current.status,'ok');if(current.status!=='ok')throw new Error('Missing quote');
+ assert.equal((await a.changeOrderOffer(r,'ord1',{kind:'apply',quote:{...current.quote,discountCop:9999}})).status,'conflict');
+ const pair=await Promise.all([a.changeOrderOffer(r,'ord1',{kind:'apply',quote:current.quote}),b.changeOrderOffer(r,'ord1',{kind:'apply',quote:current.quote})]);
+ assert.equal(pair.filter(x=>x.status==='ok').length,1);
+ const applied=pair.find(x=>x.status==='ok');if(applied?.status!=='ok')throw new Error('Apply failed');
+ assert.equal(applied.totals.discount,2000);assert.equal(applied.totals.total,19440);assert.equal(applied.version,2);
+ const readOrder=async()=>{const res=await fetch(root+'/restaurants/'+r+'/orders/ord1',{headers:{Authorization:'Bearer owner'}});assert.ok(res.ok);return (await res.json()).fields;};
+ const stored=await readOrder();assert.ok(stored.appliedMenuOffer);assert.equal(stored.items.arrayValue.values.length,1);assert.equal(stored.version.integerValue,'2');
+ assert.equal((await a.changeOrderOffer(r,'ord1',{kind:'remove',expectedVersion:1})).status,'conflict');
+ const removal=await a.changeOrderOffer(r,'ord1',{kind:'remove',expectedVersion:2});assert.equal(removal.status,'ok');if(removal.status==='ok')assert.equal(removal.totals.total,21600);
+ assert.equal((await readOrder()).appliedMenuOffer,undefined);
+ await billing(Date.now()-1000);assert.equal((await a.changeOrderOffer(r,'ord1',{kind:'apply',quote:current.quote})).status,'expired');
 });
