@@ -126,7 +126,9 @@ export function createPublicMenuRepository(project:string,database:string,token:
    const leasePath='_publicMenuRequestLimits/'+tableKey(r,t),lease=await read(leasePath);
    const last=fields(lease?.fields).lastAtMs;
    if(typeof last==='number'&&Date.now()-last<10000)return 'unavailable';
-   const writes=[...checks,update(leasePath,{lastAtMs:{integerValue:String(Date.now())}},lease),update(p,{restaurantId:str(r),status:str('pending'),payload:str(JSON.stringify(record)),createdAtMs:{integerValue:String(record.createdAtMs)}},null)];
+   const signalPath='restaurants/'+r+'/qrSignals/inbox';
+   const signalWrite={update:{name:root+'/'+signalPath,fields:{eventId:str(id)}},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}]};
+   const writes=[...checks,signalWrite,update(leasePath,{lastAtMs:{integerValue:String(Date.now())}},lease),update(p,{restaurantId:str(r),status:str('pending'),payload:str(JSON.stringify(record)),createdAtMs:{integerValue:String(record.createdAtMs)}},null)];
    if(b.proExpiresAtMs<=Date.now())return 'unavailable';
    if(await commit(writes))return 'created';
    return await read(p)?'duplicate':'unavailable';

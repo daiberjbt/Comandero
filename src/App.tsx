@@ -1,3 +1,4 @@
+import { useQRSignal } from './hooks/useQRSignal';
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout, type NavTab } from './components/Layout';
@@ -80,6 +81,7 @@ function ComanderoAppShell() {
     transferAccountSession,
     signOutCloud,
   } = useComandero();
+  const qrSignal=useQRSignal();
   const [activeTab, setActiveTab] = useState<NavTab>(() =>
     typeof window !== 'undefined' && window.location.pathname === '/platform-admin'
       ? 'platform_admin'
@@ -205,6 +207,7 @@ function ComanderoAppShell() {
       setConflictModalOpen={setConflictOpen}
       hasActiveOperation={hasActiveOperation}
     >
+      {qrSignal.unread&&effectiveTab!=='orders'&&<button type="button" className="w-full mb-3 rounded-xl bg-[#FFD768] text-[#1E1B18] p-3 text-sm font-semibold text-left" onClick={()=>{qrSignal.acknowledge();handleTabChange('orders');}}>Nueva solicitud de menú QR · Ver pedidos</button>}
       <Suspense fallback={<ModuleLoadingFallback />}>
         {effectiveTab === 'tables' && (
           <FloorPlanView
@@ -219,6 +222,7 @@ function ComanderoAppShell() {
         )}
         {effectiveTab === 'orders' && (
           <OrdersView
+            qrSignal={qrSignal.eventId}
             onOpenOrder={setActiveOrderId}
             onQuickDirectOrder={handleQuickDirectOrder}
             onNavigate={handleTabChange}

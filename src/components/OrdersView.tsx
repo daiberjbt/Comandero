@@ -16,11 +16,12 @@ function getOrderDisplayStatus(order: OrderRecord, tableStatus?: TableStatus): s
 }
 
 export const OrdersView: React.FC<{
+  qrSignal?:string;
   onOpenOrder: (orderId: string) => void;
   onQuickDirectOrder: (type: 'takeaway' | 'direct') => void;
   onNavigate: (tab: NavTab) => void;
   onOpenConflicts: () => void;
-}> = ({ onOpenOrder, onQuickDirectOrder, onNavigate, onOpenConflicts }) => {
+}> = ({ qrSignal,onOpenOrder, onQuickDirectOrder, onNavigate, onOpenConflicts }) => {
   const { orders, tables, isCloudLinked, pendingEntityIds } = useComandero();
 
   const activeOrders = useMemo(() => {
@@ -40,7 +41,7 @@ export const OrdersView: React.FC<{
         onOpenConflicts={onOpenConflicts}
       />
 
-      <QRRequestsPanel onOpenOrder={onOpenOrder}/>
+      <QRRequestsPanel signal={qrSignal}/>
 
       {/* Main White Card matching MagicPath Screenshot 4 */}
       <div className="rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] p-5 sm:p-6 space-y-4">

@@ -4,8 +4,8 @@ import { useComandero } from '../context/ComanderoContext';
 import { getOrCreateDeviceId } from '../db/indexedDb';
 import { formatCOP } from '../utils/currency';
 import type { QRRequest } from '../../server/publicMenuRepository';
-export function QRRequestsPanel({onOpenOrder}:{onOpenOrder:(id:string)=>void}){
- const {role,firebaseUser,cloudRestaurantId,entitlement,accountSession,effectiveCloudSyncEnabled,isOnline,openOrGetTableOrder}=useComandero();
+export function QRRequestsPanel({signal}:{signal?:string}){
+ const {role,firebaseUser,cloudRestaurantId,entitlement,accountSession,effectiveCloudSyncEnabled,isOnline}=useComandero();
  const allowed=['admin','mesero','cajero'].includes(role)&&entitlement.verified&&entitlement.proConfigured&&!entitlement.proExpired&&typeof entitlement.proExpiresAtMs==='number'&&entitlement.proExpiresAtMs>Date.now();
  const ready=allowed&&effectiveCloudSyncEnabled&&isOnline&&!!firebaseUser&&!!cloudRestaurantId&&accountSession.mode==='active';
  const [requests,setRequests]=useState<QRRequest[]>([]);
@@ -28,13 +28,13 @@ export function QRRequestsPanel({onOpenOrder}:{onOpenOrder:(id:string)=>void}){
   }catch(e){if(stamp===epoch.current)setMessage(e instanceof Error?e.message:'Error de conexión.');}
   finally{if(stamp===epoch.current){running.current=false;setBusy(false);}}
  }
- async function open(tableId:string){
-  if(!ready||running.current)return;
-  const stamp=epoch.current;running.current=true;setBusy(true);
-  try{const order=await openOrGetTableOrder(tableId);if(stamp===epoch.current)onOpenOrder(order.id);}
-  catch(e){if(stamp===epoch.current)setMessage(e instanceof Error?e.message:'No se pudo abrir la comanda.');}
-  finally{if(stamp===epoch.current){running.current=false;setBusy(false);}}
- }
+ useEffect(()=>{
+  if(!ready)return;
+  let cancelled=false;let timer:ReturnType<typeof setTimeout>;
+  const run=()=>{if(cancelled)return;if(running.current){timer=setTimeout(run,750);return;}void refresh();};
+  run();
+  return()=>{cancelled=true;clearTimeout(timer);};
+ },[ready,signal,cloudRestaurantId,firebaseUser?.uid,accountSession.generation,role]);
  if(!allowed)return null;
  const button='px-3 py-2 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] text-xs font-semibold disabled:opacity-50';
  return <section className="rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] p-5 space-y-3">
