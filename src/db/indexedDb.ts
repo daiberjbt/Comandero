@@ -1,3 +1,4 @@
+import type { Ingredient, StockBalance, StockMovement, ProductRecipe } from '../types/inventory';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { APP_CONFIG } from '../config/appConfig';
 import { accountDatabaseName, boundAccountScope, localRestaurantIdForUser } from './accountScope';
@@ -29,6 +30,10 @@ interface MetaRecord {
 }
 
 interface ComanderoDBSchema extends DBSchema {
+  ingredients: {key:[string,string];value:Ingredient;indexes:{'by-restaurant':string}};
+  stockBalances: {key:[string,string];value:StockBalance;indexes:{'by-restaurant':string}};
+  stockMovements: {key:[string,string];value:StockMovement;indexes:{'by-restaurant':string;'by-ingredient':[string,string]}};
+  productRecipes: {key:[string,string];value:ProductRecipe;indexes:{'by-restaurant':string}};
   meta: {
     key: string;
     value: MetaRecord;
@@ -148,6 +153,20 @@ export function getDb(): Promise<IDBPDatabase<ComanderoDBSchema>> {
   if (!dbPromise) {
     dbPromise = openDB<ComanderoDBSchema>(accountDatabaseName(APP_CONFIG.dbName, scope), APP_CONFIG.dbVersion, {
       async upgrade(db, oldVersion, _newVersion, tx) {
+        if (!db.objectStoreNames.contains('ingredients')) {
+          db.createObjectStore('ingredients',{keyPath:['restaurantId','id']}).createIndex('by-restaurant','restaurantId');
+        }
+        if (!db.objectStoreNames.contains('stockBalances')) {
+          db.createObjectStore('stockBalances',{keyPath:['restaurantId','ingredientId']}).createIndex('by-restaurant','restaurantId');
+        }
+        if (!db.objectStoreNames.contains('stockMovements')) {
+          const store=db.createObjectStore('stockMovements',{keyPath:['restaurantId','id']});
+          store.createIndex('by-restaurant','restaurantId');
+          store.createIndex('by-ingredient',['restaurantId','ingredientId']);
+        }
+        if (!db.objectStoreNames.contains('productRecipes')) {
+          db.createObjectStore('productRecipes',{keyPath:['restaurantId','productId']}).createIndex('by-restaurant','restaurantId');
+        }
         if (!db.objectStoreNames.contains('meta')) {
           db.createObjectStore('meta', { keyPath: 'key' });
         }

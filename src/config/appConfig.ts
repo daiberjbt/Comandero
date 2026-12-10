@@ -4,7 +4,7 @@ export const APP_CONFIG = {
   defaultCurrency: 'COP',
   defaultLocale: 'es-CO',
   dbName: 'comandero_local_db',
-  dbVersion: 2,
+  dbVersion: 3,
   defaultPrintFormat: '80mm' as const,
   sync: {
     initialBackoffMs: 2000,
