@@ -776,16 +776,14 @@ export function createServerApp(options?: ServerAppOptions): Express {
   let menuRepository=options?.publicMenuRepository;
   const publicOfferCache=new Map<string,{expires:number;records:Awaited<ReturnType<ReturnType<typeof createMenuOfferRepository>['list']>>}>();
   const publicOfferPending=new Map<string,Promise<Awaited<ReturnType<ReturnType<typeof createMenuOfferRepository>['list']>>>>();
-  const publicOfferEpoch=new Map<string,number>();
-  const invalidatePublicOffers=(r:string)=>{publicOfferCache.delete(r);publicOfferPending.delete(r);publicOfferEpoch.set(r,(publicOfferEpoch.get(r)??0)+1);};
+  const invalidatePublicOffers=(r:string)=>{publicOfferCache.delete(r);publicOfferPending.delete(r);};
   const readPublicOffers=async(r:string)=>{
     if(process.env.PRO_MENU_OFFER_MUTATIONS!=='true')return [];
     const cached=publicOfferCache.get(r);if(cached&&cached.expires>Date.now())return cached.records;
     const pending=publicOfferPending.get(r);if(pending)return pending;
-    const epoch=publicOfferEpoch.get(r)??0;
     const repo=menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
     const task=repo.list(r).then(records=>{
-      if((publicOfferEpoch.get(r)??0)!==epoch)return [];
+      if(publicOfferPending.get(r)!==task)return [];
       if(publicOfferCache.size>=500)publicOfferCache.delete(publicOfferCache.keys().next().value!);
       publicOfferCache.set(r,{expires:Date.now()+30000,records});return records;
     });

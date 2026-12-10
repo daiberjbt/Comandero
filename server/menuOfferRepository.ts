@@ -1,6 +1,6 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {calculateOrderTotals} from '../src/utils/currency.ts';
-import {applyMenuOfferAction,validateMenuOffer,quoteOrderMenuOffer,sameOrderOfferQuote,freezeMenuOffer,canKeepAppliedMenuOffer,classifyPromotionRecovery,type OrderOfferQuote,type MenuOfferRecord} from '../src/utils/menuOffers.ts';
+import {applyMenuOfferAction,validateMenuOffer,quoteOrderMenuOffer,sameOrderOfferQuote,freezeMenuOffer,canKeepAppliedMenuOffer,classifyPromotionRecovery,canApplyPromotionAtCheckout,type OrderOfferQuote,type MenuOfferRecord} from '../src/utils/menuOffers.ts';
 import {CommercialUnavailable} from './commercialRepository.ts';
 import type {OrderRecord} from '../src/types/models';
 type Field={stringValue?:string;integerValue?:string;booleanValue?:boolean;doubleValue?:number;arrayValue?:{values?:Field[]};mapValue?:{fields?:Record<string,Field>};nullValue?:null};
@@ -74,7 +74,7 @@ export function createMenuOfferRepository(project:string,database:string,token:(
    let applied:OrderRecord['appliedMenuOffer'];
    if(operation.kind==='apply'){
     const expected=operation.quote;
-    if(order.appliedMenuOffer||!expected||expected.orderId!==orderId||!validId(expected.offerId))return {status:'invalid' as const};
+    if(!canApplyPromotionAtCheckout(order)||order.appliedMenuOffer||!expected||expected.orderId!==orderId||!validId(expected.offerId))return {status:'invalid' as const};
     const offerDoc=await read(path(r)),record=decode(offerDoc).find(x=>x.offer.id===expected.offerId);
     if(!offerDoc||!record)return {status:'invalid' as const};
     const products=await Promise.all(record.offer.requirements.map(req=>read('restaurants/'+r+'/products/'+req.productId)));

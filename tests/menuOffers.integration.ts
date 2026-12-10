@@ -48,10 +48,15 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  // Atomic application/removal on a real emulator document; the original order items stay intact.
  await billing(Date.now()+3600000);
  await put('restaurants/'+r,{id:r,taxRate:0,incRate:8});
- const fullOrder={...order,subtotal:20000,tax:1600,tip:0,total:21600,items:[{...order.items[0],variantPrice:0,addons:[]}]};
+ const fullOrder={...order,status:'delivered',subtotal:20000,tax:1600,tip:0,total:21600,items:[{...order.items[0],kitchenStatus:'delivered',variantPrice:0,addons:[]}]};
  await put('restaurants/'+r+'/orders/ord1',fullOrder);
  const current=await a.quote(r,'ord1','lunch');assert.equal(current.status,'ok');if(current.status!=='ok')throw new Error('Missing quote');
  assert.equal((await a.changeOrderOffer(r,'ord1',{kind:'apply',quote:{...current.quote,discountCop:9999}})).status,'conflict');
+ await put('restaurants/'+r+'/orders/ord1',{...fullOrder,status:'preparing'});
+ assert.equal((await a.changeOrderOffer(r,'ord1',{kind:'apply',quote:current.quote})).status,'invalid');
+ await put('restaurants/'+r+'/orders/ord1',{...fullOrder,items:[{...fullOrder.items[0],kitchenStatus:'draft'}]});
+ assert.equal((await a.changeOrderOffer(r,'ord1',{kind:'apply',quote:current.quote})).status,'invalid');
+ await put('restaurants/'+r+'/orders/ord1',fullOrder);
  const pair=await Promise.all([a.changeOrderOffer(r,'ord1',{kind:'apply',quote:current.quote}),b.changeOrderOffer(r,'ord1',{kind:'apply',quote:current.quote})]);
  assert.equal(pair.filter(x=>x.status==='ok').length,1);
  const applied=pair.find(x=>x.status==='ok');if(applied?.status!=='ok')throw new Error('Apply failed');

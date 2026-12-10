@@ -1,5 +1,5 @@
 import {clearPurchaseOperation,type PurchaseJournalDb} from '../db/purchaseJournal';
-import { canKeepAppliedMenuOffer,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
+import { canKeepAppliedMenuOffer,canApplyPromotionAtCheckout,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
 import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -1949,6 +1949,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const order=ordersRef.current.find(o=>o.id===orderId),user=firebaseUser,session=accountSessionRef.current;
       const eligible=entitlement.verified&&entitlement.proConfigured&&!entitlement.proExpired&&!entitlement.clockTampered&&!entitlement.offlineExpired&&typeof entitlement.proExpiresAtMs==='number'&&entitlement.proExpiresAtMs>Date.now();
       if(!order||!user||!cloudRestaurantId||!canRequestOrderOfferChange({order,restaurantId:cloudRestaurantId,online:isOnline,syncEnabled:effectiveCloudSyncEnabled,syncing:syncingRef.current,sessionActive:session.mode==='active',eligible,role,pendingEntityIds,conflicts}))throw new Error('Sincroniza la cuenta y valida la sesión antes de cambiar la promoción.');
+      if(operation.kind==='apply'&&!canApplyPromotionAtCheckout(order))throw new Error('Entrega el pedido y finaliza la comanda antes de aplicar la promoción.');
       const expectedVersion=operation.kind==='apply'?operation.quote.orderVersion:operation.expectedVersion;
       if(expectedVersion!==order.version)throw new Error('La cuenta cambió. Consulta nuevamente.');
       const scope=activeSyncScopeRef.current,epoch=sessionEpochRef.current;
@@ -2011,6 +2012,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const existing = ordersRef.current.find((o) => o.id === orderId);
         if (!existing || isTerminalOrderStatus(existing.status)) return;
 
+        await assertNoPendingPromotion(existing.restaurantId,existing.id);
+        if(existing.appliedMenuOffer)throw new Error('Retira la promoción antes de enviar nuevos productos a cocina.');
         const baseVer = draftBaseVersionRef.current.get(orderId) ?? existing.version;
         cancelPendingDraftTimer(orderId);
 

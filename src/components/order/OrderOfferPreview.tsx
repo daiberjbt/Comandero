@@ -2,7 +2,7 @@ import {useState,useRef,useEffect} from 'react';
 import {Tag} from 'lucide-react';
 import {useComandero} from '../../context/ComanderoContext';
 import {getOrCreateDeviceId,getDb,promotionJournalKey} from '../../db/indexedDb';
-import {canRequestOrderOfferChange,quoteOrderMenuOffer,validateMenuOffer,type MenuOfferRecord,type OrderOfferQuote} from '../../utils/menuOffers';
+import {canApplyPromotionAtCheckout,canRequestOrderOfferChange,quoteOrderMenuOffer,validateMenuOffer,type MenuOfferRecord,type OrderOfferQuote} from '../../utils/menuOffers';
 import type {OrderRecord} from '../../types/models';
 import {formatCOP} from '../../utils/currency';
 export function OrderOfferPreview({order,disabled}:{order:OrderRecord;disabled:boolean}){
@@ -50,6 +50,6 @@ export function OrderOfferPreview({order,disabled}:{order:OrderRecord;disabled:b
  {!allowed&&<p className="text-[11px] opacity-75">Conecta y sincroniza la cuenta antes de consultar.</p>}
  {records&&allowed&&!candidates.length&&<p className="text-xs">No hay promociones aplicables a estos productos.</p>}
  {allowed&&candidates.map(q=><button key={q.offerId} type="button" disabled={busy} onClick={()=>void request(q.offerId)} className="w-full text-left rounded-lg border p-2 text-xs">{q.name} · ahorro estimado {formatCOP(q.discountCop)}</button>)}
- {allowed&&quote&&<div className="space-y-2"><p role="status" className="text-xs">Cotización confirmada: {quote.name}, ahorro {formatCOP(quote.discountCop)}. Aún no aplicado al pedido.</p>{canChange&&<button type="button" disabled={busy} onClick={()=>void change({kind:'apply',quote})} className="rounded-lg bg-[#FFD768] text-[#1C1917] px-3 py-2 text-xs font-semibold">Aplicar promoción</button>}</div>}
+ {allowed&&quote&&<div className="space-y-2"><p role="status" className="text-xs">Cotización confirmada: {quote.name}, ahorro {formatCOP(quote.discountCop)}. Aún no aplicado al pedido.</p>{canChange&&!canApplyPromotionAtCheckout(order)&&<p className="text-xs">Entrega el pedido y finaliza la comanda para aplicar la promoción al cobrar.</p>}{canChange&&canApplyPromotionAtCheckout(order)&&<button type="button" disabled={busy} onClick={()=>void change({kind:'apply',quote})} className="rounded-lg bg-[#FFD768] text-[#1C1917] px-3 py-2 text-xs font-semibold">Aplicar promoción</button>}</div>}
  {message&&<p role="status" className="text-xs">{message}</p>}</section>;
 }

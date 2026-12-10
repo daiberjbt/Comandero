@@ -169,3 +169,8 @@ export function classifyPromotionRecovery(order:import('../types/models').OrderR
  }
  return 'superseded';
 }
+
+/** Apply at checkout, after kitchen completion, to avoid freezing a live comanda. */
+export function canApplyPromotionAtCheckout(order:Pick<import('../types/models').OrderRecord,'status'|'items'>):boolean{
+ return order.status==='delivered'&&Array.isArray(order.items)&&order.items.some(i=>i.kitchenStatus!=='cancelled')&&!order.items.some(i=>i.kitchenStatus==='draft');
+}
