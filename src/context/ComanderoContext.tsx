@@ -1945,7 +1945,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if(!stillCurrent())throw new Error('La sesión cambió.');
       let response:Response;
       try{response=await fetch('/api/pro/menu-offers/change',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:session.generation,orderId,operation}),signal:AbortSignal.timeout(20000)});}catch{throw new Error('No se confirmó la operación. No repitas el cobro: actualiza la cuenta desde la nube.');}
-      const data=await response.json();
+      let data;
+      try{data=await response.json();}catch{throw new Error('No se confirmó la respuesta. Actualiza la cuenta desde la nube antes de cobrar.');}
       if(!stillCurrent())return;
       if(!response.ok||!data.ok)throw new Error(data.error||'No se confirmó la promoción.');
       const updated=await reconcileLocalOrderOffer({uid:user.uid,restaurantId:cloudRestaurantId,orderId,expectedVersion,response:data});

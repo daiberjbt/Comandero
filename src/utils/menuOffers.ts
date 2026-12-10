@@ -130,11 +130,21 @@ export function canRequestOrderOfferChange(input:{order:import('../types/models'
 /** Reconcile only an authoritative next-version response to the unchanged local order.
  * Never synthesize a new cloud write or resurrect a prior snapshot. */
 export function reconcileOrderOfferResponse(order:import('../types/models').OrderRecord,expectedVersion:number,raw:unknown):import('../types/models').OrderRecord|null{
- if(!raw||typeof raw!=='object'||order.version!==expectedVersion||order.paidAmount!==0||order.payments.length||['paid','cancelled'].includes(order.status))return null;
+ if(!raw||typeof raw!=='object'||![expectedVersion,expectedVersion+1].includes(order.version)||order.paidAmount!==0||order.payments.length||['paid','cancelled'].includes(order.status))return null;
  const x=raw as Record<string,unknown>,totals=x.totals as Record<string,unknown>|undefined;
  if(x.ok!==true||x.version!==expectedVersion+1||!totals)return null;
  const {subtotal,discount,ivaTax,incTax,tax,tip,total}=totals;
  if(!integer(subtotal,0,500000000)||subtotal!==order.subtotal||!integer(discount,0,subtotal)||!integer(ivaTax,0,subtotal)||!integer(incTax,0,subtotal)||!integer(tax,0,subtotal)||tax!==ivaTax+incTax||!integer(tip,0,100000000)||tip!==order.tip||!integer(total,1,600000000)||total!==subtotal-discount+tax+tip)return null;
+ // A listener can receive the same commit before the HTTP response. Accept only
+ // exact authoritative financial values and canonical metadata, never a newer order.
+ if(order.version===expectedVersion+1){
+  if(order.discount!==discount||order.tax!==tax||order.ivaTax!==ivaTax||order.incTax!==incTax||order.total!==total)return null;
+  if(x.appliedMenuOffer===null)return order.appliedMenuOffer===undefined&&discount===0?order:null;
+  try{
+   const applied=parseAppliedMenuOffer(x.appliedMenuOffer);
+   return order.appliedMenuOffer&&JSON.stringify(parseAppliedMenuOffer(order.appliedMenuOffer))===JSON.stringify(applied)&&canKeepAppliedMenuOffer(applied,order.items,discount)?order:null;
+  }catch{return null;}
+ }
  let appliedMenuOffer:AppliedMenuOffer|undefined;
  if(x.appliedMenuOffer===null){if(!order.appliedMenuOffer||discount!==0)return null;}
  else{

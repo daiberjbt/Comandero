@@ -98,9 +98,13 @@ test('server promotion response reconciles only an unchanged order and valid tot
  const updated=reconcileOrderOfferResponse(order,3,response)!;
  assert.equal(updated.version,4);assert.equal(updated.total,36000);assert.deepEqual(updated.items,items);
  assert.equal(reconcileOrderOfferResponse({...order,version:4},3,response),null);
+ assert.equal(reconcileOrderOfferResponse(updated,3,response),updated);
+ assert.equal(reconcileOrderOfferResponse({...updated,version:5},3,response),null);
+ assert.equal(reconcileOrderOfferResponse({...updated,appliedMenuOffer:{...applied,offerRevision:2}},3,response),null);
+ assert.equal(reconcileOrderOfferResponse({...updated,total:35000},3,response),null);
  assert.equal(reconcileOrderOfferResponse({...order,paidAmount:1},3,response),null);
  assert.equal(reconcileOrderOfferResponse(order,3,{...response,totals:{...response.totals,total:1}}),null);
  assert.equal(reconcileOrderOfferResponse(order,3,{...response,appliedMenuOffer:null}),null);
  const remove={ok:true,version:5,totals:{...response.totals,discount:0,total:40000},appliedMenuOffer:null};
- const removed=reconcileOrderOfferResponse(updated,4,remove)!;assert.equal(removed.appliedMenuOffer,undefined);assert.equal(removed.total,40000);
+ const removed=reconcileOrderOfferResponse(updated,4,remove)!;assert.equal(removed.appliedMenuOffer,undefined);assert.equal(removed.total,40000);assert.equal(reconcileOrderOfferResponse(removed,4,remove),removed);
 });

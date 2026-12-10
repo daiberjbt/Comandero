@@ -741,6 +741,6 @@ export async function reconcileLocalOrderOffer(params:{uid:string;restaurantId:s
  ops.some(op=>op.entityId===order.id||op.meta?.relatedOrderId===order.id||!!order.tableId&&(op.entityId===order.tableId||op.meta?.tableId===order.tableId||op.meta?.targetTableId===order.tableId))||
  conflicts.some(c=>c.entityId===order.id||!!order.tableId&&c.entityId===order.tableId)){await tx.done;return null;}
  const updated=reconcileOrderOfferResponse(order,params.expectedVersion,params.response);
- if(updated)await tx.objectStore('orders').put(updated);
+ if(updated&&updated!==order)await tx.objectStore('orders').put(updated);
  await tx.done;return updated;
 }
