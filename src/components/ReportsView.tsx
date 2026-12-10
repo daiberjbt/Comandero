@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { lazy, Suspense, useMemo, useState } from 'react';
 import { CloudDownload, Download, Printer } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
 import { calcItemLineTotal, downloadCsv, formatCOP, formatDateTimeCO } from '../utils/currency';
 import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
+
+const PurchaseLedgerView=lazy(()=>import('./PurchaseLedgerView').then(m=>({default:m.PurchaseLedgerView})));
 
 type PeriodPreset = 'day' | 'week' | 'month' | 'custom';
 
@@ -11,9 +13,10 @@ export const ReportsView: React.FC<{
   onNavigate: (tab: NavTab) => void;
   onOpenConflicts?: () => void;
 }> = ({ onNavigate, onOpenConflicts }) => {
-  const { orders, products, restaurant, isCloudLinked, isOnline, pullHistoricalOrders } =
+  const { orders, products, restaurant, isCloudLinked, isOnline, pullHistoricalOrders,role } =
     useComandero();
 
+  const [showPurchases,setShowPurchases]=useState(false);
   const [preset, setPreset] = useState<PeriodPreset>('day');
   const [customStart, setCustomStart] = useState(() => new Date().toISOString().slice(0, 10));
   const [customEnd, setCustomEnd] = useState(() => new Date().toISOString().slice(0, 10));
@@ -175,6 +178,8 @@ export const ReportsView: React.FC<{
         showKpis={false}
       />
 
+      {role==='admin'&&<div className="no-print flex flex-wrap gap-2"><button className="rounded-xl border border-[#E7DFD1] dark:border-[#35302A] px-4 py-2 text-sm font-semibold" onClick={()=>setShowPurchases(false)} aria-pressed={!showPurchases}>Ventas</button><button className="rounded-xl bg-[#FFD768] text-[#1C1917] px-4 py-2 text-sm font-semibold" onClick={()=>setShowPurchases(true)} aria-pressed={showPurchases}>Compras y proveedores · Pro</button></div>}
+      {role==='admin'&&showPurchases?<Suspense fallback={<p>Cargando compras…</p>}><PurchaseLedgerView/></Suspense>:<>
       <div className="flex flex-wrap items-center justify-end gap-2 no-print">
         {isCloudLinked && isOnline && (
           <>
@@ -396,6 +401,7 @@ export const ReportsView: React.FC<{
         </div>
       </div>
 
+      </>}
     </div>
   );
 };
