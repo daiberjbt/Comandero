@@ -99,7 +99,7 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
   await put('restaurants/'+r+'/members/'+uid,{status:'active',role:'cajero'});
   await put('_platformCommercialV2/config/restaurants/acct_'+uid,{payload:JSON.stringify({accountSession:{uid,deviceId,restaurantId:r,generation:1,authTimeSec:123,expiresAtMs:expiry}})});
  }
- await put('restaurants/'+r+'/cashSessions/cash1',{id:'cash1',restaurantId:r,status:'open'});
+ await put('restaurants/'+r+'/cashSessions/cash1',{id:'cash1',restaurantId:r,status:'open',version:1,expectedCash:100000,totalSales:0,movements:[]});
  const input={restaurantId:r,orderId:'ord1',uid:'cashier1',attemptId:'attempt1',cashSessionId:'cash1',orderVersion:claimApplied.version};
  const otherInput={...input,uid:'cashier2',attemptId:'attempt2'};
  const session={deviceId:'dev1',generation:1,authTimeSec:123},otherSession={...session,deviceId:'dev2'};
@@ -108,7 +108,7 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  assert.equal((await a.acquireCheckoutClaim({...input,orderVersion:1},session)).status,'invalid');
  await put('restaurants/'+r+'/cashSessions/cash1',{id:'cash1',restaurantId:r,status:'closed'});
  assert.equal((await a.acquireCheckoutClaim(input,session)).status,'invalid');
- await put('restaurants/'+r+'/cashSessions/cash1',{id:'cash1',restaurantId:r,status:'open'});
+ await put('restaurants/'+r+'/cashSessions/cash1',{id:'cash1',restaurantId:r,status:'open',version:1,expectedCash:100000,totalSales:0,movements:[]});
  const claims=await Promise.all([a.acquireCheckoutClaim(input,session),b.acquireCheckoutClaim(otherInput,otherSession)]);
  assert.equal(claims.filter(x=>x.status==='ok').length,1);
  assert.equal(claims.filter(x=>x.status==='conflict').length,1);
@@ -134,5 +134,26 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  assert.equal((await a.acquireCheckoutClaim(winner,winnerSession)).status,'forbidden');
  await billing(Date.now()-1000);
  assert.equal((await a.acquireCheckoutClaim(winner,winnerSession)).status,'expired');
+
+ // Restore valid commercial state; settle the original reservation exactly once.
+ await put('_platformCommercialV2/config/restaurants/'+r,{proExpiresAtMs:Date.now()+3600000,proRevoked:false,authorizedDevices:{dev1:'cashier1',dev2:'cashier2'}});
+ await put('restaurants/'+r+'/members/'+winner.uid,{status:'active',role:'cajero'});
+ await put('restaurants/'+r,{id:r,taxRate:0,incRate:8,paymentMethods:[{id:'cash',name:'Efectivo',enabled:true,isCash:true}]});
+ const payment={tip:0,payments:[{paymentId:'settlement1',methodId:'cash',amount:claimApplied.totals.total,receivedAmount:claimApplied.totals.total}]};
+ const loser=winner.uid===input.uid?otherInput:input,loserSession=winner.uid===input.uid?otherSession:session;
+ assert.equal((await a.settleCheckoutClaim(loser,loserSession,payment)).status,'conflict');
+ assert.equal((await a.settleCheckoutClaim(winner,winnerSession,{...payment,payments:[{...payment.payments[0],amount:1}]})).status,'invalid');
+ const settled=await Promise.all([a.settleCheckoutClaim(winner,winnerSession,payment),b.settleCheckoutClaim(winner,winnerSession,payment)]);
+ assert.ok(settled.every(x=>x.status==='ok'));
+ assert.equal(settled.filter(x=>x.status==='ok'&&!x.duplicate).length,1);
+ assert.equal(settled.filter(x=>x.status==='ok'&&x.duplicate).length,1);
+ const paid=await readOrder();assert.equal(paid.status.stringValue,'paid');assert.equal(paid.paidAmount.integerValue,String(claimApplied.totals.total));assert.equal(paid.payments.arrayValue.values.length,1);
+ const get=async(p:string)=>fetch(root+'/'+p,{headers:{Authorization:'Bearer owner'}});
+ const cashResponse=await get('restaurants/'+r+'/cashSessions/cash1');assert.ok(cashResponse.ok);const cashFields=(await cashResponse.json()).fields;
+ assert.equal(cashFields.totalSales.integerValue,String(claimApplied.totals.total));assert.equal(cashFields.expectedCash.integerValue,String(100000+claimApplied.totals.total));
+ assert.equal((await get('_proCheckoutClaims/'+r+'/orders/ord1')).status,404);
+ assert.ok((await get('_proCheckoutReceipts/'+r+'/orders/ord1')).ok);
+ assert.equal((await a.settleCheckoutClaim(winner,winnerSession,{...payment,tip:1})).status,'conflict');
+
 
 });
