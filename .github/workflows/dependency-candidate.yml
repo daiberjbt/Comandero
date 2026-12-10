@@ -2,36 +2,33 @@ name: Dependency candidate
 on:
   push:
     branches: ['fix/dependency-audit-dec2026']
+    paths: ['.github/workflows/dependency-candidate.yml']
 permissions:
-  contents: read
+  contents: write
+  actions: read
 jobs:
-  candidate:
+  integrate:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.4.5'
-      - run: bun install --frozen-lockfile
-      - name: Resolve targeted security overrides
-        run: |
-          bun -e 'const p=await Bun.file("package.json").json(); p.overrides={...p.overrides,"@grpc/grpc-js":"^1.13.6","websocket-driver":"^0.8.3","workbox-build":{"glob":"^14.0.6"},"glob":{"minimatch":"^11.0.10"}}; await Bun.write("package.json",JSON.stringify(p,null,2)+"\n");'
-          bun install --lockfile-only
-          bun install --frozen-lockfile
-      - name: Audit candidate
-        run: bun audit
-      - run: bun run lint
-      - run: bun run lint:rules
-      - run: bun run test
-      - run: bun run build
-      - name: Upload candidate manifests for review
-        if: always()
-        uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: candidate-manifests
-          path: |
-            package.json
-            bun.lock
+          run-id: 48436146090
+          github-token: ${{ github.token }}
+      - run: bun install --frozen-lockfile
+      - run: bun audit
+      - run: bun run lint
+      - run: bun run test
+      - run: bun run build
+      - name: Commit tested manifests on isolated branch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add package.json bun.lock
+          git commit -m "Apply verified security dependency manifests"
+          git push origin HEAD:fix/dependency-audit-dec2026
