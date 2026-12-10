@@ -209,6 +209,35 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  assert.equal((await a.settleCheckoutClaim(secondAttempt,winnerSession,secondPayment)).status,'ok');
  assert.equal((await get(lockPath)).status,404);
 
+ // Explicit owner-attested release, including expiry, concurrent retry and fencing.
+ const releaseId='ord_release';
+ await put('restaurants/'+r+'/orders/'+releaseId,{...fullOrder,id:releaseId,orderType:'direct'});
+ const releaseQuote=await a.quote(r,releaseId,'lunch');if(releaseQuote.status!=='ok')throw new Error('Missing release quote');
+ const releaseOffer=await a.changeOrderOffer(r,releaseId,{kind:'apply',quote:releaseQuote.quote});if(releaseOffer.status!=='ok')throw new Error('Missing release offer');
+ const releaseAttempt={...winner,orderId:releaseId,orderVersion:releaseOffer.version,attemptId:'releaseattempt'};
+ assert.equal((await a.acquireCheckoutClaim(releaseAttempt,winnerSession)).status,'ok');
+ const releaseInput={attemptId:releaseAttempt.attemptId,expectedVersion:releaseOffer.version,noMoneyReceived:true as const,reason:'Verificado con cajero: no se recibió dinero.'};
+ const cashBefore=(await (await get('restaurants/'+r+'/cashSessions/cash1')).json()).fields;
+ assert.equal((await a.releaseCheckoutWithoutPayment(r,releaseId,winner.uid,winnerSession,releaseInput)).status,'forbidden');
+ assert.equal((await a.releaseCheckoutWithoutPayment(r,releaseId,owner,ownerSession,{...releaseInput,reason:'no'})).status,'invalid');
+ assert.equal((await a.releaseCheckoutWithoutPayment(r,releaseId,owner,ownerSession,{...releaseInput,expectedVersion:releaseOffer.version+1})).status,'conflict');
+ await put('_platformCommercialV2/config/restaurants/'+r,{proExpiresAtMs:Date.now()-1000,proRevoked:false,authorizedDevices:{dev1:'cashier1',dev2:'cashier2'}});
+ const released=await Promise.all([a.releaseCheckoutWithoutPayment(r,releaseId,owner,ownerSession,releaseInput),b.releaseCheckoutWithoutPayment(r,releaseId,owner,ownerSession,releaseInput)]);
+ assert.ok(released.every(x=>x.status==='ok'));
+ assert.equal(released.filter(x=>x.status==='ok'&&!x.duplicate).length,1);
+ assert.equal(released.filter(x=>x.status==='ok'&&x.duplicate).length,1);
+ const afterRelease=(await (await get('restaurants/'+r+'/orders/'+releaseId)).json()).fields;
+ assert.equal(afterRelease.version.integerValue,String(releaseOffer.version+1));assert.equal(afterRelease.paidAmount.integerValue,'0');assert.equal(afterRelease.status.stringValue,'delivered');
+ assert.deepEqual((await (await get('restaurants/'+r+'/cashSessions/cash1')).json()).fields,cashBefore);
+ assert.equal((await get(lockPath)).status,404);
+ assert.equal((await get('_proCheckoutClaims/'+r+'/orders/'+releaseId)).status,404);
+ assert.ok((await get('_proCheckoutRecoveryAudit/'+r+'/orders/'+releaseId+'/attempts/releaseattempt')).ok);
+ assert.equal((await a.releaseCheckoutWithoutPayment(r,releaseId,owner,ownerSession,{...releaseInput,reason:'Otro motivo de liberación.'})).status,'conflict');
+ await put('_platformCommercialV2/config/restaurants/'+r,{proExpiresAtMs:Date.now()+3600000,proRevoked:false,authorizedDevices:{dev1:'cashier1',dev2:'cashier2'}});
+ const delayedPayment={tip:0,payments:[{paymentId:'latepayment',methodId:'cash',amount:releaseOffer.totals.total,receivedAmount:releaseOffer.totals.total}]};
+ assert.equal((await a.settleCheckoutClaim(releaseAttempt,winnerSession,delayedPayment)).status,'conflict');
+ assert.equal((await a.acquireCheckoutClaim(releaseAttempt,winnerSession)).status,'invalid');
+
 
 
 
