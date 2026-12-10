@@ -2,7 +2,7 @@
 Actualizado: 2026-12-10.
 ## Producción
 - Render: https://comandero-7r25.onrender.com
-- Último despliegue verificado live: dep-dcdbvh2vcj2c73ajqi5g; main 2648807559f6c7b5365ff355c85f2dbde6552973.
+- Último despliegue verificado live: dep-dcddvul6e07s73f94qq0; main ec2076259487f970a95e0c6381290dddea9becfa (PR #6 fusionada; mismo árbol que 5dddb503 aprobado). Compras y proveedores publicado; pendiente validación funcional con restaurante real.
 - Sistema principal offline-first, administración de equipo/delegado, sincronización Pro, menú QR, pedidos del cliente, llamada al mesero: implementados. Usuario confirmó funcionamiento QR.
 - No repetir desarrollo de esas funciones. Pulido visual del QR pospuesto.
 ## Desarrollo activo
@@ -31,4 +31,6 @@ Funciones avanzadas Pro vigente, preservar diseño y offline principal, minimiza
 
 - 5dddb503: TODAS las validaciones aprobadas, QA 48600525181 (incluido navegador IndexedDB) y container 48600525206. GitHub falla al marcar PR #5 listo también desde app del propietario; rama release/pro-purchase-ledger creada con SHA idéntico, creación de nueva PR falló. No se fusionó ni desplegó. No modificar main directamente.
 ## Gastos y rentabilidad
-- Rama feature/pro-expenses-profitability basada en 5dddb503 validado, pendiente de integración previa de compras. Dominio puro de gastos por mes, categorías, alta idempotente y anulación conservando historial. Resultado operativo estimado excluye impuestos y propinas; exige costo de ventas ingresado y confirmación de historial; salidas de caja separadas para no duplicar. Sin nuevas lecturas ni dependencias en esta etapa. Pendiente repositorio privado Pro, autorización, interfaz, respaldo, pruebas. No presentar estimación como utilidad neta contable.
+- Rama feature/pro-expenses-ledger, PR #7 borrador, basada en 5dddb503 validado y publicado por PR #6. a63a85db aprobó QA 48603355767 y container 48603355917. Dominio puro de gastos por mes, categorías, alta idempotente y anulación conservando historial. Resultado operativo estimado excluye impuestos y propinas; exige costo de ventas ingresado y confirmación de historial; salidas de caja separadas para no duplicar. Sin nuevas lecturas ni dependencias en esta etapa. Pendiente repositorio privado Pro, autorización, interfaz, respaldo, pruebas. No presentar estimación como utilidad neta contable.
+
+- Gastos: repositorio REST privado mensual _proExpenseLedger/{restaurant}/months/{month}, 1 lectura por consulta y 2 lecturas + commit por alta normal (sin autorización), CAS con versión de facturación Pro, límites 1000 registros/750 KB por mes, anulación solo propietario conservando registro, sin tocar caja. Ruta HTTP autenticada y limitada, propietario puede consultar tras vencimiento. Pruebas emulator de concurrencia, repetición, vencimiento, aislamiento y conteo de solicitudes; prueba reglas de denegación directa. Pendiente ejecución QA, pruebas HTTP de roles, interfaz y respaldos. No desplegar gastos aún.
