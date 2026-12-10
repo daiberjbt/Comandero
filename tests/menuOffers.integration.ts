@@ -116,6 +116,14 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  const retry=await b.acquireCheckoutClaim(winner,winnerSession);
  assert.equal(retry.status,'ok');
  if(retry.status==='ok')assert.deepEqual(retry.claim,claims.find(x=>x.status==='ok')?.claim);
+
+ // A live claim must block other privileged server paths as well as clients.
+ assert.equal(await a.canAuthorizeRemoval(r,'ord1',claimApplied.version),false);
+ assert.equal((await a.changeOrderOffer(r,'ord1',{kind:'remove',expectedVersion:claimApplied.version})).status,'conflict');
+ assert.equal((await b.recoverOrderOffer(r,'ord1',{kind:'remove',expectedVersion:claimApplied.version})).status,'conflict');
+ assert.equal((await readOrder()).version.integerValue,String(claimApplied.version));
+ assert.ok((await readOrder()).appliedMenuOffer);
+
  // A legitimately renewed session still cannot reuse a claim from the old epoch.
  const renewed={...winnerSession,generation:2,authTimeSec:124};
  await put('_platformCommercialV2/config/restaurants/acct_'+winner.uid,{payload:JSON.stringify({accountSession:{uid:winner.uid,deviceId:renewed.deviceId,restaurantId:r,generation:renewed.generation,authTimeSec:renewed.authTimeSec,expiresAtMs:expiry}})});
