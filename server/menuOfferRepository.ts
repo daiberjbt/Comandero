@@ -43,6 +43,43 @@ export function createMenuOfferRepository(project:string,database:string,token:(
  };
  return {
   async list(r:string){return decode(await read(path(r)));},
+
+  // Trusted server only. Identity comes from verified authentication, never the request body.
+  async acquireCheckoutClaim(input:Omit<PromotionalCheckoutClaim,'createdAtMs'>,session:{deviceId:string;generation:number;authTimeSec:number}){
+   const {restaurantId:r,orderId,uid,cashSessionId}=input;
+   if(![r,orderId,uid,cashSessionId,input.attemptId,session.deviceId].every(validId)||!Number.isSafeInteger(input.orderVersion)||input.orderVersion<1||!Number.isSafeInteger(session.generation)||session.generation<1||!Number.isSafeInteger(session.authTimeSec)||session.authTimeSec<1)return {status:'invalid' as const};
+   const p='_proCheckoutClaims/'+r+'/orders/'+orderId;
+   const accountPath='_platformCommercialV2/config/restaurants/acct_'+uid;
+   const billingPath='_platformCommercialV2/config/restaurants/'+r;
+   for(let i=0;i<3;i++){
+    const [old,orderDoc,cash,billing,member,account]=await Promise.all([
+     read(p),read('restaurants/'+r+'/orders/'+orderId),read('restaurants/'+r+'/cashSessions/'+cashSessionId),read(billingPath),read('restaurants/'+r+'/members/'+uid),read(accountPath)]);
+    const now=Date.now(),expiry=Number(billing?.fields?.proExpiresAtMs?.integerValue);
+    if(!billing||billing.fields?.proRevoked?.booleanValue!==false||!Number.isSafeInteger(expiry)||expiry<=now)return {status:'expired' as const};
+    if(!account||!member||member.fields?.status?.stringValue!=='active'||!['admin','cajero'].includes(member.fields?.role?.stringValue??'')||billing.fields?.authorizedDevices?.mapValue?.fields?.[session.deviceId]?.stringValue!==uid)return {status:'forbidden' as const};
+    let active:any;
+    try{active=JSON.parse(account.fields?.payload?.stringValue??'null')?.accountSession;}catch{throw new CommercialUnavailable();}
+    if(!active||active.uid!==uid||active.restaurantId!==r||active.deviceId!==session.deviceId||active.generation!==session.generation||active.authTimeSec!==session.authTimeSec||!Number.isSafeInteger(active.expiresAtMs)||active.expiresAtMs<=now)return {status:'forbidden' as const};
+    if(!orderDoc||!cash||cash.fields?.status?.stringValue!=='open'||cash.fields?.restaurantId?.stringValue!==r||cash.fields?.id?.stringValue!==cashSessionId)return {status:'invalid' as const};
+    const order=unpack(orderDoc.fields) as unknown as OrderRecord;
+    const existing=old?unpack(old.fields) as unknown as PromotionalCheckoutClaim:null;
+    if(existing&&(!Number.isSafeInteger(existing.createdAtMs)||existing.createdAtMs<0))throw new CommercialUnavailable();
+    const plan=planPromotionalCheckoutClaim(existing,input,order,now);
+    if(plan.status!=='acquire'&&plan.status!=='same')return {status:plan.status};
+    // Verify even on retry; never return a stale authorization after a concurrent change.
+    const checks=[...new Map([orderDoc,cash,billing,member,account].map(d=>[d.name,d])).values()];
+    const writes:Record<string,unknown>[] = checks.map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}}));
+    if(old)writes.push({verify:old.name,currentDocument:{updateTime:old.updateTime}});
+    else writes.push({update:{name:root+'/'+p,fields:Object.fromEntries(Object.entries(plan.claim).map(([k,v])=>[k,pack(v)]))},currentDocument:{exists:false}});
+    if(Math.min(expiry,active.expiresAtMs)<=Date.now())return {status:'expired' as const};
+    const response=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
+    if(response.ok)return {status:'ok' as const,claim:plan.claim};
+    const err=await response.json().catch(()=>({}));
+    if(!['ABORTED','FAILED_PRECONDITION','ALREADY_EXISTS'].includes(err?.error?.status))throw new CommercialUnavailable();
+   }
+   return {status:'conflict' as const};
+  },
+
   // Advisory quote only. Reads canonical Firestore data, never client-supplied prices.
   async quote(r:string,orderId:string,offerId:string){
    if(!validId(orderId)||!validId(offerId))return {status:'invalid' as const};
