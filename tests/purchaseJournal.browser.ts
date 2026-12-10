@@ -1,5 +1,5 @@
 import {bindAccountScope} from '../src/db/accountScope';
-import {getDb,commitLocalMutation,reserveOrderPromotion,completePromotionRecovery,promotionJournalKey} from '../src/db/indexedDb';
+import {getDb,commitLocalMutation,reserveOrderPromotion,completePromotionRecovery,promotionJournalKey,reserveCheckoutAttempt,readCheckoutAttempt} from '../src/db/indexedDb';
 import type {OrderRecord} from '../src/types/models';
 import {openDB} from 'idb';
 import {reservePurchaseOperation,clearPurchaseOperation,recoverPurchaseOperation} from '../src/db/purchaseJournal';
@@ -50,6 +50,20 @@ async function run(){
  await local.put('orders',promotional);
  const competing=await Promise.allSettled([commitLocalMutation({orders:[{...promotional,version:5}],expectedPromotionPaymentVersion:4}),commitLocalMutation({orders:[{...promotional,version:5}],expectedPromotionPaymentVersion:4})]);
  assert(competing.filter(r=>r.status==='fulfilled').length===1,'two local payment versions accepted');
+ const checkoutOrder={...promotional,version:6};
+ await local.put('orders',checkoutOrder);
+ await local.put('cashSessions',{id:'cash1',restaurantId,status:'open'} as import('../src/types/models').CashSession);
+ const attempt={uid,restaurantId,orderId,orderVersion:6,cashSessionId:'cash1',deviceId:'dev1',generation:1,attemptId:'attempt1'};
+ // Use a valid identifier for the isolated account (the UUID is permitted).
+ const rival={...attempt,attemptId:'attempt2'};
+ const claims=await Promise.all([reserveCheckoutAttempt(attempt),reserveCheckoutAttempt(rival)]);
+ assert(claims.filter(Boolean).length===1,'two local checkout attempts acquired');
+ const winner=claims[0]?attempt:rival;
+ assert(JSON.stringify(await readCheckoutAttempt(uid,restaurantId,orderId))===JSON.stringify(winner),'checkout attempt not persisted');
+ assert(await reserveCheckoutAttempt(winner),'exact retry rejected');
+ assert(!await reserveCheckoutAttempt({...winner,generation:2}),'renewed session replaced pending attempt');
+ assert(await readCheckoutAttempt(uid,'other',orderId)===null,'checkout journal crossed restaurant');
+ assert(await readCheckoutAttempt('foreign',restaurantId,orderId)===null,'checkout journal crossed account');
  local.close();document.body.textContent='PASS';
 }
 run().catch(e=>{document.body.textContent='FAIL: '+String(e);});
