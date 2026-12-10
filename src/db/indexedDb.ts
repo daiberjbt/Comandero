@@ -456,7 +456,7 @@ export async function commitLocalMutation(params: AtomicMutationParams): Promise
   // Checkout journals also fence local writes while the remote outcome is unknown.
   const checkoutRows=await tx.objectStore('meta').getAll();
   const checkoutAttempts=checkoutRows.filter(row=>row.key.startsWith('checkoutPending::')).map(row=>row.value as CheckoutAttempt);
-  const releaseLocks=checkoutRows.filter(row=>row.key.startsWith('checkoutRelease::')).map(row=>row.value as CheckoutReleaseJournal);
+  const releaseLocks=checkoutRows.filter(row=>row.key.startsWith('checkoutRelease::')||row.key.startsWith('checkoutRecovery::')).map(row=>row.value as CheckoutReleaseJournal);
   for(const j of releaseLocks)if(j?.inspection)checkoutAttempts.push({restaurantId:j.restaurantId,orderId:j.orderId,cashSessionId:j.inspection.cashSessionId} as CheckoutAttempt);
   if(!params.remoteAcknowledgement&&checkoutAttempts.some(a=>a&&(
     (params.orders??[]).some(o=>o.restaurantId===a.restaurantId&&o.id===a.orderId)||
@@ -794,7 +794,7 @@ export async function reconcileLocalOrderOffer(params:{uid:string;restaurantId:s
 export const promotionJournalKey=(restaurantId:string,orderId:string)=>'promotionPending::'+restaurantId+'::'+orderId;
 export async function assertNoPendingPromotion(restaurantId:string,orderId:string){
  const db=await getDb();
- if((await db.get('meta',promotionJournalKey(restaurantId,orderId)))?.value||(await db.get('meta',checkoutAttemptKey(restaurantId,orderId)))||(await db.get('meta',checkoutReleaseKey(restaurantId,orderId))))throw new Error('Hay una promoción sin confirmar. Revisa la cuenta antes de modificarla o cobrarla.');
+ if((await db.get('meta',promotionJournalKey(restaurantId,orderId)))?.value||(await db.get('meta',checkoutAttemptKey(restaurantId,orderId)))||(await db.get('meta',checkoutReleaseKey(restaurantId,orderId)))||(await db.get('meta',checkoutRecoveryKey(restaurantId,orderId))))throw new Error('Hay una promoción sin confirmar. Revisa la cuenta antes de modificarla o cobrarla.');
 }
 
 /** Clear the exact journal and reconcile a fresh server snapshot in the same transaction.
@@ -820,9 +820,9 @@ export async function reserveOrderPromotion(params:{uid:string;restaurantId:stri
  const db=await getDb();if(boundAccountScope()!==params.uid)return false;
  const tx=db.transaction(['orders','meta','outbox','conflicts'],'readwrite');
  const key=promotionJournalKey(params.restaurantId,params.orderId),tenantKey=makeTenantKey(params.restaurantId,params.uid);
- const [order,journal,checkout,release,ops,conflicts]=await Promise.all([tx.objectStore('orders').get(params.orderId),tx.objectStore('meta').get(key),tx.objectStore('meta').get(checkoutAttemptKey(params.restaurantId,params.orderId)),tx.objectStore('meta').get(checkoutReleaseKey(params.restaurantId,params.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenantKey),tx.objectStore('conflicts').index('by-tenant').getAll(tenantKey)]);
+ const [order,journal,checkout,release,recovery,ops,conflicts]=await Promise.all([tx.objectStore('orders').get(params.orderId),tx.objectStore('meta').get(key),tx.objectStore('meta').get(checkoutAttemptKey(params.restaurantId,params.orderId)),tx.objectStore('meta').get(checkoutReleaseKey(params.restaurantId,params.orderId)),tx.objectStore('meta').get(checkoutRecoveryKey(params.restaurantId,params.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenantKey),tx.objectStore('conflicts').index('by-tenant').getAll(tenantKey)]);
  const ids=new Set<string>([params.orderId,...(order?.tableId?[order.tableId]:[])]);
- if(boundAccountScope()!==params.uid||!order||order.restaurantId!==params.restaurantId||order.version!==params.expectedVersion||order.paidAmount!==0||order.payments.length||['paid','cancelled'].includes(order.status)||journal||checkout||release||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId??'')||ids.has(o.meta?.tableId??'')||ids.has(o.meta?.targetTableId??''))||conflicts.some(c=>ids.has(c.entityId))){await tx.done;return false;}
+ if(boundAccountScope()!==params.uid||!order||order.restaurantId!==params.restaurantId||order.version!==params.expectedVersion||order.paidAmount!==0||order.payments.length||['paid','cancelled'].includes(order.status)||journal||checkout||release||recovery||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId??'')||ids.has(o.meta?.tableId??'')||ids.has(o.meta?.targetTableId??''))||conflicts.some(c=>ids.has(c.entityId))){await tx.done;return false;}
  await tx.objectStore('meta').put({key,value:params.pending});await tx.done;return true;
 }
 
@@ -841,9 +841,9 @@ export async function reserveCheckoutAttempt(input:CheckoutAttempt):Promise<bool
  const db=await getDb();if(boundAccountScope()!==input.uid)return false;
  const tx=db.transaction(['orders','cashSessions','meta','outbox','conflicts'],'readwrite');
  const key=checkoutAttemptKey(input.restaurantId,input.orderId),tenant=makeTenantKey(input.restaurantId,input.uid);
- const [order,cash,journal,promotion,release,ops,conflicts]=await Promise.all([
-  tx.objectStore('orders').get(input.orderId),tx.objectStore('cashSessions').get(input.cashSessionId),tx.objectStore('meta').get(key),tx.objectStore('meta').get(promotionJournalKey(input.restaurantId,input.orderId)),tx.objectStore('meta').get(checkoutReleaseKey(input.restaurantId,input.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenant),tx.objectStore('conflicts').index('by-tenant').getAll(tenant)]);
- if(boundAccountScope()!==input.uid||release){await tx.done;return false;}
+ const [order,cash,journal,promotion,release,recovery,ops,conflicts]=await Promise.all([
+  tx.objectStore('orders').get(input.orderId),tx.objectStore('cashSessions').get(input.cashSessionId),tx.objectStore('meta').get(key),tx.objectStore('meta').get(promotionJournalKey(input.restaurantId,input.orderId)),tx.objectStore('meta').get(checkoutReleaseKey(input.restaurantId,input.orderId)),tx.objectStore('meta').get(checkoutRecoveryKey(input.restaurantId,input.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenant),tx.objectStore('conflicts').index('by-tenant').getAll(tenant)]);
+ if(boundAccountScope()!==input.uid||release||recovery){await tx.done;return false;}
  if(journal){const saved=journal.value as CheckoutAttempt;await tx.done;return !!saved&&validCheckoutAttempt(saved)&&sameCheckoutAttempt(saved,input);}
  const ids=new Set([input.orderId,input.cashSessionId,order?.tableId].filter(Boolean));
  if(!order||order.restaurantId!==input.restaurantId||order.version!==input.orderVersion||!order.appliedMenuOffer||!['open','delivered'].includes(order.status)||order.total<=order.paidAmount||!cash||cash.restaurantId!==input.restaurantId||cash.status!=='open'||promotion||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId)||ids.has(o.meta?.tableId)||ids.has(o.meta?.targetTableId))||conflicts.some(c=>ids.has(c.entityId))){await tx.done;return false;}
@@ -888,8 +888,8 @@ export async function reserveCheckoutSettlement(raw:CheckoutSettlementJournal):P
  const a=input.attempt,db=await getDb();if(boundAccountScope()!==a.uid)return false;
  const tx=db.transaction(['orders','cashSessions','meta','outbox','conflicts'],'readwrite');
  const meta=tx.objectStore('meta'),key=checkoutSettlementKey(a.restaurantId,a.orderId),tenant=makeTenantKey(a.restaurantId,a.uid);
- const [reservation,saved,order,cash,promotion,release,ops,conflicts]=await Promise.all([meta.get(checkoutAttemptKey(a.restaurantId,a.orderId)),meta.get(key),tx.objectStore('orders').get(a.orderId),tx.objectStore('cashSessions').get(a.cashSessionId),meta.get(promotionJournalKey(a.restaurantId,a.orderId)),meta.get(checkoutReleaseKey(a.restaurantId,a.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenant),tx.objectStore('conflicts').index('by-tenant').getAll(tenant)]);
- if(boundAccountScope()!==a.uid||release||!reservation?.value||!sameCheckoutAttempt(reservation.value as CheckoutAttempt,a)){await tx.done;return false;}
+ const [reservation,saved,order,cash,promotion,release,recovery,ops,conflicts]=await Promise.all([meta.get(checkoutAttemptKey(a.restaurantId,a.orderId)),meta.get(key),tx.objectStore('orders').get(a.orderId),tx.objectStore('cashSessions').get(a.cashSessionId),meta.get(promotionJournalKey(a.restaurantId,a.orderId)),meta.get(checkoutReleaseKey(a.restaurantId,a.orderId)),meta.get(checkoutRecoveryKey(a.restaurantId,a.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenant),tx.objectStore('conflicts').index('by-tenant').getAll(tenant)]);
+ if(boundAccountScope()!==a.uid||release||recovery||!reservation?.value||!sameCheckoutAttempt(reservation.value as CheckoutAttempt,a)){await tx.done;return false;}
  if(saved){const prior=canonicalSettlement(saved.value as CheckoutSettlementJournal);await tx.done;return !!prior&&JSON.stringify(prior)===JSON.stringify(input);}
  const ids=new Set([a.orderId,a.cashSessionId,order?.tableId].filter(Boolean));
  if(!order||order.restaurantId!==a.restaurantId||order.version!==a.orderVersion||!order.appliedMenuOffer||!['open','delivered'].includes(order.status)||!cash||cash.restaurantId!==a.restaurantId||cash.status!=='open'||promotion||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId)||ids.has(o.meta?.tableId)||ids.has(o.meta?.targetTableId))||conflicts.some(c=>ids.has(c.entityId))){await tx.done;return false;}
@@ -995,8 +995,8 @@ export async function reserveCheckoutRelease(raw:CheckoutReleaseJournal):Promise
  const j=canonicalRelease(raw);if(!j||boundAccountScope()!==j.uid)return false;
  const db=await getDb();if(boundAccountScope()!==j.uid)return false;
  const tx=db.transaction(['meta','orders','outbox','conflicts'],'readwrite'),m=tx.objectStore('meta'),p=j.inspection,key=checkoutReleaseKey(j.restaurantId,j.orderId),tenant=makeTenantKey(j.restaurantId,j.uid);
- const [saved,attempt,settlement,order,promotion,ops,issues]=await Promise.all([m.get(key),m.get(checkoutAttemptKey(j.restaurantId,j.orderId)),m.get(checkoutSettlementKey(j.restaurantId,j.orderId)),tx.objectStore('orders').get(j.orderId),m.get(promotionJournalKey(j.restaurantId,j.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenant),tx.objectStore('conflicts').index('by-tenant').getAll(tenant)]);
- if(boundAccountScope()!==j.uid||settlement){await tx.done;return false;}
+ const [saved,attempt,settlement,recovery,order,promotion,ops,issues]=await Promise.all([m.get(key),m.get(checkoutAttemptKey(j.restaurantId,j.orderId)),m.get(checkoutSettlementKey(j.restaurantId,j.orderId)),m.get(checkoutRecoveryKey(j.restaurantId,j.orderId)),tx.objectStore('orders').get(j.orderId),m.get(promotionJournalKey(j.restaurantId,j.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenant),tx.objectStore('conflicts').index('by-tenant').getAll(tenant)]);
+ if(boundAccountScope()!==j.uid||settlement||recovery){await tx.done;return false;}
  if(saved){const prior=canonicalRelease(saved.value as CheckoutReleaseJournal);await tx.done;return !!prior&&JSON.stringify(prior)===JSON.stringify(j);}
  const a=attempt?.value as CheckoutAttempt|undefined,ids=new Set([j.orderId,p.cashSessionId,order?.tableId].filter(Boolean));
  if(!order||order.restaurantId!==j.restaurantId||order.version!==p.orderVersion||order.paidAmount!==p.paidAmount||order.total!==p.total||!order.appliedMenuOffer||!['open','delivered'].includes(order.status)||promotion||(attempt&&(!a||!validCheckoutAttempt(a)||a.uid!==j.uid||a.uid!==p.claimedBy||a.attemptId!==p.attemptId||a.restaurantId!==j.restaurantId||a.orderId!==j.orderId||a.cashSessionId!==p.cashSessionId||a.orderVersion!==p.orderVersion))||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId)||ids.has(o.meta?.tableId)||ids.has(o.meta?.targetTableId)||ids.has(o.meta?.cashSessionId))||issues.some(c=>ids.has(c.entityId))){await tx.done;return false;}
@@ -1009,5 +1009,50 @@ export async function readCheckoutRelease(uid:string,restaurantId:string,orderId
  if(boundAccountScope()!==uid||!row)return null;
  const j=canonicalRelease(row.value as CheckoutReleaseJournal);
  if(!j||j.uid!==uid||j.restaurantId!==restaurantId||j.orderId!==orderId)throw new Error('Liberación pendiente requiere revisión.');
+ return j;
+}
+
+
+// Owner recovery has its own durable payload: it may resolve a claim created by
+// a different cashier or device. Preserve any original payment journal.
+export interface CheckoutRecoveryJournal {
+ uid:string;restaurantId:string;orderId:string;
+ inspection:CheckoutReleaseJournal['inspection'];reason:string;moneyReceived:true;
+ tip:number;payments:CheckoutSettlementPayment[];
+}
+export const checkoutRecoveryKey=(restaurantId:string,orderId:string)=>'checkoutRecovery::'+restaurantId+'::'+orderId;
+function canonicalRecovery(j:CheckoutRecoveryJournal):CheckoutRecoveryJournal|null{
+ if(!j||j.moneyReceived!==true)return null;
+ const base=canonicalRelease({uid:j.uid,restaurantId:j.restaurantId,orderId:j.orderId,inspection:j.inspection,reason:j.reason,noMoneyReceived:true});
+ if(!base||!settlementMoney(j.tip,100000000)||!Array.isArray(j.payments)||j.payments.length<1||j.payments.length>20)return null;
+ const ids=new Set<string>(),payments:CheckoutSettlementPayment[]=[];
+ for(const p of j.payments){
+  if(!p||!settlementId(p.paymentId)||ids.has(p.paymentId)||!settlementId(p.methodId)||!settlementMoney(p.amount)||p.amount===0||!settlementMoney(p.receivedAmount)||p.receivedAmount<p.amount)return null;
+  ids.add(p.paymentId);payments.push({paymentId:p.paymentId,methodId:p.methodId,amount:p.amount,receivedAmount:p.receivedAmount});
+ }
+ return {uid:base.uid,restaurantId:base.restaurantId,orderId:base.orderId,inspection:base.inspection,reason:base.reason,moneyReceived:true,tip:j.tip,payments};
+}
+export async function reserveCheckoutRecovery(raw:CheckoutRecoveryJournal):Promise<boolean>{
+ const j=canonicalRecovery(raw);if(!j||boundAccountScope()!==j.uid)return false;
+ const db=await getDb();if(boundAccountScope()!==j.uid)return false;
+ const tx=db.transaction(['orders','meta','outbox','conflicts'],'readwrite'),m=tx.objectStore('meta'),p=j.inspection,key=checkoutRecoveryKey(j.restaurantId,j.orderId),tenant=makeTenantKey(j.restaurantId,j.uid);
+ const [saved,attempt,settlement,release,order,promotion,ops,issues]=await Promise.all([m.get(key),m.get(checkoutAttemptKey(j.restaurantId,j.orderId)),m.get(checkoutSettlementKey(j.restaurantId,j.orderId)),m.get(checkoutReleaseKey(j.restaurantId,j.orderId)),tx.objectStore('orders').get(j.orderId),m.get(promotionJournalKey(j.restaurantId,j.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenant),tx.objectStore('conflicts').index('by-tenant').getAll(tenant)]);
+ if(boundAccountScope()!==j.uid||release){await tx.done;return false;}
+ if(saved){const prior=canonicalRecovery(saved.value as CheckoutRecoveryJournal);await tx.done;return !!prior&&JSON.stringify(prior)===JSON.stringify(j);}
+ const a=attempt?.value as CheckoutAttempt|undefined,prior=settlement?canonicalSettlement(settlement.value as CheckoutSettlementJournal):null;
+ const ids=new Set([j.orderId,p.cashSessionId,order?.tableId].filter(Boolean));
+ if(!order||order.restaurantId!==j.restaurantId||order.version!==p.orderVersion||order.paidAmount!==p.paidAmount||order.total!==p.total||!order.appliedMenuOffer||!['open','delivered'].includes(order.status)||promotion||
+ (attempt&&(!a||!validCheckoutAttempt(a)||a.uid!==j.uid||a.uid!==p.claimedBy||a.attemptId!==p.attemptId||a.restaurantId!==j.restaurantId||a.orderId!==j.orderId||a.cashSessionId!==p.cashSessionId||a.orderVersion!==p.orderVersion))||
+ (settlement&&(!prior||!a||!sameCheckoutAttempt(prior.attempt,a)||prior.tip!==j.tip||JSON.stringify(prior.payments)!==JSON.stringify(j.payments)))||
+ ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId)||ids.has(o.meta?.tableId)||ids.has(o.meta?.targetTableId)||ids.has(o.meta?.cashSessionId))||issues.some(c=>ids.has(c.entityId))){await tx.done;return false;}
+ await m.put({key,value:j});await tx.done;return true;
+}
+export async function readCheckoutRecovery(uid:string,restaurantId:string,orderId:string):Promise<CheckoutRecoveryJournal|null>{
+ if(boundAccountScope()!==uid)return null;
+ const db=await getDb();if(boundAccountScope()!==uid)return null;
+ const row=await db.get('meta',checkoutRecoveryKey(restaurantId,orderId));
+ if(boundAccountScope()!==uid||!row)return null;
+ const j=canonicalRecovery(row.value as CheckoutRecoveryJournal);
+ if(!j||j.uid!==uid||j.restaurantId!==restaurantId||j.orderId!==orderId)throw new Error('Recuperación financiera pendiente requiere revisión.');
  return j;
 }
