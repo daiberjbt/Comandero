@@ -616,16 +616,26 @@ test('promotion recovery requires original signed permission and active session;
  writeLicensingStore(licensingStorePath,store);
  const secret='qa-only-promotion-recovery-secret-123456789',oldSecret=process.env.PRO_MENU_OFFER_RECOVERY_SECRET,oldGate=process.env.PRO_MENU_OFFER_MUTATIONS;
  process.env.PRO_MENU_OFFER_RECOVERY_SECRET=secret;process.env.PRO_MENU_OFFER_MUTATIONS='true';
- let recoveries=0,removalChecks=0,changes=0;
+ let recoveries=0,removalChecks=0,changes=0,claimCalls=0;
  const order={id:'ord1',restaurantId:r,version:2,updatedAtMs:Date.now()} as import('../src/types/models').OrderRecord;
  const server=await startTestServer({licensingStorePath,verifyIdTokenFn:async token=>users.includes(token)?{uid:token,emailVerified:true,authTimeSec}:null,
  fetchMembershipFn:async(rest,uid)=>rest!==r?null:{status:'active',role:uid==='cashier'?'cajero':uid==='waiter'?'mesero':'admin'},
  fetchRestaurantOwnerFn:async rest=>rest===r?'owner':'',
- menuOfferRepository:{acquireCheckoutClaim:async()=>({status:'forbidden' as const}),list:async()=>[],quote:async()=>({status:'invalid' as const}),mutate:async()=>({status:'invalid' as const}),canAuthorizeRemoval:async()=>{removalChecks++;return true;},changeOrderOffer:async()=>{changes++;return {status:'expired' as const};},recoverOrderOffer:async()=>{recoveries++;return {status:'ok' as const,outcome:'fenced' as const,version:2,order};}}});
+ menuOfferRepository:{acquireCheckoutClaim:async(input,session)=>{claimCalls++;assert.equal(input.uid,'owner');assert.equal(input.attemptId,'attempt1');assert.equal(session.authTimeSec,authTimeSec);return {status:'forbidden' as const};},list:async()=>[],quote:async()=>({status:'invalid' as const}),mutate:async()=>({status:'invalid' as const}),canAuthorizeRemoval:async()=>{removalChecks++;return true;},changeOrderOffer:async()=>{changes++;return {status:'expired' as const};},recoverOrderOffer:async()=>{recoveries++;return {status:'ok' as const,outcome:'fenced' as const,version:2,order};}}});
  try{
   const operation={kind:'remove',expectedVersion:1};
   const permit=(uid:string)=>issuePromotionRecoveryPermit(secret,uid,r,'ord1',operation);
   const post=(uid:string,route:string,extra:Record<string,unknown>={})=>fetch(server.baseUrl+'/api/pro/menu-offers/'+route,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+uid},body:JSON.stringify({restaurantId:r,deviceId:'device_'+uid,generation:1,orderId:'ord1',operation,permit:permit(uid),...extra})});
+  const oldClaimGate=process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS;
+  try{
+   const payload={attemptId:'attempt1',cashSessionId:'cash1',orderVersion:2,uid:'forged'};
+   process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS='false';
+   assert.equal((await post('owner','checkout-claim',payload)).status,503);
+   process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS='true';
+   assert.equal((await post('owner','checkout-claim',{...payload,orderVersion:0})).status,400);
+   assert.equal((await post('owner','checkout-claim',payload)).status,403);
+   assert.equal(claimCalls,1);
+  }finally{if(oldClaimGate===undefined)delete process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS;else process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS=oldClaimGate;}
   assert.equal((await post('owner','permit')).status,200);
   assert.equal((await post('cashier','recover')).status,200);
   assert.equal((await post('owner','recover',{permit:permit('cashier')})).status,403);
