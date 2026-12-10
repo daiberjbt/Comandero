@@ -1,3 +1,4 @@
+import {reconcileOrderOfferResponse} from '../utils/menuOffers';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { APP_CONFIG } from '../config/appConfig';
 import { accountDatabaseName, boundAccountScope, localRestaurantIdForUser } from './accountScope';
@@ -721,4 +722,25 @@ export async function exportFullBackupJson(restaurantId: string): Promise<string
       cashSessions,
     },
   );
+}
+
+/** Transactional local reconciliation; called only after a confirmed server change.
+ * Do not add an outbox entry for a server-originated mutation. */
+export async function reconcileLocalOrderOffer(params:{uid:string;restaurantId:string;orderId:string;expectedVersion:number;response:unknown}):Promise<OrderRecord|null>{
+ if(boundAccountScope()!==params.uid)return null;
+ const db=await getDb();
+ if(boundAccountScope()!==params.uid)return null;
+ const tx=db.transaction(['orders','outbox','conflicts'],'readwrite');
+ const tenantKey=makeTenantKey(params.restaurantId,params.uid);
+ const [order,ops,conflicts]=await Promise.all([
+  tx.objectStore('orders').get(params.orderId),
+  tx.objectStore('outbox').index('by-tenant').getAll(tenantKey),
+  tx.objectStore('conflicts').index('by-tenant').getAll(tenantKey)
+ ]);
+ if(boundAccountScope()!==params.uid||!order||order.restaurantId!==params.restaurantId||
+ ops.some(op=>op.entityId===order.id||op.meta?.relatedOrderId===order.id||!!order.tableId&&(op.entityId===order.tableId||op.meta?.tableId===order.tableId||op.meta?.targetTableId===order.tableId))||
+ conflicts.some(c=>c.entityId===order.id||!!order.tableId&&c.entityId===order.tableId)){await tx.done;return null;}
+ const updated=reconcileOrderOfferResponse(order,params.expectedVersion,params.response);
+ if(updated)await tx.objectStore('orders').put(updated);
+ await tx.done;return updated;
 }

@@ -126,3 +126,21 @@ export function canRequestOrderOfferChange(input:{order:import('../types/models'
  const {order}=input;
  return input.online&&input.syncEnabled&&!input.syncing&&input.sessionActive&&input.eligible&&['admin','cajero'].includes(input.role)&&order.restaurantId===input.restaurantId&&order.paidAmount===0&&order.payments.length===0&&!['paid','cancelled'].includes(order.status)&&!input.pendingEntityIds.has(order.id)&&(!order.tableId||!input.pendingEntityIds.has(order.tableId))&&!input.conflicts.some(c=>c.entityId===order.id||(order.tableId&&c.entityId===order.tableId));
 }
+
+/** Reconcile only an authoritative next-version response to the unchanged local order.
+ * Never synthesize a new cloud write or resurrect a prior snapshot. */
+export function reconcileOrderOfferResponse(order:import('../types/models').OrderRecord,expectedVersion:number,raw:unknown):import('../types/models').OrderRecord|null{
+ if(!raw||typeof raw!=='object'||order.version!==expectedVersion||order.paidAmount!==0||order.payments.length||['paid','cancelled'].includes(order.status))return null;
+ const x=raw as Record<string,unknown>,totals=x.totals as Record<string,unknown>|undefined;
+ if(x.ok!==true||x.version!==expectedVersion+1||!totals)return null;
+ const {subtotal,discount,ivaTax,incTax,tax,tip,total}=totals;
+ if(!integer(subtotal,0,500000000)||subtotal!==order.subtotal||!integer(discount,0,subtotal)||!integer(ivaTax,0,subtotal)||!integer(incTax,0,subtotal)||!integer(tax,0,subtotal)||tax!==ivaTax+incTax||!integer(tip,0,100000000)||tip!==order.tip||!integer(total,1,600000000)||total!==subtotal-discount+tax+tip)return null;
+ let appliedMenuOffer:AppliedMenuOffer|undefined;
+ if(x.appliedMenuOffer===null){if(!order.appliedMenuOffer||discount!==0)return null;}
+ else{
+  if(order.appliedMenuOffer||order.discount!==0)return null;
+  try{appliedMenuOffer=parseAppliedMenuOffer(x.appliedMenuOffer);}catch{return null;}
+  if(!canKeepAppliedMenuOffer(appliedMenuOffer,order.items,discount))return null;
+ }
+ return {...order,subtotal,discount,ivaTax,incTax,tax,tip,total,version:expectedVersion+1,appliedMenuOffer,updatedAtMs:Date.now()};
+}

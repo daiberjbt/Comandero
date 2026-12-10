@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {canRequestOrderOfferChange,validateMenuOffer,isMenuOfferActive,quoteMenuOffer,applyMenuOfferAction,quoteOrderMenuOffer,sameOrderOfferQuote,freezeMenuOffer,canKeepAppliedMenuOffer,offerBasketKey,type MenuOffer} from '../src/utils/menuOffers';
+import {reconcileOrderOfferResponse,canRequestOrderOfferChange,validateMenuOffer,isMenuOfferActive,quoteMenuOffer,applyMenuOfferAction,quoteOrderMenuOffer,sameOrderOfferQuote,freezeMenuOffer,canKeepAppliedMenuOffer,offerBasketKey,type MenuOffer} from '../src/utils/menuOffers';
 import {calculateOrderTotals} from '../src/utils/currency';
 import type {OrderItem} from '../src/types/models';
 const nowMs=Date.parse('2026-12-10T17:00:00Z');
@@ -77,7 +77,7 @@ test('accepted offer freezes financial basket but allows kitchen progress and no
 });
 
 test('promotion mutation preflight blocks pending order/table operations and conflicts',()=>{
- const order={id:'ord1',restaurantId:'r1',tableId:'t1',status:'open',paidAmount:0,payments:[]} as import('../src/types/models').OrderRecord;
+ const order:import('../src/types/models').OrderRecord={id:'ord1',restaurantId:'r1',tableId:'t1',orderNumber:1,orderType:'dine_in',status:'open',items,subtotal:40000,discount:0,tax:0,tip:0,total:40000,paidAmount:0,payments:[],waiterId:'w',waiterName:'Mesero',openedAtMs:nowMs,updatedAtMs:nowMs,version:3};
  const state={order,restaurantId:'r1',online:true,syncEnabled:true,syncing:false,sessionActive:true,eligible:true,role:'admin',pendingEntityIds:new Set<string>(),conflicts:[]};
  assert.equal(canRequestOrderOfferChange(state),true);
  assert.equal(canRequestOrderOfferChange({...state,role:'mesero'}),false);
@@ -88,4 +88,19 @@ test('promotion mutation preflight blocks pending order/table operations and con
  assert.equal(canRequestOrderOfferChange({...state,pendingEntityIds:new Set(['t1'])}),false);
  assert.equal(canRequestOrderOfferChange({...state,conflicts:[{entityId:'ord1',entityType:'order'}]}),false);
  assert.equal(canRequestOrderOfferChange({...state,order:{...order,paidAmount:1}}),false);
+});
+
+test('server promotion response reconciles only an unchanged order and valid totals',()=>{
+ const order:import('../src/types/models').OrderRecord={id:'ord1',restaurantId:'r1',orderNumber:1,orderType:'dine_in',status:'open',items,subtotal:40000,discount:0,tax:0,tip:0,total:40000,paidAmount:0,payments:[],waiterId:'w',waiterName:'Mesero',openedAtMs:nowMs,updatedAtMs:nowMs,version:3};
+ const quote={...quoteMenuOffer(input)!,orderId:order.id,orderVersion:3,offerRevision:1};
+ const applied=freezeMenuOffer(quote,items,nowMs)!;
+ const response={ok:true,version:4,totals:{subtotal:40000,discount:4000,ivaTax:0,incTax:0,tax:0,tip:0,total:36000},appliedMenuOffer:applied};
+ const updated=reconcileOrderOfferResponse(order,3,response)!;
+ assert.equal(updated.version,4);assert.equal(updated.total,36000);assert.deepEqual(updated.items,items);
+ assert.equal(reconcileOrderOfferResponse({...order,version:4},3,response),null);
+ assert.equal(reconcileOrderOfferResponse({...order,paidAmount:1},3,response),null);
+ assert.equal(reconcileOrderOfferResponse(order,3,{...response,totals:{...response.totals,total:1}}),null);
+ assert.equal(reconcileOrderOfferResponse(order,3,{...response,appliedMenuOffer:null}),null);
+ const remove={ok:true,version:5,totals:{...response.totals,discount:0,total:40000},appliedMenuOffer:null};
+ const removed=reconcileOrderOfferResponse(updated,4,remove)!;assert.equal(removed.appliedMenuOffer,undefined);assert.equal(removed.total,40000);
 });
