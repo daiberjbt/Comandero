@@ -51,11 +51,11 @@ export function validateQRRequest(raw:unknown,products:MenuProduct[],restaurantI
 
 /** Public projection deliberately omits internal offer revisions, IDs, tenant and license data.
  * Only current offers whose required products are actually displayed are included. */
-export function projectPublicOffers(records:readonly MenuOfferRecord[],products:MenuProduct[],restaurantId:string,now=Date.now()){
+export function projectPublicOffers(records:readonly MenuOfferRecord[],products:MenuProduct[],restaurantId:string,proExpiresAtMs:number|null,now=Date.now()){
  const available=new Map(products.filter(p=>p.restaurantId===restaurantId&&p.available===true&&!p.deleted&&Number.isSafeInteger(p.price)&&p.price>=0).map(p=>[p.id,p]));
  return records.flatMap(record=>{
   const offer=validateMenuOffer(record.offer);
-  if(!offer||!isMenuOfferActive(offer,now)||!offer.requirements.every(req=>available.has(req.productId)))return [];
+  if(!offer||!isMenuOfferActive(offer,now,proExpiresAtMs,true)||!offer.requirements.every(req=>available.has(req.productId)))return [];
   const base=offer.requirements.reduce((sum,req)=>sum+available.get(req.productId)!.price*req.quantity,0);
   if(!Number.isSafeInteger(base)||base<=0)return [];
   const savings=offer.benefit.kind==='percent'?Math.floor(base*offer.benefit.basisPoints/10000):offer.benefit.kind==='fixed'?Math.min(base,offer.benefit.amountCop):Math.max(0,base-offer.benefit.priceCop);
