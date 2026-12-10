@@ -10,6 +10,26 @@ export function QRMenuSection(){
  const eligible=owner&&entitlement.verified&&entitlement.proConfigured&&!entitlement.proExpired&&typeof entitlement.proExpiresAtMs==='number'&&entitlement.proExpiresAtMs>Date.now();
  const ready=!!eligible&&isOnline&&effectiveCloudSyncEnabled&&!!cloudRestaurantId&&accountSession.mode==='active'&&Number.isSafeInteger(accountSession.generation);
  const options=tables.filter(t=>t.kind==='table'&&!t.deleted&&t.status!=='out_of_service');
+ const [ordering,setOrdering]=useState<boolean|null>(null);
+ const [configBusy,setConfigBusy]=useState(false);
+ const [configMessage,setConfigMessage]=useState('');
+ const configEpoch=useRef(0);
+ useEffect(()=>{
+  configEpoch.current++;setOrdering(null);setConfigBusy(false);setConfigMessage('');
+  return ()=>{configEpoch.current++;};
+ },[ready,cloudRestaurantId,firebaseUser?.uid,accountSession.generation]);
+ async function configure(enabled?:boolean){
+  if(!ready||!firebaseUser||configBusy)return;
+  const epoch=configEpoch.current;setConfigBusy(true);setConfigMessage('');
+  try{
+   const deviceId=await getOrCreateDeviceId(),idToken=await firebaseUser.getIdToken();
+   if(epoch!==configEpoch.current)return;
+   const response=await fetch('/api/qr-menu/config',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+idToken},body:JSON.stringify({restaurantId:cloudRestaurantId,enabled,deviceId,generation:accountSession.generation}),signal:AbortSignal.timeout(20000)});
+   const data=await response.json();if(!response.ok||!data.ok)throw new Error(data.error||'No se pudo actualizar la configuración.');
+   if(epoch===configEpoch.current)setOrdering(data.enabled===true);
+  }catch(e){if(epoch===configEpoch.current){setOrdering(null);setConfigMessage(e instanceof Error?e.message:'Error de conexión.');}}
+  finally{if(epoch===configEpoch.current)setConfigBusy(false);}
+ }
  const [selected,setSelected]=useState('');
  const [link,setLink]=useState<LinkStatus|null>(null);
  const [image,setImage]=useState('');
@@ -59,13 +79,14 @@ export function QRMenuSection(){
  return <section className="comandero-settings-panel rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4 h-fit">
   <div><h2 className="text-base font-bold flex gap-2 items-center"><QrCode className="w-5 h-5"/>Menú digital por mesa <span className="text-[10px] rounded-full px-2 py-1 bg-[#FFD768] text-[#1E1B18]">PRO</span></h2><p className="text-xs text-[#6E675F] dark:text-[#A8A095] mt-1">Tus clientes escanean el código y consultan el menú sin instalar Comandero.</p></div>
   {!eligible?<p className="text-sm">Disponible con una suscripción Pro vigente.</p>:!ready?<p className="text-sm">Conecta el restaurante a la nube y valida tu sesión para administrar los QR.</p>:<>
+  <div className="rounded-xl p-3 border border-[#E7DFD1] dark:border-[#35302A] space-y-2"><div className="flex items-center justify-between gap-3"><div><p className="text-sm font-semibold">Permitir pedidos desde la mesa</p><p className="text-xs text-[#6E675F] dark:text-[#A8A095]">Se aplica a todos los QR activos. El personal confirma las solicitudes.</p></div>{ordering===null?<button type="button" className={button} disabled={configBusy} onClick={()=>void configure()}>Consultar</button>:<button type="button" role="switch" aria-label="Permitir pedidos desde la mesa" aria-checked={ordering} className={'w-12 h-7 rounded-full shrink-0 p-1 '+(ordering?'bg-[#F5B82E]':'bg-stone-400')} disabled={configBusy} onClick={()=>void configure(!ordering)}><span className={'block w-5 h-5 rounded-full bg-white transition-transform '+(ordering?'translate-x-5':'')}/></button>}</div>{configMessage&&<p role="status" className="text-xs">{configMessage}</p>}</div>
   <label className="block text-xs font-semibold">Selecciona la mesa<select className="block mt-1 w-full rounded-xl p-2 border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]" value={selected} onChange={e=>setSelected(e.target.value)} disabled={busy}><option value="">Seleccionar</option>{options.map(t=><option value={t.id} key={t.id}>{t.name}</option>)}</select></label>
   <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={!validSelection||busy} onClick={()=>void manage('status')}>Consultar QR</button><button type="button" className={button+' bg-[#FFD768] text-[#1E1B18]'} disabled={!validSelection||busy||link?.enabled===true} onClick={()=>void manage('enable')}>Activar menú</button>{link?.enabled&&<><button type="button" className={button} disabled={busy} onClick={()=>void manage('disable')}>Desactivar</button><button type="button" className={button} disabled={busy} onClick={()=>void manage('rotate')}><RefreshCw className="inline w-3 h-3 mr-1"/>Regenerar</button></>}</div>
   {busy&&<p role="status" className="text-xs">Consultando servidor…</p>}
   {message&&<p role="status" className="text-xs">{message}</p>}
   {link&&!link.enabled&&<p className="text-xs">Menú desactivado para esta mesa.</p>}
   {url&&image&&<div className="flex flex-col items-center gap-3"><img src={image} alt="Código QR del menú de la mesa seleccionada" className="w-48 h-48 bg-white rounded-xl"/><div className="flex flex-wrap gap-2 justify-center"><a href={image} download="menu-mesa.png" className={button}><Download className="inline w-3 h-3 mr-1"/>PNG</a><button type="button" onClick={()=>void downloadPdf()} className={button}>PDF para imprimir</button><a href={url} target="_blank" rel="noopener noreferrer" className={button}><ExternalLink className="inline w-3 h-3 mr-1"/>Ver menú</a></div></div>}
-  <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">Por ahora el menú es de consulta. Las imágenes guardadas únicamente en este dispositivo no se publican.</p>
+  <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">Los pedidos están disponibles únicamente en mesas en servicio. Las imágenes guardadas solo en este dispositivo no se publican.</p>
   </>}
  </section>;
 }

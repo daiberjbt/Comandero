@@ -21,7 +21,8 @@
 <input id="search" type="search" placeholder="Buscar en el menú" maxlength="100">
 <nav id="categories" aria-label="Categorías"></nav>
 <div id="products"></div>
-<p class="notice">Para realizar tu pedido, solicita la atención de un mesero.</p>
+<p id="consultNotice" class="notice">Para realizar tu pedido, solicita la atención de un mesero.</p>
+<section id="cart" hidden aria-label="Tu pedido"><h2>Tu pedido</h2><div id="cartItems"></div><p id="cartTotal"></p><button id="sendOrder" type="button">Enviar solicitud al mesero</button><p id="orderStatus" role="status" aria-live="polite"></p></section>
 <button id="refresh" type="button">Actualizar menú</button>
 </section>
 <footer>Menú digital · Comandero</footer>
