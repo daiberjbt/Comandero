@@ -1,7 +1,7 @@
 name: Comandero QA
 on:
   push:
-    branches: [main, 'fix/tenant-session-order-safety']
+    branches: [main, 'fix/tenant-session-order-safety', 'feature/pro-business-suite']
   pull_request:
   workflow_dispatch:
 permissions:
