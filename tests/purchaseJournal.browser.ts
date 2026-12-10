@@ -64,6 +64,26 @@ async function run(){
  assert(!await reserveCheckoutAttempt({...winner,generation:2}),'renewed session replaced pending attempt');
  assert(await readCheckoutAttempt(uid,'other',orderId)===null,'checkout journal crossed restaurant');
  assert(await readCheckoutAttempt('foreign',restaurantId,orderId)===null,'checkout journal crossed account');
+ // Exercise the actual client with the persisted attempt and simulated HTTP outcomes.
+ const {authorizeCheckoutAttempt}=await import('../src/services/checkoutClaimClient');
+ const {attemptId:ignored,...requestInput}=winner;
+ let transmitted=0;
+ const mock:typeof fetch=async(_url,init)=>{
+  transmitted++;
+  const body=JSON.parse(String(init?.body));
+  assert(body.attemptId===winner.attemptId,'network retry generated a different attempt');
+  assert(!!await readCheckoutAttempt(uid,restaurantId,orderId),'request preceded durable journal');
+  return new Response(JSON.stringify({ok:true,claim:{...winner,authTimeSec:123,createdAtMs:1}}),{status:200});
+ };
+ let ambiguous=false;
+ try{await authorizeCheckoutAttempt(requestInput,'qa',()=>true,async()=>{throw new Error('offline');});}catch{ambiguous=true;}
+ assert(ambiguous,'network failure accepted');
+ assert((await readCheckoutAttempt(uid,restaurantId,orderId))?.attemptId===winner.attemptId,'network failure erased attempt');
+ assert((await authorizeCheckoutAttempt(requestInput,'qa',()=>true,mock)).attemptId===winner.attemptId,'authorization failed');
+ let rejected=false;
+ try{await authorizeCheckoutAttempt(requestInput,'qa',()=>true,async()=>new Response(JSON.stringify({ok:true,claim:{...winner,deviceId:'wrong',authTimeSec:123,createdAtMs:1}}),{status:200}));}catch{rejected=true;}
+ assert(rejected,'mismatched authorization accepted');
+ assert(transmitted===1,'unexpected extra network requests');
  local.close();document.body.textContent='PASS';
 }
 run().catch(e=>{document.body.textContent='FAIL: '+String(e);});
