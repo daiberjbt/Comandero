@@ -112,3 +112,17 @@ export function monthlyPurchaseBackup(state:LedgerState,restaurantId:string,mont
  const group=partitionPurchaseLedger(state).get(month)??{purchases:[],payments:[]};
  return {schemaVersion:1,restaurantId,suppliers:state.suppliers,...group};
 }
+
+/** New IDs encode the purchase month; payments use the purchase month, not the payment date. */
+export function scopedLedgerId(month:string,uuid:string):string{
+ if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)||! /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(uuid))throw new Error('Identificador inválido.');
+ return 'm'+month+'_'+uuid;
+}
+export function ledgerIdMonth(id:unknown):string|null{
+ if(typeof id!=='string')return null;
+ return /^m(\d{4}-(?:0[1-9]|1[0-2]))_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.exec(id)?.[1]??null;
+}
+export function hasConsistentLedgerIds(state:LedgerState):boolean{
+ const months=new Map(state.purchases.map(p=>[p.id,p.date.slice(0,7)]));
+ return state.purchases.every(p=>!ledgerIdMonth(p.id)||ledgerIdMonth(p.id)===months.get(p.id))&&state.payments.every(p=>!ledgerIdMonth(p.id)||ledgerIdMonth(p.id)===months.get(p.purchaseId));
+}

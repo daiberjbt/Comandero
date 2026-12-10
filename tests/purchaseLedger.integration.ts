@@ -77,4 +77,19 @@ test('Purchase ledger REST: concurrent payments, duplicate retries, tenant isola
  assert.deepEqual(await a.list(legacy),snapshot);
  assert.equal((await a.mutate(legacy,next)).status,'ok');
  assert.equal((await b.list(legacy)).purchases.length,2);
+
+ const scopedId='m2027-01_'+randomUUID(),payId='m2027-01_'+randomUUID();
+ const scopedPurchase={...purchase,purchase:{...purchase.purchase,id:scopedId,date:'2027-01-02'}};
+ reads.length=0;
+ const saved=await measured.mutate(r,scopedPurchase,'2027-01');assert.equal(saved.status,'ok');
+ assert.ok(!reads.some(s=>s.endsWith('/months/2026-12')));
+ reads.length=0;
+ const scopedPayment={kind:'payment',payment:{id:payId,purchaseId:scopedId,amountCop:25000,date:'2027-02-01',reference:''}};
+ assert.equal((await measured.mutate(r,scopedPayment,'2027-01')).status,'ok');
+ assert.ok(!reads.some(s=>s.endsWith('/months/2026-12')));
+ assert.equal((await measured.mutate(r,scopedPayment,'2027-01')).status,'ok');
+ assert.equal((await measured.mutate(r,{...scopedPurchase,purchase:{...scopedPurchase.purchase,date:'2027-02-02'}},'2027-01')).status,'invalid');
+ const monthResult=await measured.listMonth(r,'2027-01');
+ assert.equal(monthResult.state.purchases.find(p=>p.id===scopedId)?.paidCop,25000);
+ assert.equal(monthResult.allPendingCop,175000);
 });

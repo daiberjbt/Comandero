@@ -3,7 +3,7 @@ import {Download,Package,RefreshCw,Truck} from 'lucide-react';
 import {useComandero} from '../context/ComanderoContext';
 import {getOrCreateDeviceId,getDb} from '../db/indexedDb';
 import {formatCOP} from '../utils/currency';
-import {purchaseCategories,summarizePurchases,monthlyPurchaseBackup,validateSupplier,validatePurchase,type LedgerState,type LedgerAction,type PurchaseCategory} from '../utils/purchaseLedger';
+import {purchaseCategories,summarizePurchases,scopedLedgerId,monthlyPurchaseBackup,validateSupplier,validatePurchase,type LedgerState,type LedgerAction,type PurchaseCategory} from '../utils/purchaseLedger';
 
 type PendingAction=LedgerAction|{kind:'restore';backup:unknown};
 const localDate=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Bogota',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -74,12 +74,12 @@ export function PurchaseLedgerView(){
   }
   if(form==='purchase'){
    const supplier=state.suppliers.find(s=>s.id===supplierId);
-   const purchase=supplier&&validatePurchase({id,supplierId,description,category,date,amountCop:moneyInput(amount),paidCop:moneyInput(paid),reference,notes},supplier);
+   const purchase=supplier&&/^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(date)&&validatePurchase({id:scopedLedgerId(date.slice(0,7),id),supplierId,description,category,date,amountCop:moneyInput(amount),paidCop:moneyInput(paid),reference,notes},supplier);
    if(!purchase){setMessage('Verifica la fecha, el proveedor y los valores. El pago no puede superar el total.');return;}void request({kind:'purchase',purchase});return;
   }
   const p=state.purchases.find(p=>p.id===purchaseId),value=moneyInput(amount);
   if(!p||!Number.isSafeInteger(value)||value<=0||value>p.amountCop-p.paidCop||!date||date<p.date){setMessage('Ingresa un abono válido que no supere el saldo pendiente.');return;}
-  void request({kind:'payment',payment:{id,purchaseId,amountCop:value,date,reference}});
+  void request({kind:'payment',payment:{id:scopedLedgerId(p.date.slice(0,7),id),purchaseId,amountCop:value,date,reference}});
  }
  async function restore(file:File){
   if(!canEdit||!owner||running.current)return;

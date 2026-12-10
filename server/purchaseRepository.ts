@@ -1,4 +1,4 @@
-import {applyLedgerAction,mergePurchaseBackup,partitionPurchaseLedger,type LedgerState} from '../src/utils/purchaseLedger.ts';
+import {applyLedgerAction,mergePurchaseBackup,partitionPurchaseLedger,ledgerIdMonth,hasConsistentLedgerIds,type LedgerState} from '../src/utils/purchaseLedger.ts';
 import {CommercialUnavailable} from './commercialRepository.ts';
 type Doc={name:string;updateTime:string;fields?:Record<string,{stringValue?:string;integerValue?:string;booleanValue?:boolean}>};
 type MonthData=Pick<LedgerState,'purchases'|'payments'>;
@@ -95,17 +95,43 @@ export function createPurchaseRepository(project:string,database:string,token:()
      const err=await res.json().catch(()=>({}));if(!['ABORTED','FAILED_PRECONDITION','ALREADY_EXISTS'].includes(err?.error?.status))throw new CommercialUnavailable();
      continue;
     }
+    // Scoped IDs guarantee global uniqueness without a growing global index or extra index writes.
+    // Only manifests verified by the full-history path may use this shortcut.
+    const op=raw&&typeof raw==='object'?raw as {kind?:unknown;purchase?:{id?:unknown;date?:unknown};payment?:{id?:unknown;purchaseId?:unknown}}:null;
+    const scoped=op?.kind==='purchase'?ledgerIdMonth(op.purchase?.id):op?.kind==='payment'?ledgerIdMonth(op.payment?.purchaseId):null;
+    const correct=op?.kind==='purchase'?typeof op.purchase?.date==='string'&&op.purchase.date.slice(0,7)===scoped:op?.kind==='payment'&&ledgerIdMonth(op.payment?.id)===scoped;
+    if(requestedMonth&&scoped&&correct&&manifest?.schemaVersion===2&&manifest.scopedIdsVerified===true&&Array.isArray(manifest.suppliers)&&Array.isArray(manifest.months)&&Number.isSafeInteger(manifest.allPendingCop)&&manifest.allPendingCop>=0){
+     const target=manifest.months.includes(scoped)?await read(monthPath(p,scoped)):null;
+     const visible=requestedMonth===scoped?target:manifest.months.includes(requestedMonth)?await read(monthPath(p,requestedMonth)):null;
+     const after=await read(p);if(after?.updateTime!==old!.updateTime)continue;
+     if((manifest.months.includes(scoped)&&!target)||(manifest.months.includes(requestedMonth)&&!visible))throw new CommercialUnavailable();
+     const readData=(d:Doc|null):MonthData=>{const v=d?parse(d):{purchases:[],payments:[]};if(!Array.isArray(v.purchases)||!Array.isArray(v.payments))throw new CommercialUnavailable();return v;};
+     const prior:LedgerState={suppliers:manifest.suppliers,...readData(target)};
+     const result=applyLedgerAction(prior,raw);if(!result)return {status:'invalid' as const};
+     const value={purchases:result.state.purchases,payments:result.state.payments};
+     const total=manifest.allPendingCop+debt(result.state)-debt(prior);
+     const state:LedgerState={suppliers:manifest.suppliers,...(requestedMonth===scoped?value:readData(visible))};
+     if(result.duplicate)return {status:'ok' as const,state,allPendingCop:total as number};
+     const months=[...new Set<string>([...manifest.months,scoped])].sort();
+     if(months.length>240||Buffer.byteLength(JSON.stringify(value),'utf8')>750000||!Number.isSafeInteger(total)||total<0)return {status:'capacity' as const};
+     const writes=[{verify:billing.name,currentDocument:{updateTime:billing.updateTime}},write(p,{...manifest,months,allPendingCop:total},old),write(monthPath(p,scoped),value,target)];
+     if(expiry<=Date.now())return {status:'expired' as const};
+     const res=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
+     if(res.ok)return {status:'ok' as const,state,allPendingCop:total as number};
+     const err=await res.json().catch(()=>({}));if(!['ABORTED','FAILED_PRECONDITION','ALREADY_EXISTS'].includes(err?.error?.status))throw new CommercialUnavailable();
+     continue;
+    }
     const loaded=await load(p,old),current=loaded.state;
     const restore=raw&&typeof raw==='object'&&(raw as {kind?:unknown}).kind==='restore';
     const merged=restore?mergePurchaseBackup(current,(raw as {backup?:unknown}).backup,r):null;
     const result=restore?(merged?{state:merged,duplicate:JSON.stringify(merged)===JSON.stringify(current)}:null):applyLedgerAction(current,raw);
     // Manifest version guards a coherent snapshot, including invalid/duplicate outcomes.
     const after=await read(p);if(after?.updateTime!==old?.updateTime)continue;
-    if(!result)return {status:'invalid' as const};
-    if(result.duplicate&&!loaded.legacy&&old&&Number.isSafeInteger(parse(old).allPendingCop))return {status:'ok' as const,state:result.state};
+    if(!result||!hasConsistentLedgerIds(result.state))return {status:'invalid' as const};
+    if(result.duplicate&&!loaded.legacy&&old&&Number.isSafeInteger(parse(old).allPendingCop)&&parse(old).scopedIdsVerified===true)return {status:'ok' as const,state:result.state};
     const groups=partitionPurchaseLedger(result.state),months=[...groups.keys()].sort();
     if(months.length>240)return {status:'capacity' as const};
-    const writes:unknown[]=[{verify:billing.name,currentDocument:{updateTime:billing.updateTime}},write(p,{schemaVersion:2,suppliers:result.state.suppliers,months,allPendingCop:debt(result.state)},old)];
+    const writes:unknown[]=[{verify:billing.name,currentDocument:{updateTime:billing.updateTime}},write(p,{schemaVersion:2,suppliers:result.state.suppliers,months,allPendingCop:debt(result.state),scopedIdsVerified:true},old)];
     for(const month of months){
      const value=groups.get(month)!;
      if(Buffer.byteLength(JSON.stringify(value),'utf8')>750000)return {status:'capacity' as const};
