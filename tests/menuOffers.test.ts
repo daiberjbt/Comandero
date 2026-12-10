@@ -108,3 +108,13 @@ test('server promotion response reconciles only an unchanged order and valid tot
  const remove={ok:true,version:5,totals:{...response.totals,discount:0,total:40000},appliedMenuOffer:null};
  const removed=reconcileOrderOfferResponse(updated,4,remove)!;assert.equal(removed.appliedMenuOffer,undefined);assert.equal(removed.total,40000);assert.equal(reconcileOrderOfferResponse(removed,4,remove),removed);
 });
+
+test('recovery permit binds user, tenant, order, operation and expiry',async()=>{
+ const {issuePromotionRecoveryPermit,verifyPromotionRecoveryPermit}=await import('../server/menuOfferRepository');
+ const secret='test-secret-not-for-production-1234567890',op={kind:'remove',expectedVersion:4};
+ const permit=issuePromotionRecoveryPermit(secret,'u1','r1','o1',op,nowMs);
+ const verify=(p:unknown=permit,u='u1',r='r1',o='o1',action:unknown=op,time=nowMs)=>verifyPromotionRecoveryPermit(secret,p,u,r,o,action,time);
+ assert.equal(verify(),true);assert.equal(verify(permit,'u2'),false);assert.equal(verify(permit,'u1','r2'),false);assert.equal(verify(permit,'u1','r1','o2'),false);assert.equal(verify(permit,'u1','r1','o1',{...op,expectedVersion:5}),false);
+ assert.equal(verify(permit+'x'),false);assert.equal(verify(permit,'u1','r1','o1',op,nowMs+31*86400000),false);
+ assert.equal(verifyPromotionRecoveryPermit('',permit,'u1','r1','o1',op,nowMs),false);
+});

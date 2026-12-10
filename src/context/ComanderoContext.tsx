@@ -1949,12 +1949,16 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const token=await user.getIdToken(),deviceId=await getOrCreateDeviceId();
       if(!stillCurrent())throw new Error('La sesión cambió.');
       const journalKey=promotionJournalKey(cloudRestaurantId,orderId),journalDb=db as unknown as PurchaseJournalDb;
-      const pending={orderId,expectedVersion,operation};
+      const permission=await fetch('/api/pro/menu-offers/permit',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:session.generation,orderId,operation}),signal:AbortSignal.timeout(20000)});
+      const authorization=await permission.json();
+      if(!stillCurrent())return;
+      if(!permission.ok||!authorization.ok||typeof authorization.permit!=='string')throw new Error(authorization.error||'No se autorizó la promoción.');
+      const pending={orderId,expectedVersion,operation,permit:authorization.permit};
       const reservation=await reservePurchaseOperation(journalDb,journalKey,pending);
       if(!reservation.ok)throw new Error('Existe una promoción pendiente de confirmar en esta cuenta.');
       if(!stillCurrent())return;
       let response:Response;
-      try{response=await fetch('/api/pro/menu-offers/change',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:session.generation,orderId,operation}),signal:AbortSignal.timeout(20000)});}catch{throw new Error('No se confirmó la operación. No repitas el cobro: actualiza la cuenta desde la nube.');}
+      try{response=await fetch('/api/pro/menu-offers/change',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:session.generation,orderId,operation,permit:pending.permit}),signal:AbortSignal.timeout(20000)});}catch{throw new Error('No se confirmó la operación. No repitas el cobro: actualiza la cuenta desde la nube.');}
       let data;
       try{data=await response.json();}catch{throw new Error('No se confirmó la respuesta. Actualiza la cuenta desde la nube antes de cobrar.');}
       if(!stillCurrent())return;

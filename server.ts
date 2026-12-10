@@ -1,6 +1,6 @@
 import { createPurchaseRepository } from './server/purchaseRepository.ts';
 import { createExpenseRepository } from './server/expenseRepository.ts';
-import { createMenuOfferRepository } from './server/menuOfferRepository.ts';
+import { createMenuOfferRepository,issuePromotionRecoveryPermit,verifyPromotionRecoveryPermit } from './server/menuOfferRepository.ts';
 import { registerPublicMenuRoutes } from './server/publicMenuRoutes.ts';
 import { createPublicMenuRepository, type PublicMenuRepository } from './server/publicMenuRepository.ts';
 import { decideSession, transferDeviceSlot, hasLivePro, staffLeaseEnd, ownerOnlyDevices } from './server/sessionPolicy.ts';
@@ -904,8 +904,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
     res.status(result.status==='expired'?403:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':'La promoción no aplica a la versión guardada del pedido.'});
   }));
 
-  // Release gate: never enable before the corresponding rules and client reconciliation are deployed.
-  routePost('/api/pro/menu-offers/change',safe(async(req,res)=>{
+  // Authorize the exact attempt before the client persists its recovery journal.
+  routePost('/api/pro/menu-offers/permit',safe(async(req,res)=>{
     const {restaurantId,deviceId,generation,orderId,operation}=req.body??{};
     if(process.env.PRO_MENU_OFFER_MUTATIONS!=='true'){res.status(503).json({ok:false,error:'Aplicación de promociones aún no habilitada.'});return;}
     if([restaurantId,deviceId,orderId].some(v=>typeof v!=='string'||!ID_PATTERN.test(v))||!Number.isSafeInteger(generation)||generation<1){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
@@ -919,14 +919,21 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if(!member||member.status!=='active'||!['admin','cajero'].includes(member.role)){res.status(403).json({ok:false,error:'Acceso no autorizado.'});return;}
     menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
     if(!operation||!['apply','remove'].includes(operation.kind)){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
-    const result=await menuOfferRepository.changeOrderOffer(restaurantId,orderId,operation);
-    if(result.status==='ok'){res.json({ok:true,version:result.version,totals:result.totals,appliedMenuOffer:result.appliedMenuOffer});return;}
-    res.status(result.status==='expired'?403:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':'La cuenta cambió o no admite la operación. Actualiza antes de continuar.'});
+    const billing=(await readCommercial({restaurantId})).store.restaurants[restaurantId];
+    if(!hasLivePro(billing,Date.now())){res.status(403).json({ok:false,error:'Necesitas Plan Pro vigente.'});return;}
+    if(operation.kind==='apply'){
+      const result=await menuOfferRepository.quote(restaurantId,orderId,operation.quote?.offerId);
+      if(result.status!=='ok'||JSON.stringify(result.quote)!==JSON.stringify(operation.quote)){res.status(409).json({ok:false,error:'La cotización cambió.'});return;}
+    }else if(!Number.isSafeInteger(operation.expectedVersion)||operation.expectedVersion<1){res.status(400).json({ok:false,error:'Versión inválida.'});return;}
+    const secret=process.env.PRO_MENU_OFFER_RECOVERY_SECRET||'';
+    if(secret.length<32){res.status(503).json({ok:false,error:'Recuperación de promociones no configurada.'});return;}
+    res.json({ok:true,permit:issuePromotionRecoveryPermit(secret,uid,restaurantId,orderId,operation)});
   }));
 
-  // Recovery stays available independently of the mutation release gate.
-  routePost('/api/pro/menu-offers/recover',safe(async(req,res)=>{
-    const {restaurantId,deviceId,generation,orderId,operation}=req.body??{};
+  // Release gate: never enable before the corresponding rules and client reconciliation are deployed.
+  routePost('/api/pro/menu-offers/change',safe(async(req,res)=>{
+    const {restaurantId,deviceId,generation,orderId,operation,permit}=req.body??{};
+    if(process.env.PRO_MENU_OFFER_MUTATIONS!=='true'){res.status(503).json({ok:false,error:'Aplicación de promociones aún no habilitada.'});return;}
     if([restaurantId,deviceId,orderId].some(v=>typeof v!=='string'||!ID_PATTERN.test(v))||!Number.isSafeInteger(generation)||generation<1){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
     const caller=await authenticateCaller(req,res);if(!caller)return;
     const uid=caller.user.uid;
@@ -938,6 +945,27 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if(!member||member.status!=='active'||!['admin','cajero'].includes(member.role)){res.status(403).json({ok:false,error:'Acceso no autorizado.'});return;}
     menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
     if(!operation||!['apply','remove'].includes(operation.kind)){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
+    if(!verifyPromotionRecoveryPermit(process.env.PRO_MENU_OFFER_RECOVERY_SECRET||'',permit,uid,restaurantId,orderId,operation)){res.status(403).json({ok:false,error:'Permiso de operación inválido.'});return;}
+    const result=await menuOfferRepository.changeOrderOffer(restaurantId,orderId,operation);
+    if(result.status==='ok'){res.json({ok:true,version:result.version,totals:result.totals,appliedMenuOffer:result.appliedMenuOffer});return;}
+    res.status(result.status==='expired'?403:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':'La cuenta cambió o no admite la operación. Actualiza antes de continuar.'});
+  }));
+
+  // Recovery stays available independently of the mutation release gate.
+  routePost('/api/pro/menu-offers/recover',safe(async(req,res)=>{
+    const {restaurantId,deviceId,generation,orderId,operation,permit}=req.body??{};
+    if([restaurantId,deviceId,orderId].some(v=>typeof v!=='string'||!ID_PATTERN.test(v))||!Number.isSafeInteger(generation)||generation<1){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
+    const caller=await authenticateCaller(req,res);if(!caller)return;
+    const uid=caller.user.uid;
+    if(!menuOfferLimiter(uid).allowed){res.status(429).json({ok:false,error:'Demasiadas solicitudes.'});return;}
+    const accountId='acct_'+uid;
+    const session=(await readCommercial({restaurantId:accountId})).store.restaurants[accountId]?.accountSession;
+    if(!session||!Number.isSafeInteger(caller.user.authTimeSec)||session.uid!==uid||session.deviceId!==deviceId||session.generation!==generation||session.authTimeSec!==caller.user.authTimeSec||session.expiresAtMs<=Date.now()||session.restaurantId!==restaurantId){res.status(403).json({ok:false,error:'Sesión no autorizada.'});return;}
+    const member=await fetchMembershipFn(restaurantId,uid,caller.idToken);
+    if(!member||member.status!=='active'||!['admin','cajero'].includes(member.role)){res.status(403).json({ok:false,error:'Acceso no autorizado.'});return;}
+    menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
+    if(!operation||!['apply','remove'].includes(operation.kind)){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
+    if(!verifyPromotionRecoveryPermit(process.env.PRO_MENU_OFFER_RECOVERY_SECRET||'',permit,uid,restaurantId,orderId,operation)){res.status(403).json({ok:false,error:'Permiso de recuperación inválido.'});return;}
     const result=await menuOfferRepository.recoverOrderOffer(restaurantId,orderId,operation);
     if(result.status==='ok'){res.json({ok:true,version:result.version,outcome:result.outcome});return;}
     res.status(409).json({ok:false,error:'No se pudo confirmar el estado de la cuenta. Conserva la operación pendiente.'});

@@ -1,3 +1,4 @@
+import {createHmac,timingSafeEqual} from 'node:crypto';
 import {calculateOrderTotals} from '../src/utils/currency.ts';
 import {applyMenuOfferAction,validateMenuOffer,quoteOrderMenuOffer,sameOrderOfferQuote,freezeMenuOffer,canKeepAppliedMenuOffer,classifyPromotionRecovery,type OrderOfferQuote,type MenuOfferRecord} from '../src/utils/menuOffers.ts';
 import {CommercialUnavailable} from './commercialRepository.ts';
@@ -141,4 +142,23 @@ export function createMenuOfferRepository(project:string,database:string,token:(
    return {status:'conflict' as const};
   }
  };
+}
+
+// A recovery permit binds an exact attempt to the account, tenant, order and version.
+// No additional database document or listener is needed. Secret must remain server-only.
+export function issuePromotionRecoveryPermit(secret:string,uid:string,restaurantId:string,orderId:string,operation:unknown,now=Date.now()):string{
+ if(secret.length<32)throw new CommercialUnavailable();
+ const payload=Buffer.from(JSON.stringify({uid,restaurantId,orderId,operation,issuedAt:now})).toString('base64url');
+ return payload+'.'+createHmac('sha256',secret).update(payload).digest('base64url');
+}
+export function verifyPromotionRecoveryPermit(secret:string,permit:unknown,uid:string,restaurantId:string,orderId:string,operation:unknown,now=Date.now()):boolean{
+ if(secret.length<32||typeof permit!=='string'||permit.length>12000)return false;
+ try{
+  const parts=permit.split('.');if(parts.length!==2)return false;
+  const [payload,signature]=parts;
+  const actual=Buffer.from(signature,'base64url'),expected=createHmac('sha256',secret).update(payload).digest();
+  if(actual.length!==expected.length||!timingSafeEqual(actual,expected))return false;
+  const p=JSON.parse(Buffer.from(payload,'base64url').toString('utf8'));
+  return p.uid===uid&&p.restaurantId===restaurantId&&p.orderId===orderId&&JSON.stringify(p.operation)===JSON.stringify(operation)&&Number.isSafeInteger(p.issuedAt)&&p.issuedAt<=now&&now-p.issuedAt<=30*86400000;
+ }catch{return false;}
 }
