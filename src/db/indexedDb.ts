@@ -941,3 +941,35 @@ export async function completeCheckoutSettlement(params:{
  if(table)await tx.objectStore('tables').put(table);
  await meta.delete(attemptKey);await meta.delete(settlementKey);await tx.done;return true;
 }
+
+
+/** Only a validated server audit plus the exact released order version may
+ * remove a local checkout reservation. No cash or table writes are made. */
+export async function completeCheckoutRelease(params:{
+ uid:string;audit:import('../services/checkoutClaimClient').CheckoutReleaseAudit;order:OrderRecord;
+}):Promise<boolean>{
+ const {uid,audit:a,order}=params;
+ if(boundAccountScope()!==uid||!a||a.outcome!=='released_without_payment'||a.ownerUid!==uid||
+ ![uid,a.restaurantId,a.orderId,a.attemptId,a.cashSessionId,a.claimedBy].every(settlementId)||
+ !Number.isSafeInteger(a.originalVersion)||a.originalVersion<1||!Number.isSafeInteger(a.resolvedVersion)||a.resolvedVersion!==a.originalVersion+1||
+ !Number.isSafeInteger(a.resolvedAtMs)||a.resolvedAtMs<1||typeof a.reason!=='string'||a.reason.trim().length<10||a.reason.length>500||
+ !settlementMoney(a.previousPaidAmount)||order.id!==a.orderId||order.restaurantId!==a.restaurantId||order.version!==a.resolvedVersion||
+ !order.appliedMenuOffer||!['open','delivered'].includes(order.status)||order.paidAmount!==a.previousPaidAmount||
+ !Array.isArray(order.payments)||order.payments.reduce((sum,p)=>sum+p.amount,0)!==a.previousPaidAmount||order.total<=order.paidAmount)return false;
+ const db=await getDb();if(boundAccountScope()!==uid)return false;
+ const tx=db.transaction(['orders','meta','outbox','conflicts'],'readwrite'),meta=tx.objectStore('meta'),tenant=makeTenantKey(a.restaurantId,uid);
+ const attemptKey=checkoutAttemptKey(a.restaurantId,a.orderId),settlementKey=checkoutSettlementKey(a.restaurantId,a.orderId);
+ const [reservation,settlement,local,promotion,ops,issues]=await Promise.all([meta.get(attemptKey),meta.get(settlementKey),tx.objectStore('orders').get(a.orderId),meta.get(promotionJournalKey(a.restaurantId,a.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenant),tx.objectStore('conflicts').index('by-tenant').getAll(tenant)]);
+ const attempt=reservation?.value as CheckoutAttempt|undefined;
+ const ids=new Set([a.orderId,a.cashSessionId,order.tableId].filter(Boolean));
+ if(boundAccountScope()!==uid||!local||local.restaurantId!==a.restaurantId||![a.originalVersion,a.resolvedVersion].includes(local.version)||local.tableId!==order.tableId||local.status!==order.status||local.paidAmount!==order.paidAmount||local.total!==order.total||
+ JSON.stringify(local.payments)!==JSON.stringify(order.payments)||JSON.stringify(local.appliedMenuOffer)!==JSON.stringify(order.appliedMenuOffer)||promotion||
+ ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId)||ids.has(o.meta?.tableId)||ids.has(o.meta?.targetTableId)||ids.has(o.meta?.cashSessionId))||issues.some(c=>ids.has(c.entityId))){await tx.done;return false;}
+ if(reservation&&(!attempt||!validCheckoutAttempt(attempt)||attempt.uid!==uid||attempt.uid!==a.claimedBy||attempt.restaurantId!==a.restaurantId||attempt.orderId!==a.orderId||attempt.orderVersion!==a.originalVersion||attempt.attemptId!==a.attemptId||attempt.cashSessionId!==a.cashSessionId)){await tx.done;return false;}
+ // A financial payload may represent actual money received. Never discard it
+ // through the no-money path; leave it for explicit financial reconciliation.
+ if(settlement){await tx.done;return false;}
+ await tx.objectStore('orders').put(order);
+ if(reservation)await meta.delete(attemptKey);
+ await tx.done;return true;
+}
