@@ -233,6 +233,13 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  assert.equal((await get('_proCheckoutClaims/'+r+'/orders/'+releaseId)).status,404);
  assert.ok((await get('_proCheckoutRecoveryAudit/'+r+'/orders/'+releaseId+'/attempts/releaseattempt')).ok);
  assert.equal((await a.releaseCheckoutWithoutPayment(r,releaseId,owner,ownerSession,{...releaseInput,reason:'Otro motivo de liberación.'})).status,'conflict');
+ const releasedSnapshot=await b.checkoutRecoverySnapshots(r,releaseId,owner,ownerSession,{attemptId:releaseAttempt.attemptId,kind:'released'});
+ assert.equal(releasedSnapshot.status,'ok');
+ if(releasedSnapshot.status==='ok'&&releasedSnapshot.kind==='released'){assert.equal(releasedSnapshot.order.version,releaseOffer.version+1);assert.equal(releasedSnapshot.order.paidAmount,0);assert.equal(releasedSnapshot.audit.attemptId,releaseAttempt.attemptId);}
+ else assert.fail('Expected release snapshot');
+ assert.equal((await b.checkoutRecoverySnapshots(r,releaseId,winner.uid,winnerSession,{attemptId:releaseAttempt.attemptId,kind:'released'})).status,'forbidden');
+ assert.equal((await b.checkoutRecoverySnapshots(r,releaseId,owner,ownerSession,{attemptId:'wrong',kind:'released'})).status,'conflict');
+
  await put('_platformCommercialV2/config/restaurants/'+r,{proExpiresAtMs:Date.now()+3600000,proRevoked:false,authorizedDevices:{dev1:'cashier1',dev2:'cashier2'}});
  const delayedPayment={tip:0,payments:[{paymentId:'latepayment',methodId:'cash',amount:releaseOffer.totals.total,receivedAmount:releaseOffer.totals.total}]};
  assert.equal((await a.settleCheckoutClaim(releaseAttempt,winnerSession,delayedPayment)).status,'conflict');
@@ -266,6 +273,17 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  assert.equal(recoveredReceipt.recoveryReason.stringValue,evidence.reason);
  assert.equal((await get(lockPath)).status,404);
  assert.equal((await a.settleCheckoutClaim(ownerAttempt,ownerSession,recoveryPayment,{...evidence,reason:'Motivo distinto de recuperación.'})).status,'conflict');
+
+ const recoverySnapshot=await b.checkoutRecoverySnapshots(r,releaseId,owner,ownerSession,{attemptId:freshAttempt.attemptId,kind:'settled'});
+ assert.equal(recoverySnapshot.status,'ok');
+ if(recoverySnapshot.status==='ok'&&recoverySnapshot.kind==='settled'){
+  assert.equal(recoverySnapshot.order.status,'paid');assert.equal(recoverySnapshot.receipt.recoveredBy,owner);
+  assert.equal(recoverySnapshot.receipt.uid,winner.uid);assert.ok(recoverySnapshot.cash.appliedPaymentIds?.includes('recoveredpayment'));assert.equal(recoverySnapshot.table,null);
+ }else assert.fail('Expected settled snapshot');
+ assert.equal((await b.checkoutRecoverySnapshots(r,releaseId,winner.uid,winnerSession,{attemptId:freshAttempt.attemptId,kind:'settled'})).status,'forbidden');
+ assert.equal((await b.checkoutRecoverySnapshots(r,releaseId,owner,{...ownerSession,generation:1},{attemptId:freshAttempt.attemptId,kind:'settled'})).status,'forbidden');
+ assert.equal((await b.checkoutRecoverySnapshots(r,releaseId,owner,ownerSession,{attemptId:'wrong',kind:'settled'})).status,'conflict');
+ assert.equal((await b.checkoutRecoverySnapshots(r,releaseId,owner,ownerSession,{attemptId:releaseAttempt.attemptId,kind:'released'})).status,'conflict');
  const recoveredInspection=await a.inspectCheckoutRecovery(r,releaseId,owner,ownerSession);
  assert.equal(recoveredInspection.status,'ok');if(recoveredInspection.status==='ok')assert.equal(recoveredInspection.outcome,'settled');
 
