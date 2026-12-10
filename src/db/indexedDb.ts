@@ -750,3 +750,15 @@ export async function assertNoPendingPromotion(restaurantId:string,orderId:strin
  const db=await getDb();
  if((await db.get('meta',promotionJournalKey(restaurantId,orderId)))?.value)throw new Error('Hay una promoción sin confirmar. Revisa la cuenta antes de modificarla o cobrarla.');
 }
+
+/** Clear the exact journal and reconcile a fresh server snapshot in the same transaction.
+ * Any pending local mutation, conflict or newer local version retains the journal. */
+export async function completePromotionRecovery(params:{uid:string;restaurantId:string;order:OrderRecord;minimumVersion:number;pending:unknown}):Promise<OrderRecord|null>{
+ if(boundAccountScope()!==params.uid||params.order.restaurantId!==params.restaurantId||!Number.isSafeInteger(params.minimumVersion)||params.order.version<params.minimumVersion)return null;
+ const db=await getDb();if(boundAccountScope()!==params.uid)return null;
+ const tx=db.transaction(['orders','outbox','conflicts','meta'],'readwrite'),tenantKey=makeTenantKey(params.restaurantId,params.uid),key=promotionJournalKey(params.restaurantId,params.order.id);
+ const [local,ops,conflicts,journal]=await Promise.all([tx.objectStore('orders').get(params.order.id),tx.objectStore('outbox').index('by-tenant').getAll(tenantKey),tx.objectStore('conflicts').index('by-tenant').getAll(tenantKey),tx.objectStore('meta').get(key)]);
+ const ids=new Set([params.order.id,params.order.tableId,local?.tableId].filter(Boolean));
+ if(boundAccountScope()!==params.uid||!local||local.restaurantId!==params.restaurantId||local.version>params.order.version||!journal||JSON.stringify(journal.value)!==JSON.stringify(params.pending)||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId)||ids.has(o.meta?.tableId)||ids.has(o.meta?.targetTableId))||conflicts.some(c=>ids.has(c.entityId))){await tx.done;return null;}
+ await tx.objectStore('orders').put(params.order);await tx.objectStore('meta').delete(key);await tx.done;return params.order;
+}

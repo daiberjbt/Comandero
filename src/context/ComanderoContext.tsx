@@ -21,6 +21,7 @@ import {
   cloudSyncPausedMetaKey,
   commitLocalMutation,
   reconcileLocalOrderOffer,
+  completePromotionRecovery,
   promotionJournalKey,
   assertNoPendingPromotion,
   ensureSeededAndLoad,
@@ -73,6 +74,7 @@ import {
   createOrderAdjustment,
   fetchCashSessionAdjustments,
   fetchHistoricalOrdersFromCloud,
+  fetchPromotionRecoveryOrder,
   fetchIsPlatformAdmin,
   fetchOrderAdjustments,
   fetchRestaurantDevices,
@@ -221,6 +223,7 @@ interface ComanderoContextValue {
   openOrGetTableOrder: (tableId: string, guestCount?: number) => Promise<OrderRecord>;
   createDirectOrder: (orderType: Extract<OrderType, 'takeaway' | 'direct'>, label?: string) => Promise<OrderRecord>;
   updateOrderDraft: (orderId: string, items: OrderItem[], discount?: number, tip?: number) => Promise<void>;
+  recoverOrderPromotion: (orderId:string)=>Promise<string>;
   changeOrderPromotion: (orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>Promise<void>;
   sendOrderToKitchen: (orderId: string) => Promise<void>;
   cancelOrderItem: (orderId: string, itemId: string, reason: string) => Promise<void>;
@@ -1971,6 +1974,26 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       // Listener may already have advanced the local snapshot; never regress the visible version.
       setOrders(prev=>{const current=prev.find(o=>o.id===orderId);if(!current||current.version>updated.version)return prev;const next=upsertById(prev,[updated]);ordersRef.current=next;return next;});
     }),[runWithOpLock,firebaseUser,cloudRestaurantId,entitlement,isOnline,effectiveCloudSyncEnabled,role,pendingEntityIds,conflicts]);
+
+  const recoverOrderPromotion=useCallback(async(orderId:string)=>
+    runWithOpLock('promotion:'+orderId,async()=>{
+      const user=firebaseUser,session=accountSessionRef.current,scope=activeSyncScopeRef.current,epoch=sessionEpochRef.current;
+      if(!user||!cloudRestaurantId||!isOnline||!effectiveCloudSyncEnabled||session.mode!=='active'||!['admin','cajero'].includes(role))throw new Error('Conecta y valida tu sesión para recuperar la promoción.');
+      const current=()=>!!scope&&scope===activeSyncScopeRef.current&&epoch===sessionEpochRef.current&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&accountSessionRef.current.generation===session.generation;
+      const db=await getDb(),key=promotionJournalKey(cloudRestaurantId,orderId);
+      const pending=(await db.get('meta',key))?.value as {orderId:string;expectedVersion:number;operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number};permit:string}|undefined;
+      if(!pending||pending.orderId!==orderId||!Number.isSafeInteger(pending.expectedVersion)||!pending.operation||typeof pending.permit!=='string')throw new Error('No se encontró una operación válida para recuperar.');
+      const token=await user.getIdToken(),deviceId=await getOrCreateDeviceId();if(!current())throw new Error('La sesión cambió.');
+      const response=await fetch('/api/pro/menu-offers/recover',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:session.generation,orderId,operation:pending.operation,permit:pending.permit}),signal:AbortSignal.timeout(20000)});
+      const data=await response.json();
+      if(!current())throw new Error('La sesión cambió.');
+      if(!response.ok||!data.ok||!Number.isSafeInteger(data.version)||data.version<=pending.expectedVersion||!['applied','removed','fenced','superseded'].includes(data.outcome))throw new Error(data.error||'No se pudo confirmar la operación.');
+      const remote=await fetchPromotionRecoveryOrder(cloudRestaurantId,orderId);if(!current())throw new Error('La sesión cambió.');
+      const updated=await completePromotionRecovery({uid:user.uid,restaurantId:cloudRestaurantId,order:remote,minimumVersion:data.version,pending});
+      if(!updated||!current())throw new Error('Hay cambios locales pendientes. No se eliminó el registro de recuperación.');
+      setOrders(prev=>{const existing=prev.find(o=>o.id===orderId);if(!existing||existing.version>updated.version)return prev;const next=upsertById(prev,[updated]);ordersRef.current=next;return next;});
+      return 'Cuenta actualizada desde el servidor. Revisa el total antes de cobrar.';
+    }),[runWithOpLock,firebaseUser,cloudRestaurantId,isOnline,effectiveCloudSyncEnabled,role]);
 
   const sendOrderToKitchen = useCallback(
     async (orderId: string) =>
@@ -3762,6 +3785,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       createDirectOrder,
       updateOrderDraft,
       changeOrderPromotion,
+      recoverOrderPromotion,
       sendOrderToKitchen,
       cancelOrderItem,
       cancelDraftOrder,
@@ -3868,6 +3892,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       createDirectOrder,
       updateOrderDraft,
       changeOrderPromotion,
+      recoverOrderPromotion,
       sendOrderToKitchen,
       cancelOrderItem,
       cancelDraftOrder,

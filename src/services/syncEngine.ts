@@ -4,6 +4,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -2903,4 +2904,15 @@ export async function queueSyncOp(
   op: Omit<OutboxOp, 'id' | 'retryCount' | 'nextRetryAt' | 'createdAtMs'>
 ) {
   await commitLocalMutation({ outboxOps: [op] });
+}
+
+/** Explicit server-only read after recovery fencing, never a cached order. */
+export async function fetchPromotionRecoveryOrder(restaurantId:string,orderId:string):Promise<OrderRecord>{
+ if(!VALID_ID_REGEX.test(restaurantId)||!VALID_ID_REGEX.test(orderId))throw new Error('Pedido inválido.');
+ const snapshot=await getDocFromServer(doc(db,'restaurants',restaurantId,'orders',orderId));
+ recordQueryExecuted(snapshot.exists()?1:0);
+ if(!snapshot.exists())throw new Error('No se encontró el pedido remoto.');
+ const order=mapFirestoreOrder(snapshot.data());
+ if(order.id!==orderId||order.restaurantId!==restaurantId)throw new Error('Pedido remoto inválido.');
+ return order;
 }
