@@ -191,6 +191,20 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
 
  const remainingLock=(await (await get(lockPath)).json()).fields;
  assert.deepEqual(remainingLock.orderIds.arrayValue.values.map((x:any)=>x.stringValue),[secondId]);
+ // Owner can inspect settled and pending claims without renewing Pro.
+ const owner='owner_recovery',ownerSession={deviceId:'ownerdev',generation:2,authTimeSec:456};
+ await put('restaurants/'+r,{id:r,ownerId:owner,taxRate:0,incRate:8,paymentMethods:[{id:'cash',name:'Efectivo',enabled:true,isCash:true}]});
+ await put('restaurants/'+r+'/members/'+owner,{status:'active',role:'admin'});
+ await put('_platformCommercialV2/config/restaurants/acct_'+owner,{payload:JSON.stringify({accountSession:{uid:owner,deviceId:ownerSession.deviceId,restaurantId:r,generation:ownerSession.generation,authTimeSec:ownerSession.authTimeSec,expiresAtMs:expiry}})});
+ await put('_platformCommercialV2/config/restaurants/'+r,{proExpiresAtMs:Date.now()-1000,proRevoked:false,authorizedDevices:{dev1:'cashier1',dev2:'cashier2'}});
+ const inspected=await a.inspectCheckoutRecovery(r,tableOrderId,owner,ownerSession);
+ assert.equal(inspected.status,'ok');if(inspected.status==='ok')assert.equal(inspected.outcome,'settled');
+ const pendingReview=await b.inspectCheckoutRecovery(r,secondId,owner,ownerSession);
+ assert.equal(pendingReview.status,'ok');if(pendingReview.status==='ok')assert.equal(pendingReview.outcome,'pending_review');
+ assert.equal((await a.inspectCheckoutRecovery(r,secondId,winner.uid,winnerSession)).status,'forbidden');
+ assert.equal((await a.inspectCheckoutRecovery(r,secondId,owner,{...ownerSession,generation:1})).status,'forbidden');
+ assert.ok((await get(lockPath)).ok);assert.ok((await get('_proCheckoutClaims/'+r+'/orders/'+secondId)).ok);
+ await put('_platformCommercialV2/config/restaurants/'+r,{proExpiresAtMs:Date.now()+3600000,proRevoked:false,authorizedDevices:{dev1:'cashier1',dev2:'cashier2'}});
  const secondPayment={tip:0,payments:[{paymentId:'secondpayment',methodId:'cash',amount:secondOffer.totals.total,receivedAmount:secondOffer.totals.total}]};
  assert.equal((await a.settleCheckoutClaim(secondAttempt,winnerSession,secondPayment)).status,'ok');
  assert.equal((await get(lockPath)).status,404);
