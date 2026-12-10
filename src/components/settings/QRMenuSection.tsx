@@ -1,0 +1,71 @@
+import { useEffect, useState, useRef } from 'react';
+import { QrCode, Download, RefreshCw, ExternalLink } from 'lucide-react';
+import { useComandero } from '../../context/ComanderoContext';
+import { getOrCreateDeviceId } from '../../db/indexedDb';
+
+type LinkStatus={enabled:boolean;token:string|null};
+export function QRMenuSection(){
+ const {restaurant,role,firebaseUser,cloudRestaurantId,tables,entitlement,accountSession,isOnline,effectiveCloudSyncEnabled}=useComandero();
+ const owner=role==='admin'&&firebaseUser?.uid===restaurant.ownerId;
+ const eligible=owner&&entitlement.verified&&entitlement.proConfigured&&!entitlement.proExpired&&typeof entitlement.proExpiresAtMs==='number'&&entitlement.proExpiresAtMs>Date.now();
+ const ready=!!eligible&&isOnline&&effectiveCloudSyncEnabled&&!!cloudRestaurantId&&accountSession.mode==='active'&&Number.isSafeInteger(accountSession.generation);
+ const options=tables.filter(t=>t.kind==='table'&&!t.deleted&&t.status!=='out_of_service');
+ const [selected,setSelected]=useState('');
+ const [link,setLink]=useState<LinkStatus|null>(null);
+ const [image,setImage]=useState('');
+ const [busy,setBusy]=useState(false);
+ const [message,setMessage]=useState('');
+ const epoch=useRef(0);
+ const controller=useRef<AbortController|null>(null);
+ const active=useRef(false);
+ useEffect(()=>{
+  epoch.current++;controller.current?.abort();active.current=false;setLink(null);setImage('');setBusy(false);setMessage('');
+  return ()=>{epoch.current++;controller.current?.abort();active.current=false;};
+ },[selected,cloudRestaurantId,firebaseUser?.uid,accountSession.generation,ready]);
+ const validSelection=options.some(t=>t.id===selected);
+ const url=ready&&validSelection&&link?.enabled&&link.token?window.location.origin+'/menu/index.html#'+link.token:'';
+ useEffect(()=>{
+  let live=true;setImage('');
+  if(url)void import('qrcode').then(q=>q.toDataURL(url,{width:640,margin:4,errorCorrectionLevel:'M'})).then(data=>{if(live)setImage(data);}).catch(()=>{if(live)setMessage('No se pudo dibujar el QR. Intenta nuevamente.');});
+  return ()=>{live=false;};
+ },[url]);
+ async function manage(action:'status'|'enable'|'disable'|'rotate'){
+  if(!ready||!validSelection||!firebaseUser||active.current)return;
+  if(action==='rotate'&&!window.confirm('El QR anterior dejará de funcionar. ¿Generar uno nuevo?'))return;
+  if(action==='disable'&&!window.confirm('Los clientes ya no podrán consultar el menú desde este QR. ¿Continuar?'))return;
+  const requestEpoch=epoch.current;const abort=new AbortController();controller.current=abort;active.current=true;setBusy(true);setMessage('');
+  try{
+   const deviceId=await getOrCreateDeviceId(),idToken=await firebaseUser.getIdToken();
+   if(abort.signal.aborted)return;
+   const response=await fetch('/api/qr-menu/manage',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+idToken},body:JSON.stringify({restaurantId:cloudRestaurantId,tableId:selected,action,deviceId,generation:accountSession.generation}),signal:AbortSignal.any([abort.signal,AbortSignal.timeout(20000)])});
+   const result=await response.json();
+   if(!response.ok||!result.ok)throw new Error(typeof result.error==='string'?result.error:'No se pudo administrar el QR.');
+   if(epoch.current===requestEpoch){setLink({enabled:result.enabled===true,token:typeof result.token==='string'&&/^[a-f0-9]{64}$/.test(result.token)?result.token:null});setMessage(action==='status'?'':action==='disable'?'Menú desactivado.':'QR actualizado.');}
+  }catch(error){if(epoch.current===requestEpoch){setLink(null);setMessage(error instanceof Error?error.message:'No se pudo consultar el QR.');}}
+  finally{if(epoch.current===requestEpoch){active.current=false;setBusy(false);}}
+ }
+ async function downloadPdf(){
+  if(!image||!url)return;
+  try{
+   const {jsPDF}=await import('jspdf');const pdf=new jsPDF({format:'a5'});
+   pdf.setFontSize(18);pdf.text(restaurant.name,74,23,{align:'center',maxWidth:126});
+   pdf.setFontSize(12);pdf.text(options.find(t=>t.id===selected)?.name||'Mesa',74,44,{align:'center',maxWidth:125});
+   pdf.addImage(image,'PNG',24,55,100,100);pdf.text('Escanea para consultar el menú',74,168,{align:'center'});
+   pdf.save('menu-mesa.pdf');
+  }catch{setMessage('No se pudo generar el PDF. Puedes descargar la imagen del QR.');}
+ }
+ if(!owner)return null;
+ const button='rounded-xl px-3 py-2 text-xs font-semibold border border-[#E7DFD1] dark:border-[#35302A] disabled:opacity-50';
+ return <section className="comandero-settings-panel rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-5 space-y-4 h-fit">
+  <div><h2 className="text-base font-bold flex gap-2 items-center"><QrCode className="w-5 h-5"/>Menú digital por mesa <span className="text-[10px] rounded-full px-2 py-1 bg-[#FFD768] text-[#1E1B18]">PRO</span></h2><p className="text-xs text-[#6E675F] dark:text-[#A8A095] mt-1">Tus clientes escanean el código y consultan el menú sin instalar Comandero.</p></div>
+  {!eligible?<p className="text-sm">Disponible con una suscripción Pro vigente.</p>:!ready?<p className="text-sm">Conecta el restaurante a la nube y valida tu sesión para administrar los QR.</p>:<>
+  <label className="block text-xs font-semibold">Selecciona la mesa<select className="block mt-1 w-full rounded-xl p-2 border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]" value={selected} onChange={e=>setSelected(e.target.value)} disabled={busy}><option value="">Seleccionar</option>{options.map(t=><option value={t.id} key={t.id}>{t.name}</option>)}</select></label>
+  <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={!validSelection||busy} onClick={()=>void manage('status')}>Consultar QR</button><button type="button" className={button+' bg-[#FFD768] text-[#1E1B18]'} disabled={!validSelection||busy||link?.enabled===true} onClick={()=>void manage('enable')}>Activar menú</button>{link?.enabled&&<><button type="button" className={button} disabled={busy} onClick={()=>void manage('disable')}>Desactivar</button><button type="button" className={button} disabled={busy} onClick={()=>void manage('rotate')}><RefreshCw className="inline w-3 h-3 mr-1"/>Regenerar</button></>}</div>
+  {busy&&<p role="status" className="text-xs">Consultando servidor…</p>}
+  {message&&<p role="status" className="text-xs">{message}</p>}
+  {link&&!link.enabled&&<p className="text-xs">Menú desactivado para esta mesa.</p>}
+  {url&&image&&<div className="flex flex-col items-center gap-3"><img src={image} alt="Código QR del menú de la mesa seleccionada" className="w-48 h-48 bg-white rounded-xl"/><div className="flex flex-wrap gap-2 justify-center"><a href={image} download="menu-mesa.png" className={button}><Download className="inline w-3 h-3 mr-1"/>PNG</a><button type="button" onClick={()=>void downloadPdf()} className={button}>PDF para imprimir</button><a href={url} target="_blank" rel="noopener noreferrer" className={button}><ExternalLink className="inline w-3 h-3 mr-1"/>Ver menú</a></div></div>}
+  <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">Por ahora el menú es de consulta. Las imágenes guardadas únicamente en este dispositivo no se publican.</p>
+  </>}
+ </section>;
+}
