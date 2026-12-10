@@ -2000,7 +2000,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const remote=effectiveCloudSyncEnabled?await fetchPromotionRecoveryOrder(cloudRestaurantId,orderId):mapFirestoreOrder({...data.order,updatedAt:data.order?.updatedAtMs});if(!current())throw new Error('La sesión cambió.');
       if(remote.id!==orderId||remote.restaurantId!==cloudRestaurantId||!Number.isSafeInteger(remote.version)||!Array.isArray(remote.items)||!Array.isArray(remote.payments))throw new Error('Respuesta de recuperación inválida.');
       const updated=await completePromotionRecovery({uid:user.uid,restaurantId:cloudRestaurantId,order:remote,minimumVersion:data.version,pending});
-      if(!updated||!current())throw new Error('Hay cambios locales pendientes. No se eliminó el registro de recuperación.');
+      if(!updated||!current())throw new Error('La cuenta, mesa o pagos requieren conciliación. Se conserva el registro pendiente; sincroniza antes de volver a recuperar.');
       setOrders(prev=>{const existing=prev.find(o=>o.id===orderId);if(!existing||existing.version>updated.version)return prev;const next=upsertById(prev,[updated]);ordersRef.current=next;return next;});
       return 'Cuenta actualizada desde el servidor. Revisa el total antes de cobrar.';
     }),[runWithOpLock,firebaseUser,cloudRestaurantId,isOnline,effectiveCloudSyncEnabled,role,restaurant.ownerId]);

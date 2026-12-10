@@ -39,6 +39,9 @@ async function run(){
  assert(!!(await local.get('meta',promotionJournalKey(restaurantId,orderId))), 'remote acknowledgement erased journal');
  assert(await completePromotionRecovery({uid,restaurantId,order,minimumVersion:2,pending})===null,'stale recovery accepted');
  assert(await completePromotionRecovery({uid,restaurantId,order:remote,minimumVersion:2,pending:{wrong:true}})===null,'wrong journal accepted');
+ assert(await completePromotionRecovery({uid,restaurantId,order:{...remote,tableId:'different'},minimumVersion:2,pending})===null,'changed table relationship accepted');
+ assert(await completePromotionRecovery({uid,restaurantId,order:{...remote,paidAmount:100},minimumVersion:2,pending})===null,'unreconciled payment accepted');
+ assert(await completePromotionRecovery({uid,restaurantId,order:{...remote,status:'cancelled'},minimumVersion:2,pending})===null,'unreconciled closure accepted');
  assert(!!await completePromotionRecovery({uid,restaurantId,order:remote,minimumVersion:2,pending}),'recovery failed');
  assert(!(await local.get('meta',promotionJournalKey(restaurantId,orderId))),'confirmed journal not cleared');
  await commitLocalMutation({orders:[{...remote,version:3}]});

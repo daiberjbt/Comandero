@@ -780,6 +780,10 @@ export async function completePromotionRecovery(params:{uid:string;restaurantId:
  const [local,ops,conflicts,journal]=await Promise.all([tx.objectStore('orders').get(params.order.id),tx.objectStore('outbox').index('by-tenant').getAll(tenantKey),tx.objectStore('conflicts').index('by-tenant').getAll(tenantKey),tx.objectStore('meta').get(key)]);
  const ids=new Set([params.order.id,params.order.tableId,local?.tableId].filter(Boolean));
  if(boundAccountScope()!==params.uid||!local||local.restaurantId!==params.restaurantId||local.version>params.order.version||!journal||JSON.stringify(journal.value)!==JSON.stringify(params.pending)||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId)||ids.has(o.meta?.tableId)||ids.has(o.meta?.targetTableId))||conflicts.some(c=>ids.has(c.entityId))){await tx.done;return null;}
+ // A changed payment/table relationship requires ordinary sync reconciliation first.
+ // Never clear the journal on an isolated order snapshot that would leave cash or
+ // the floor plan inconsistent with the persisted local records.
+ if(local.tableId!==params.order.tableId||local.paidAmount!==params.order.paidAmount||JSON.stringify(local.payments)!==JSON.stringify(params.order.payments)||(['paid','cancelled'].includes(local.status)!==['paid','cancelled'].includes(params.order.status))){await tx.done;return null;}
  await tx.objectStore('orders').put(params.order);await tx.objectStore('meta').delete(key);await tx.done;return params.order;
 }
 
