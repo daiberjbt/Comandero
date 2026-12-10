@@ -180,3 +180,31 @@ test('checkout reservation is scoped, idempotent and never expires automatically
  assert.equal(plan(null,input,{...order,paidAmount:36000},nowMs).status,'invalid');
  assert.equal(plan(null,{...input,attemptId:'../bad'},order,nowMs).status,'invalid');
 });
+
+
+test('canonical settlement validates full balance, stamps actor and releases only its own table',async()=>{
+ const {planPromotionalSettlement:plan}=await import('../server/promotionalSettlement');
+ const appliedMenuOffer=freezeMenuOffer({...quoteMenuOffer(input)!,orderId:'o1',orderVersion:1,offerRevision:1},items,nowMs)!;
+ const order:import('../src/types/models').OrderRecord={id:'o1',restaurantId:'r1',orderNumber:1,orderType:'dine_in',tableId:'t1',status:'delivered',items,subtotal:40000,discount:4000,ivaTax:0,incTax:2880,tax:2880,tip:0,total:38880,paidAmount:0,payments:[],waiterId:'w',waiterName:'QA',openedAtMs:nowMs,updatedAtMs:nowMs,version:2,appliedMenuOffer};
+ const claim={restaurantId:'r1',orderId:'o1',uid:'cashier1',attemptId:'a1',cashSessionId:'c1',orderVersion:2,deviceId:'d1',generation:1,authTimeSec:123,createdAtMs:nowMs};
+ const cash:import('../src/types/models').CashSession={id:'c1',restaurantId:'r1',status:'open',openedBy:'cashier1',openedByName:'QA',openedAtMs:nowMs,initialBase:100000,movements:[],expectedCash:100000,totalSales:0,version:1,updatedAtMs:nowMs};
+ const table={id:'t1',restaurantId:'r1',currentOrderId:'o1',status:'pending_payment',deleted:false,version:1} as import('../src/types/models').TableNode;
+ const methods=[{id:'cash',name:'Efectivo',enabled:true,isCash:true},{id:'card',name:'Tarjeta',enabled:true,isCash:false}];
+ const payment={tip:1000,payments:[{paymentId:'p1',methodId:'cash',amount:20000,receivedAmount:25000},{paymentId:'p2',methodId:'card',amount:19880,receivedAmount:19880}]};
+ const result=plan(claim,order,cash,table,methods,payment,nowMs);
+ assert.ok(result);assert.equal(result.order.status,'paid');assert.equal(result.order.paidAmount,39880);assert.equal(result.order.payments[0].changeAmount,5000);assert.equal(result.order.payments[0].cashierId,claim.uid);
+ assert.equal(result.cash.totalSales,39880);assert.equal(result.cash.expectedCash,120000);assert.equal(result.table?.status,'available');assert.equal(result.table?.currentOrderId,undefined);
+ assert.equal(plan(claim,order,{...cash,status:'closed'},table,methods,payment,nowMs),null);
+ assert.equal(plan(claim,order,cash,{...table,currentOrderId:'other'},methods,payment,nowMs),null);
+ assert.equal(plan(claim,{...order,version:3},cash,table,methods,payment,nowMs),null);
+ assert.equal(plan(claim,order,cash,table,methods,{...payment,payments:[payment.payments[0]]},nowMs),null);
+ assert.equal(plan(claim,order,cash,table,methods,{...payment,payments:[payment.payments[0],{...payment.payments[1],paymentId:'p1'}]},nowMs),null);
+ assert.equal(plan(claim,order,{...cash,appliedPaymentIds:['p1']},table,methods,payment,nowMs),null);
+ assert.equal(plan(claim,order,cash,table,methods,{...payment,payments:[{...payment.payments[0],receivedAmount:19000},payment.payments[1]]},nowMs),null);
+ assert.equal(plan(claim,order,cash,table,[methods[0],{...methods[1],enabled:false}],payment,nowMs),null);
+ const historical={...result.order.payments[0],paymentId:'old',amount:10000,receivedAmount:10000,changeAmount:0};
+ const partial={...order,paidAmount:10000,payments:[historical]};
+ const remaining={tip:0,payments:[{paymentId:'fresh',methodId:'cash',amount:28880,receivedAmount:28880}]};
+ const settled=plan(claim,partial,{...cash,totalSales:10000,expectedCash:110000,appliedPaymentIds:['old']},table,methods,remaining,nowMs);
+ assert.ok(settled);assert.equal(settled.cash.totalSales,38880);assert.equal(settled.order.payments.length,2);
+});
