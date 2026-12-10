@@ -27,3 +27,23 @@ export function projectPublicMenu(restaurant: RestaurantConfig, table: TableNode
     }))
   };
 }
+
+export interface QRRequestLine { productId:string; productName:string; quantity:number; variantId?:string; variantName?:string; unitPrice:number; variantPrice:number; addons:{id:string;name:string;extraPrice:number}[]; notes:string }
+export function validateQRRequest(raw:unknown,products:MenuProduct[],restaurantId:string):QRRequestLine[]|null {
+ if(!Array.isArray(raw)||raw.length<1||raw.length>20)return null;
+ const result:QRRequestLine[]=[];let count=0,total=0;
+ for(const line of raw){
+  if(!line||typeof line!=='object'||typeof line.productId!=='string'||!Number.isSafeInteger(line.quantity)||line.quantity<1||line.quantity>10||typeof line.notes!=='string'||line.notes.length>200||!Array.isArray(line.addonIds)||line.addonIds.length>10||new Set(line.addonIds).size!==line.addonIds.length)return null;
+  const p=products.find(p=>p.id===line.productId&&p.restaurantId===restaurantId&&p.available===true&&!p.deleted);
+  if(!p||!Number.isSafeInteger(p.price)||p.price<0)return null;
+  const variant=line.variantId? p.variants.find(v=>v.id===line.variantId):undefined;
+  if((line.variantId&&!variant)||(p.variants.length&&!variant))return null;
+  const addons=line.addonIds.map((id:unknown)=>p.addons.find(a=>a.id===id));
+  if(addons.some(a=>!a||!Number.isSafeInteger(a.extraPrice)||a.extraPrice<0)|| (variant&&(!Number.isSafeInteger(variant.extraPrice)||variant.extraPrice<0)))return null;
+  const extra=addons.map(a=>({id:a!.id,name:a!.name,extraPrice:a!.extraPrice}));
+  count+=line.quantity;total+=line.quantity*(p.price+(variant?.extraPrice??0)+extra.reduce((n,a)=>n+a.extraPrice,0));
+  if(count>40||!Number.isSafeInteger(total)||total>10000000)return null;
+  result.push({productId:p.id,productName:p.name,quantity:line.quantity,...(variant?{variantId:variant.id,variantName:variant.name}:{}),unitPrice:p.price,variantPrice:variant?.extraPrice??0,addons:extra,notes:line.notes.trim()});
+ }
+ return result;
+}

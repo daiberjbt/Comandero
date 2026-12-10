@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { CommercialUnavailable } from './commercialRepository.ts';
-import { generateMenuToken, hashMenuToken, qrTokenPattern } from './publicMenuPolicy.ts';
+import { generateMenuToken, hashMenuToken, qrTokenPattern, validateQRRequest, type QRRequestLine } from './publicMenuPolicy.ts';
 import type { MenuProduct, RestaurantConfig, TableNode } from '../src/types/models';
 
 type Field = {stringValue?:string;booleanValue?:boolean;integerValue?:string;doubleValue?:number;arrayValue?:{values?:Field[]};mapValue?:{fields?:Record<string,Field>};nullValue?:null};
@@ -18,6 +18,7 @@ const decode=(f:Field):unknown=>{
 };
 const fields=(f:Record<string,Field>={})=>Object.fromEntries(Object.entries(f).map(([k,v])=>[k,decode(v)]));
 const tableKey=(r:string,t:string)=>createHash('sha256').update(checked(r)+'/'+checked(t)).digest('hex');
+export type QRRequest={id:string;restaurantId:string;tableId:string;tableName:string;lines:QRRequestLine[];createdAtMs:number;status:'pending'|'handled'|'rejected'};
 type QRRecord={restaurantId:string;tableId:string;token:string;enabled:boolean};
 export interface PublicMenuRepository {
  getLink(restaurantId:string,tableId:string):Promise<QRRecord|null>;
@@ -26,6 +27,11 @@ export interface PublicMenuRepository {
  restaurant(id:string):Promise<RestaurantConfig|null>;
  table(r:string,t:string):Promise<TableNode|null>;
  products(r:string):Promise<MenuProduct[]>;
+ ordering?(r:string):Promise<boolean>;
+ setOrdering?(r:string,enabled:boolean):Promise<void>;
+ submit?(link:QRRecord,requestId:string,raw:unknown):Promise<'created'|'duplicate'|'unavailable'|'invalid'>;
+ inbox?(r:string):Promise<QRRequest[]>;
+ resolveRequest?(r:string,id:string,status:'handled'|'rejected'):Promise<boolean>;
 }
 export function createPublicMenuRepository(project:string,database:string,token:()=>Promise<string>,request:typeof fetch=fetch):PublicMenuRepository{
  if(!/^[a-z][a-z0-9-]+$/.test(project)||! /^(\(default\)|[a-zA-Z0-9_-]+)$/.test(database))throw new Error('Invalid Firestore destination');
@@ -63,7 +69,67 @@ export function createPublicMenuRepository(project:string,database:string,token:
   if(docs.length>500)throw new CommercialUnavailable();
   return docs.map(d=>{if(!d.name.startsWith(root+'/restaurants/'+r+'/products/'))throw new CommercialUnavailable();return fields(d.fields) as unknown as MenuProduct;});
  }
+ const configPath=(r:string)=>'_publicMenuConfig/'+checked(r);
+ const requestPath=(r:string,id:string)=>'restaurants/'+checked(r)+'/qrRequests/'+checked(id);
+ const parseRequest=(d:Doc,r:string):QRRequest=>{
+  const f=fields(d.fields);
+  if(f.restaurantId!==r||typeof f.payload!=='string')throw new CommercialUnavailable();
+  const value=JSON.parse(f.payload) as QRRequest;
+  if(value.restaurantId!==r||d.name!==root+'/'+requestPath(r,value.id)||!['pending','handled','rejected'].includes(String(f.status)))throw new CommercialUnavailable();
+  return {...value,status:f.status as QRRequest['status']};
+ };
+ const commit=async(writes:unknown[])=>{
+  const res=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
+  if(res.ok)return true;
+  const error=await res.json().catch(()=>({}));
+  if(['ABORTED','FAILED_PRECONDITION','ALREADY_EXISTS'].includes(error?.error?.status))return false;
+  throw new CommercialUnavailable();
+ };
  return {
+  async ordering(r){return fields((await read(configPath(r)))?.fields).enabled===true;},
+  async setOrdering(r,enabled){
+   const p=configPath(r);
+   for(let i=0;i<3;i++){const old=await read(p);if(await commit([update(p,{enabled:{booleanValue:enabled}},old)]))return;}
+   throw new CommercialUnavailable();
+  },
+  async submit(link,requestId,raw){
+   const r=link.restaurantId,t=link.tableId;
+   const id=createHash('sha256').update(r+'/'+t+'/'+requestId).digest('hex');
+   const p=requestPath(r,id);
+   const previous=await read(p);if(previous)return 'duplicate';
+   const config=await read(configPath(r)),qr=await read(linkPath(r,t)),table=await read('restaurants/'+checked(r)+'/tables/'+checked(t));
+   // A verified billing document, QR, table and switch must stay unchanged until commit.
+   const billing=await read('_platformCommercialV2/config/restaurants/'+checked(r));
+   const b=fields(billing?.fields),tf=fields(table?.fields),current=parseLink(qr,r,t);
+   if(!config||fields(config.fields).enabled!==true||!current?.enabled||current.token!==link.token||!table||tf.restaurantId!==r||tf.id!==t||tf.kind!=='table'||tf.deleted!==false||!['occupied','preparing','ready'].includes(String(tf.status))||!billing||b.proRevoked!==false||typeof b.proExpiresAtMs!=='number'||b.proExpiresAtMs<=Date.now())return 'unavailable';
+   if(!Array.isArray(raw)||raw.length<1||raw.length>20)return 'invalid';
+   const ids=[...new Set(raw.map(v=>v?.productId))];if(ids.some(id=>typeof id!=='string'||!idPattern.test(id)))return 'invalid';
+   const docs=await Promise.all(ids.map(id=>read('restaurants/'+r+'/products/'+id)));
+   if(docs.some(d=>!d))return 'invalid';
+   const products=docs.map(d=>fields(d!.fields) as unknown as MenuProduct);
+   const lines=validateQRRequest(raw,products,r);if(!lines)return 'invalid';
+   const record:QRRequest={id,restaurantId:r,tableId:t,tableName:String(tf.name),lines,createdAtMs:Date.now(),status:'pending'};
+   const checks=[config,qr!,table,billing,...docs.map(d=>d!)].map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}}));
+   // A short per-table lease limits abuse across server instances; no client can alter it.
+   const leasePath='_publicMenuRequestLimits/'+tableKey(r,t),lease=await read(leasePath);
+   const last=fields(lease?.fields).lastAtMs;
+   if(typeof last==='number'&&Date.now()-last<10000)return 'unavailable';
+   const writes=[...checks,update(leasePath,{lastAtMs:{integerValue:String(Date.now())}},lease),update(p,{restaurantId:str(r),status:str('pending'),payload:str(JSON.stringify(record)),createdAtMs:{integerValue:String(record.createdAtMs)}},null)];
+   if(b.proExpiresAtMs<=Date.now())return 'unavailable';
+   if(await commit(writes))return 'created';
+   return await read(p)?'duplicate':'unavailable';
+  },
+  async inbox(r){
+   const res=await call('/restaurants/'+checked(r)+':runQuery',{method:'POST',body:JSON.stringify({structuredQuery:{from:[{collectionId:'qrRequests'}],where:{fieldFilter:{field:{fieldPath:'status'},op:'EQUAL',value:{stringValue:'pending'}}},limit:100}})});
+   if(!res.ok)throw new CommercialUnavailable();
+   const rows=await res.json() as {document?:Doc}[];
+   return rows.flatMap(row=>row.document?[parseRequest(row.document,r)]:[]).sort((a,b)=>a.createdAtMs-b.createdAtMs);
+  },
+  async resolveRequest(r,id,status){
+   const p=requestPath(r,id),old=await read(p);if(!old)return false;
+   const record=parseRequest(old,r);if(record.status===status)return true;if(record.status!=='pending')return false;
+   return commit([update(p,{restaurantId:str(r),status:str(status),payload:str(JSON.stringify({...record,status})),createdAtMs:{integerValue:String(record.createdAtMs)}},old)]);
+  },
   async getLink(r,t){return parseLink(await read(linkPath(r,t)),r,t);},
   async changeLink(r,t,action){
    const p=linkPath(r,t);

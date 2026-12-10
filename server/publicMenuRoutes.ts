@@ -6,6 +6,7 @@ import type { PublicMenuRepository } from './publicMenuRepository.ts';
 type Dependencies={
  repository:()=>PublicMenuRepository;
  authorizeOwner:(req:Request,res:Response,restaurantId:string)=>Promise<boolean>;
+ authorizeStaff?:(req:Request,res:Response,restaurantId:string)=>Promise<boolean>;
  billing:(restaurantId:string)=>Promise<{proRevoked:boolean;proExpiresAtMs:number|null}|undefined>;
 };
 const validId=(value:unknown):value is string=>typeof value==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(value);
@@ -14,6 +15,7 @@ export function registerPublicMenuRoutes(app:Express,deps:Dependencies){
  const safe=(fn:(req:Request,res:Response)=>Promise<unknown>)=>(req:Request,res:Response,next:NextFunction)=>{Promise.resolve().then(()=>fn(req,res)).catch(next);};
  const globalLimit=createSlidingWindowRateLimiter(180,60000,1);
  const perToken=createSlidingWindowRateLimiter(40,60000,3000);
+ const orderLimit=createSlidingWindowRateLimiter(8,60000,3000);
  const adminLimit=createSlidingWindowRateLimiter(40,60000,3000);
  const limited=(res:Response,limit:{allowed:boolean;retryAfterSec:number})=>{if(limit.allowed)return false;res.setHeader('Retry-After',String(limit.retryAfterSec));res.status(429).json({ok:false,error:'Demasiadas solicitudes. Intenta nuevamente.'});return true;};
  app.post('/api/qr-menu/manage',safe(async(req,res)=>{
@@ -39,7 +41,37 @@ export function registerPublicMenuRoutes(app:Express,deps:Dependencies){
   const [restaurant,table]=await Promise.all([repo.restaurant(link.restaurantId),repo.table(link.restaurantId,link.tableId)]);
   if(!restaurant||restaurant.id!==link.restaurantId||!table||table.id!==link.tableId||table.restaurantId!==link.restaurantId||table.deleted||table.kind!=='table'||table.status==='out_of_service')return unavailable(res);
   const products=await repo.products(link.restaurantId);
-  // Orders remain disabled until their independently authorized endpoint exists.
-  return res.json({ok:true,menu:projectPublicMenu(restaurant,table,products,false)});
+  const ordering=await repo.ordering?.(link.restaurantId)===true;
+  return res.json({ok:true,menu:projectPublicMenu(restaurant,table,products,ordering&&['occupied','preparing','ready'].includes(table.status))});
+ }));
+ app.post('/api/qr-menu/config',safe(async(req,res)=>{
+  const {restaurantId,enabled}=req.body??{};
+  if(!validId(restaurantId)||(enabled!==undefined&&typeof enabled!=='boolean'))return res.status(400).json({ok:false});
+  if(!await deps.authorizeOwner(req,res,restaurantId))return;
+  if(limited(res,adminLimit(restaurantId)))return;
+  if(!hasPublicMenuPro(await deps.billing(restaurantId)))return res.status(403).json({ok:false,error:'Necesitas Plan Pro vigente.'});
+  const repo=deps.repository();if(!repo.ordering||!repo.setOrdering)return res.status(503).json({ok:false});
+  if(enabled!==undefined)await repo.setOrdering(restaurantId,enabled);
+  return res.json({ok:true,enabled:await repo.ordering(restaurantId)});
+ }));
+ app.post('/api/qr-menu/order',safe(async(req,res)=>{
+  const {token,requestId,lines}=req.body??{};
+  if(typeof token!=='string'||!qrTokenPattern.test(token)||typeof requestId!=='string'||! /^[a-f0-9-]{36}$/.test(requestId)||!Array.isArray(lines)||lines.length<1||lines.length>20)return res.status(400).json({ok:false,error:'Pedido inválido.'});
+  if(limited(res,globalLimit('global'))||limited(res,orderLimit(token)))return;
+  const repo=deps.repository(),link=await repo.resolve(token);
+  if(!link||!repo.submit||!hasPublicMenuPro(await deps.billing(link.restaurantId)))return unavailable(res);
+  const result=await repo.submit(link,requestId,lines);
+  if(result==='invalid')return res.status(409).json({ok:false,error:'El menú cambió. Actualiza y revisa tu pedido.'});
+  if(result==='unavailable')return res.status(409).json({ok:false,error:'No se puede enviar el pedido ahora. Consulta con el mesero o vuelve a intentar.'});
+  return res.json({ok:true});
+ }));
+ app.post('/api/qr-menu/inbox',safe(async(req,res)=>{
+  const {restaurantId,id,status}=req.body??{};
+  if(!validId(restaurantId)||(id!==undefined&&(!validId(id)||!['handled','rejected'].includes(status))))return res.status(400).json({ok:false});
+  if(!await (deps.authorizeStaff??deps.authorizeOwner)(req,res,restaurantId))return;
+  if(!hasPublicMenuPro(await deps.billing(restaurantId)))return res.status(403).json({ok:false});
+  const repo=deps.repository();if(!repo.inbox||!repo.resolveRequest)return res.status(503).json({ok:false});
+  if(id!==undefined&&!await repo.resolveRequest(restaurantId,id,status))return res.status(409).json({ok:false,error:'La solicitud ya cambió.'});
+  return res.json({ok:true,requests:await repo.inbox(restaurantId)});
  }));
 }

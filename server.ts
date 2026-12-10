@@ -769,6 +769,16 @@ export function createServerApp(options?: ServerAppOptions): Express {
   registerPublicMenuRoutes(app,{
     repository:()=>menuRepository??=createPublicMenuRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId)),
     billing:async restaurantId=>(await readCommercial({restaurantId})).store.restaurants[restaurantId],
+    authorizeStaff:async(req,res,restaurantId)=>{
+      const caller=await authenticateCaller(req,res);if(!caller)return false;
+      const uid=caller.user.uid,accountId='acct_'+uid;
+      const {deviceId,generation}=req.body??{};
+      const session=(await readCommercial({restaurantId:accountId})).store.restaurants[accountId]?.accountSession;
+      if(!session||!Number.isSafeInteger(caller.user.authTimeSec)||session.uid!==uid||session.deviceId!==deviceId||session.generation!==generation||session.authTimeSec!==caller.user.authTimeSec||session.expiresAtMs<=Date.now()||session.restaurantId!==restaurantId){res.status(403).json({ok:false});return false;}
+      const member=await fetchMembershipFn(restaurantId,uid,caller.idToken);
+      if(!member||member.status!=='active'||!['admin','mesero','cajero'].includes(member.role)){res.status(403).json({ok:false});return false;}
+      return true;
+    },
     authorizeOwner:async(req,res,restaurantId)=>{
       const caller=await authenticateCaller(req,res);if(!caller)return false;
       const uid=caller.user.uid,accountId='acct_'+uid;
