@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#F6F2EA">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Menú digital</title>
+<link rel="stylesheet" href="/menu/menu.css">
+<script defer src="/menu/menu.js"></script>
+</head>
+<body>
+<main>
+<header><span class="eyebrow">MENÚ DIGITAL</span><h1 id="restaurant">Bienvenido</h1><p id="table"></p></header>
+<p id="status" role="status" aria-live="polite">Consultando el menú…</p>
+<button id="retry" type="button" hidden>Volver a consultar</button>
+<section id="catalog" hidden>
+<label for="search">Busca tu plato favorito</label>
+<input id="search" type="search" placeholder="Buscar en el menú" maxlength="100">
+<nav id="categories" aria-label="Categorías"></nav>
+<div id="products"></div>
+<p id="consultNotice" class="notice">Para realizar tu pedido, solicita la atención de un mesero.</p>
+<section id="cart" hidden aria-label="Tu pedido"><h2>Tu pedido</h2><div id="cartItems"></div><p id="cartTotal"></p><button id="sendOrder" type="button">Enviar solicitud al mesero</button><p id="orderStatus" role="status" aria-live="polite"></p></section>
+<button id="refresh" type="button">Actualizar menú</button>
+</section>
+<footer>Menú digital · Comandero</footer>
+</main>
+</body>
+</html>

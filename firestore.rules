@@ -804,6 +804,13 @@ service cloud.firestore {
         allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(tableId) && (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId));
       }
 
+      // Minimal notification signal: no order or customer details are exposed.
+      match /qrSignals/{signalId} {
+        allow get: if signalId == 'inbox' && hasCurrentPro(restaurantId) &&
+          isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin','mesero','cajero'];
+        allow list, create, update, delete: if false;
+      }
+
       match /products/{productId} {
         allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(productId) && isOperationalStaff(restaurantId);
         allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && isOperationalStaff(restaurantId);

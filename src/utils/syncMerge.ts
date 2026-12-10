@@ -156,6 +156,10 @@ export function mergeOrderRecords(
     return {resolved:remoteOrder, conflictReason:'El pedido recibió pagos o productos enviados a cocina en otro dispositivo; revisa antes de cancelar.'};
   }
   const remoteDiverged = remoteOrder.version > baseVersion;
+  // A stale offline cancellation must not silently discard newly accepted QR draft items.
+  if(localOrder.status==='cancelled'&&remoteDiverged&&remoteOrder.items.some(i=>i.itemId.startsWith('qr_')&&i.kitchenStatus!=='cancelled'&&!localOrder.items.some(l=>l.itemId===i.itemId))){
+    return {resolved:remoteOrder,conflictReason:'El pedido recibió productos QR en otro dispositivo. Revisa antes de cancelar.'};
+  }
   const mergedItems = !remoteDiverged && (activeRole === 'admin' || activeRole === 'mesero') ? localOrder.items : mergeOrderItemsConcurrent(localOrder.items, remoteOrder.items);
   const { payments: mergedPayments, paidAmount } = mergeOrderPaymentsIdempotent(
     remoteOrder.payments,

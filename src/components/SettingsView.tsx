@@ -1,3 +1,4 @@
+import { QRMenuSection } from './settings/QRMenuSection';
 import { LegalFooter } from './LegalFooter';
 import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { Check, AlertTriangle, BookOpen, ChevronDown, Download, Heart, HelpCircle, Plus, QrCode, Share2, ShieldAlert, ShieldCheck, Sparkles, Upload, WifiOff, X } from 'lucide-react';
@@ -510,6 +511,8 @@ export const SettingsView: React.FC<{
             )}
           </form>
         )}
+
+        {showSection('mi_restaurante') && <QRMenuSection />}
 
         {/* 2. Preferencias */}
         {showSection('preferencias') && (
