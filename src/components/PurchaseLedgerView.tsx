@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {Download,Package,RefreshCw,Truck} from 'lucide-react';
 import {useComandero} from '../context/ComanderoContext';
 import {getOrCreateDeviceId,getDb} from '../db/indexedDb';
+import {reservePurchaseOperation,clearPurchaseOperation,recoverPurchaseOperation,type PurchaseJournalDb} from '../db/purchaseJournal';
 import {formatCOP} from '../utils/currency';
 import {purchaseCategories,summarizePurchases,scopedLedgerId,monthlyPurchaseBackup,validateSupplier,validatePurchase,type LedgerState,type LedgerAction,type PurchaseCategory} from '../utils/purchaseLedger';
 
@@ -32,7 +33,7 @@ export function PurchaseLedgerView(){
  useEffect(()=>{
   let cancelled=false;setRecovered(false);
   if(role!=='admin'||!firebaseUser||!cloudRestaurantId)return;
-  void (async()=>{try{const db=await getDb();const row=await db.get('meta',pendingKey);if(!cancelled){setPending((row?.value as PendingAction|undefined)??null);setRecovered(true);}}catch{if(!cancelled)setMessage('No se pudo recuperar el registro local. No se habilitarán nuevos guardados.');}})();
+  void (async()=>{try{const db=await getDb();const pending=await recoverPurchaseOperation(db as unknown as PurchaseJournalDb,pendingKey);if(!cancelled){setPending(pending as PendingAction|null);setRecovered(true);}}catch{if(!cancelled)setMessage('No se pudo recuperar el registro local. No se habilitarán nuevos guardados.');}})();
   return()=>{cancelled=true;};
  },[pendingKey,role,accountSession.generation]);
  useEffect(()=>{epoch.current++;running.current=false;setState(null);setAllPending(null);setReadOnly(true);setMessage('');setBusy(false);setPending(null);setForm(null);setSupplierName('');setContact('');setSupplierId('');setDescription('');setCategory('food');setDate(localDate());setAmount('');setPaid('0');setReference('');setNotes('');setPurchaseId('');return()=>{epoch.current++;running.current=false;};},[firebaseUser?.uid,cloudRestaurantId,accountSession.generation,role]);
@@ -44,15 +45,13 @@ export function PurchaseLedgerView(){
    if(action){
     if(!recovered)return;
     journalDb=await getDb();if(stamp!==epoch.current)return;
-    const tx=journalDb.transaction('meta','readwrite');const previous=await tx.store.get(pendingKey);
-    if(previous?.value&&JSON.stringify(previous.value)!==JSON.stringify(action)){await tx.done;setPending(previous.value as PendingAction);throw new Error('Existe un guardado pendiente. Confírmalo primero.');}
-    await tx.store.put({key:pendingKey,value:action});await tx.done;if(stamp!==epoch.current)return;setPending(action);
+    const reservation=await reservePurchaseOperation(journalDb as unknown as PurchaseJournalDb,pendingKey,action);if(stamp!==epoch.current)return;
+    if(!reservation.ok){setPending(reservation.pending as PendingAction);throw new Error('Existe un guardado pendiente. Confírmalo primero.');}
+    setPending(action);
    }
    const clearOwnJournal=async()=>{
     if(!journalDb||!action)return;
-    const tx=journalDb.transaction('meta','readwrite'),row=await tx.store.get(pendingKey);
-    if(JSON.stringify(row?.value)===JSON.stringify(action))await tx.store.delete(pendingKey);
-    await tx.done;
+    await clearPurchaseOperation(journalDb as unknown as PurchaseJournalDb,pendingKey,action);
    };
    const deviceId=await getOrCreateDeviceId(),token=await firebaseUser.getIdToken();
    if(stamp!==epoch.current)return;

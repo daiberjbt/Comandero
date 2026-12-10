@@ -518,7 +518,7 @@ test('purchase routes enforce active owner/delegate sessions and preserve expire
  billing.proExpiresAtMs=Date.now()+3600000;billing.proRevoked=false;
  for(const uid of ['owner','delegate','waiter','ordinary','foreign']){
   const account=getOrCreateRestaurantBilling(store,'acct_'+uid,{ownerUid:uid});
-  account.accountSession={uid,deviceId:'device_'+uid,generation:1,authTimeSec,restaurantId:uid==='foreign'?'other':r,expiresAtMs:Date.now()+3600000,transfers:[]} as NonNullable<typeof account.accountSession>;
+  account.accountSession={uid,deviceId:'device_'+uid,generation:1,authTimeSec,restaurantId:uid==='foreign'?'other':r,issuedAtMs:Date.now()-30000,expiresAtMs:Date.now()+3600000,transfers:[]};
  }
  writeLicensingStore(licensingStorePath,store);
  const empty={suppliers:[],purchases:[],payments:[]};
