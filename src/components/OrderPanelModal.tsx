@@ -24,6 +24,7 @@ import {
   generateLocalId,
   roundCOP,
 } from '../utils/currency';
+import { OrderOfferPreview } from './order/OrderOfferPreview';
 import { CancelOrderItemModal, OrderCustomizationModal } from './order/OrderCustomizationModal';
 
 const OrderProductCard = React.memo<{
@@ -862,6 +863,7 @@ export const OrderPanelModal: React.FC<OrderPanelModalProps> = ({
                     </div>
                   </div>
 
+                  <OrderOfferPreview key={order.id} order={order} disabled={submittingAction}/>
                   {showDiscountBox && (
                     <div className="flex items-center gap-2">
                       <input

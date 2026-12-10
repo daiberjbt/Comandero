@@ -1,3 +1,4 @@
+import { parseAppliedMenuOffer } from '../utils/menuOffers';
 import {
   collection,
   deleteField,
@@ -183,6 +184,7 @@ export function mapFirestoreOrder(data: Record<string, unknown>): OrderRecord {
     items: (data.items || []) as OrderItem[],
     subtotal: Number(data.subtotal || 0),
     discount: Number(data.discount || 0),
+    ...(data.appliedMenuOffer!==undefined?{appliedMenuOffer:parseAppliedMenuOffer(data.appliedMenuOffer)}:{}),
     ...(typeof data.ivaTax === 'number' ? { ivaTax: Number(data.ivaTax) } : {}),
     ...(typeof data.incTax === 'number' ? { incTax: Number(data.incTax) } : {}),
     tax: Number(data.tax || 0),
@@ -1898,6 +1900,7 @@ async function syncSingleOutboxOp(
         const remoteSrcTable = mapFirestoreTable(srcTableSnap.data());
 
         if (
+          !!remoteDst.appliedMenuOffer || !!remoteSrc.appliedMenuOffer ||
           remoteDst.status === 'paid' ||
           remoteDst.status === 'cancelled' ||
           remoteSrc.status === 'paid' ||
@@ -1915,7 +1918,7 @@ async function syncSingleOutboxOp(
               entityId: local.id,
               title: `Conflicto al unir Pedido #${remoteSrc.orderNumber} con #${remoteDst.orderNumber}`,
               description:
-                'Uno de los pedidos involucrados ya fue pagado o cancelado en otro dispositivo.',
+                'Uno de los pedidos ya fue cerrado o tiene una promoción aplicada en otro dispositivo.',
               localSnapshot: local,
               remoteSnapshot: remoteDst,
               createdAtMs: Date.now(),

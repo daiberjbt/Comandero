@@ -904,6 +904,25 @@ export function createServerApp(options?: ServerAppOptions): Express {
     res.status(result.status==='expired'?403:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':'La promoción no aplica a la versión guardada del pedido.'});
   }));
 
+  // Operational offer catalog is read on demand, never through a new listener.
+  routePost('/api/pro/menu-offers/available',safe(async(req,res)=>{
+    const {restaurantId,deviceId,generation}=req.body??{};
+    if([restaurantId,deviceId].some(v=>typeof v!=='string'||!ID_PATTERN.test(v))||!Number.isSafeInteger(generation)||generation<1){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
+    const caller=await authenticateCaller(req,res);if(!caller)return;
+    const uid=caller.user.uid;
+    if(!menuOfferLimiter(uid).allowed){res.status(429).json({ok:false,error:'Demasiadas solicitudes.'});return;}
+    const accountId='acct_'+uid;
+    const session=(await readCommercial({restaurantId:accountId})).store.restaurants[accountId]?.accountSession;
+    if(!session||!Number.isSafeInteger(caller.user.authTimeSec)||session.uid!==uid||session.deviceId!==deviceId||session.generation!==generation||session.authTimeSec!==caller.user.authTimeSec||session.expiresAtMs<=Date.now()||session.restaurantId!==restaurantId){res.status(403).json({ok:false,error:'Sesión no autorizada.'});return;}
+    const member=await fetchMembershipFn(restaurantId,uid,caller.idToken);
+    if(!member||member.status!=='active'||!['admin','cajero','mesero'].includes(member.role)){res.status(403).json({ok:false,error:'Acceso no autorizado.'});return;}
+    menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
+    const billing=(await readCommercial({restaurantId})).store.restaurants[restaurantId];
+    if(!hasLivePro(billing,Date.now())){res.status(403).json({ok:false,error:'Necesitas Plan Pro vigente.'});return;}
+    const records=await menuOfferRepository.list(restaurantId);
+    res.json({ok:true,records:records.filter(r=>r.offer.enabled)});
+  }));
+
   // Legal contact information is intentionally public; configure only business contact details.
   routeGet('/api/legal/profile',safe((_req,res)=>{
     res.json({name:process.env.LEGAL_PROVIDER_NAME||'',id:process.env.LEGAL_PROVIDER_ID||'',address:process.env.LEGAL_PROVIDER_ADDRESS||'',email:process.env.LEGAL_CONTACT_EMAIL||'',phone:process.env.LEGAL_CONTACT_PHONE||''});

@@ -111,3 +111,11 @@ export function freezeMenuOffer(quote:OrderOfferQuote,items:readonly OrderItem[]
 export function canKeepAppliedMenuOffer(applied:AppliedMenuOffer|undefined,items:readonly OrderItem[],discountCop:number):boolean{
  return !applied||(applied.discountCop===discountCop&&offerBasketKey(items)===applied.basketKey);
 }
+
+/** Fail closed on malformed remote promotion metadata instead of silently treating it as manual. */
+export function parseAppliedMenuOffer(raw:unknown):AppliedMenuOffer{
+ if(!raw||typeof raw!=='object')throw new Error('Promoción guardada inválida.');
+ const x=raw as Record<string,unknown>;
+ if(!id(x.offerId)||!integer(x.offerRevision,1,1000000)||typeof x.name!=='string'||!x.name.trim()||x.name.length>100||!integer(x.discountCop,1,500000000)||!integer(x.appliedAtMs,1,8640000000000000)||typeof x.basketKey!=='string'||!x.basketKey.length||x.basketKey.length>50000)throw new Error('Promoción guardada inválida.');
+ return {offerId:x.offerId,offerRevision:x.offerRevision,name:x.name,discountCop:x.discountCop,appliedAtMs:x.appliedAtMs,basketKey:x.basketKey};
+}
