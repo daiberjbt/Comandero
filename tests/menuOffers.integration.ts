@@ -155,5 +155,29 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  assert.ok((await get('_proCheckoutReceipts/'+r+'/orders/ord1')).ok);
  assert.equal((await a.settleCheckoutClaim(winner,winnerSession,{...payment,tip:1})).status,'conflict');
 
+ // A separate promotional table order exercises the complete atomic write set.
+ const tableOrderId='ord_table',tableId='table1';
+ await put('restaurants/'+r+'/orders/'+tableOrderId,{...fullOrder,id:tableOrderId,tableId,orderType:'dine_in'});
+ await put('restaurants/'+r+'/tables/'+tableId,{id:tableId,restaurantId:r,currentOrderId:tableOrderId,status:'pending_payment',guestCount:2,occupiedAt:1,deleted:false,version:1});
+ const tableQuote=await a.quote(r,tableOrderId,'lunch');if(tableQuote.status!=='ok')throw new Error('Missing table quote');
+ const tableOffer=await a.changeOrderOffer(r,tableOrderId,{kind:'apply',quote:tableQuote.quote});if(tableOffer.status!=='ok')throw new Error('Missing table offer');
+ const tableAttempt={...winner,orderId:tableOrderId,orderVersion:tableOffer.version,attemptId:'tableattempt'};
+ assert.equal((await a.acquireCheckoutClaim(tableAttempt,winnerSession)).status,'ok');
+ const tablePayment={tip:0,payments:[{paymentId:'tablepayment',methodId:'cash',amount:tableOffer.totals.total,receivedAmount:tableOffer.totals.total}]};
+ await put('restaurants/'+r+'/tables/'+tableId,{id:tableId,restaurantId:r,currentOrderId:'different',status:'occupied',deleted:false,version:2});
+ assert.equal((await a.settleCheckoutClaim(tableAttempt,winnerSession,tablePayment)).status,'invalid');
+ assert.ok((await get('_proCheckoutClaims/'+r+'/orders/'+tableOrderId)).ok);
+ assert.equal((await get('_proCheckoutReceipts/'+r+'/orders/'+tableOrderId)).status,404);
+ assert.equal((await (await get('restaurants/'+r+'/cashSessions/cash1')).json()).fields.totalSales.integerValue,String(claimApplied.totals.total));
+ await put('restaurants/'+r+'/tables/'+tableId,{id:tableId,restaurantId:r,currentOrderId:tableOrderId,status:'pending_payment',guestCount:2,occupiedAt:1,deleted:false,version:3});
+ const tableSettled=await a.settleCheckoutClaim(tableAttempt,winnerSession,tablePayment);assert.equal(tableSettled.status,'ok');
+ const tableFields=(await (await get('restaurants/'+r+'/tables/'+tableId)).json()).fields;
+ assert.equal(tableFields.status.stringValue,'available');assert.equal(tableFields.currentOrderId,undefined);assert.equal(tableFields.guestCount,undefined);assert.equal(tableFields.occupiedAt,undefined);
+ assert.equal((await (await get('restaurants/'+r+'/orders/'+tableOrderId)).json()).fields.status.stringValue,'paid');
+ assert.equal((await (await get('restaurants/'+r+'/cashSessions/cash1')).json()).fields.totalSales.integerValue,String(claimApplied.totals.total+tableOffer.totals.total));
+ assert.equal((await get('_proCheckoutClaims/'+r+'/orders/'+tableOrderId)).status,404);
+ assert.ok((await get('_proCheckoutReceipts/'+r+'/orders/'+tableOrderId)).ok);
+
+
 
 });
