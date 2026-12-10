@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {applyStockMovement, directMargin, estimateRecipeCost, isLowStock, stockIssueCost, toBaseQuantity} from '../src/utils/inventoryLedger';
+import type {StockBalance,StockMovement,ProductRecipe} from '../src/types/inventory';
+const empty:StockBalance={restaurantId:'rest_a',ingredientId:'meat',quantity:0,inventoryValueCop:0,revision:0};
+const purchase:StockMovement={id:'move_1',restaurantId:'rest_a',ingredientId:'meat',reason:'purchase',quantity:1000,valueCop:20000,occurredAtMs:1700000000000,actorUid:'admin_a',sourceId:'purchase_1'};
+test('quantity conversion is exact and rejects fractional base units',()=>{
+ assert.equal(toBaseQuantity('1,250','kg'),1250);assert.equal(toBaseQuantity('0.125','l'),125);
+ assert.equal(toBaseQuantity('3','unit'),3);
+ for(const value of ['-2','1e3','0','1.5','Infinity'])assert.throws(()=>toBaseQuantity(value,'unit'));
+});
+test('weighted inventory valuation conserves value and rejects duplicate conflicts',()=>{
+ const a=applyStockMovement(empty,purchase);
+ const second={...purchase,id:'move_2',sourceId:'purchase_2',valueCop:30000};
+ const b=applyStockMovement(a,second);
+ assert.equal(b.quantity,2000);assert.equal(b.inventoryValueCop,50000);
+ assert.equal(stockIssueCost(b,150),3750);
+ const issue:StockMovement={...purchase,id:'move_3',sourceId:'order_1',reason:'preparation',quantity:150,valueCop:3750};
+ const c=applyStockMovement(b,issue);
+ assert.equal(c.quantity,1850);assert.equal(c.inventoryValueCop,46250);
+ assert.equal(applyStockMovement(c,issue,issue),c);
+ assert.throws(()=>applyStockMovement(c,{...issue,quantity:151},issue));
+ assert.throws(()=>applyStockMovement(c,{...issue,id:'move_4',valueCop:0}));
+ assert.throws(()=>applyStockMovement(c,{...issue,id:'move_4',quantity:9999}));
+ assert.throws(()=>applyStockMovement(c,{...issue,restaurantId:'rest_b'}));
+ const d=applyStockMovement(c,{...issue,id:'move_5',quantity:1850,valueCop:46250});
+ assert.equal(d.quantity,0);assert.equal(d.inventoryValueCop,0);
+});
+test('recipe cost snapshot and margin use exact inventory quantities',()=>{
+ const a=applyStockMovement(empty,purchase);
+ const recipe:ProductRecipe={restaurantId:'rest_a',productId:'burger',revision:1,lines:[{ingredientId:'meat',quantity:150}]};
+ const balances=new Map([['meat',a]]);
+ assert.deepEqual(estimateRecipeCost(recipe,2,balances),{restaurantId:'rest_a',productId:'burger',recipeRevision:1,portions:2,lines:[{ingredientId:'meat',quantity:300,costCop:6000}],totalCostCop:6000});
+ assert.deepEqual(directMargin(18000,6000),{marginCop:12000,percent:66.67});
+ assert.equal(directMargin(0,1000).percent,null);
+ assert.throws(()=>estimateRecipeCost({...recipe,restaurantId:'rest_b'},1,balances));
+ assert.throws(()=>estimateRecipeCost({...recipe,lines:[...recipe.lines,...recipe.lines]},1,balances));
+ assert.throws(()=>estimateRecipeCost(recipe,100,balances));
+ assert.equal(isLowStock({id:'meat',restaurantId:'rest_a',name:'Carne',unit:'g',minimumQuantity:1000,active:true},a),true);
+});
