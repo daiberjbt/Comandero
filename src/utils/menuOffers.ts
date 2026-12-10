@@ -119,3 +119,10 @@ export function parseAppliedMenuOffer(raw:unknown):AppliedMenuOffer{
  if(!id(x.offerId)||!integer(x.offerRevision,1,1000000)||typeof x.name!=='string'||!x.name.trim()||x.name.length>100||!integer(x.discountCop,1,500000000)||!integer(x.appliedAtMs,1,8640000000000000)||typeof x.basketKey!=='string'||!x.basketKey.length||x.basketKey.length>50000)throw new Error('Promoción guardada inválida.');
  return {offerId:x.offerId,offerRevision:x.offerRevision,name:x.name,discountCop:x.discountCop,appliedAtMs:x.appliedAtMs,basketKey:x.basketKey};
 }
+
+/** Client preflight is advisory; server version and Firestore CAS remain authoritative.
+ * Include failed operations and unresolved conflicts, not just pending successful retries. */
+export function canRequestOrderOfferChange(input:{order:import('../types/models').OrderRecord;restaurantId:string;online:boolean;syncEnabled:boolean;syncing:boolean;sessionActive:boolean;eligible:boolean;role:string;pendingEntityIds:ReadonlySet<string>;conflicts:readonly {entityId:string;entityType:string}[]}):boolean{
+ const {order}=input;
+ return input.online&&input.syncEnabled&&!input.syncing&&input.sessionActive&&input.eligible&&['admin','cajero'].includes(input.role)&&order.restaurantId===input.restaurantId&&order.paidAmount===0&&order.payments.length===0&&!['paid','cancelled'].includes(order.status)&&!input.pendingEntityIds.has(order.id)&&(!order.tableId||!input.pendingEntityIds.has(order.tableId))&&!input.conflicts.some(c=>c.entityId===order.id||(order.tableId&&c.entityId===order.tableId));
+}

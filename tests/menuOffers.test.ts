@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateMenuOffer,isMenuOfferActive,quoteMenuOffer,applyMenuOfferAction,quoteOrderMenuOffer,sameOrderOfferQuote,freezeMenuOffer,canKeepAppliedMenuOffer,offerBasketKey,type MenuOffer} from '../src/utils/menuOffers';
+import {canRequestOrderOfferChange,validateMenuOffer,isMenuOfferActive,quoteMenuOffer,applyMenuOfferAction,quoteOrderMenuOffer,sameOrderOfferQuote,freezeMenuOffer,canKeepAppliedMenuOffer,offerBasketKey,type MenuOffer} from '../src/utils/menuOffers';
 import {calculateOrderTotals} from '../src/utils/currency';
 import type {OrderItem} from '../src/types/models';
 const nowMs=Date.parse('2026-12-10T17:00:00Z');
@@ -74,4 +74,18 @@ test('accepted offer freezes financial basket but allows kitchen progress and no
  assert.equal(canKeepAppliedMenuOffer(applied,items,3999),false);
  assert.equal(offerBasketKey([...items,items[0]]),null);
  assert.equal(canKeepAppliedMenuOffer(undefined,[items[0]],0),true);
+});
+
+test('promotion mutation preflight blocks pending order/table operations and conflicts',()=>{
+ const order={id:'ord1',restaurantId:'r1',tableId:'t1',status:'open',paidAmount:0,payments:[]} as import('../src/types/models').OrderRecord;
+ const state={order,restaurantId:'r1',online:true,syncEnabled:true,syncing:false,sessionActive:true,eligible:true,role:'admin',pendingEntityIds:new Set<string>(),conflicts:[]};
+ assert.equal(canRequestOrderOfferChange(state),true);
+ assert.equal(canRequestOrderOfferChange({...state,role:'mesero'}),false);
+ assert.equal(canRequestOrderOfferChange({...state,syncing:true}),false);
+ assert.equal(canRequestOrderOfferChange({...state,online:false}),false);
+ assert.equal(canRequestOrderOfferChange({...state,restaurantId:'r2'}),false);
+ assert.equal(canRequestOrderOfferChange({...state,pendingEntityIds:new Set(['ord1'])}),false);
+ assert.equal(canRequestOrderOfferChange({...state,pendingEntityIds:new Set(['t1'])}),false);
+ assert.equal(canRequestOrderOfferChange({...state,conflicts:[{entityId:'ord1',entityType:'order'}]}),false);
+ assert.equal(canRequestOrderOfferChange({...state,order:{...order,paidAmount:1}}),false);
 });

@@ -904,6 +904,26 @@ export function createServerApp(options?: ServerAppOptions): Express {
     res.status(result.status==='expired'?403:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':'La promoción no aplica a la versión guardada del pedido.'});
   }));
 
+  // Release gate: never enable before the corresponding rules and client reconciliation are deployed.
+  routePost('/api/pro/menu-offers/change',safe(async(req,res)=>{
+    const {restaurantId,deviceId,generation,orderId,operation}=req.body??{};
+    if(process.env.PRO_MENU_OFFER_MUTATIONS!=='true'){res.status(503).json({ok:false,error:'Aplicación de promociones aún no habilitada.'});return;}
+    if([restaurantId,deviceId,orderId].some(v=>typeof v!=='string'||!ID_PATTERN.test(v))||!Number.isSafeInteger(generation)||generation<1){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
+    const caller=await authenticateCaller(req,res);if(!caller)return;
+    const uid=caller.user.uid;
+    if(!menuOfferLimiter(uid).allowed){res.status(429).json({ok:false,error:'Demasiadas solicitudes.'});return;}
+    const accountId='acct_'+uid;
+    const session=(await readCommercial({restaurantId:accountId})).store.restaurants[accountId]?.accountSession;
+    if(!session||!Number.isSafeInteger(caller.user.authTimeSec)||session.uid!==uid||session.deviceId!==deviceId||session.generation!==generation||session.authTimeSec!==caller.user.authTimeSec||session.expiresAtMs<=Date.now()||session.restaurantId!==restaurantId){res.status(403).json({ok:false,error:'Sesión no autorizada.'});return;}
+    const member=await fetchMembershipFn(restaurantId,uid,caller.idToken);
+    if(!member||member.status!=='active'||!['admin','cajero'].includes(member.role)){res.status(403).json({ok:false,error:'Acceso no autorizado.'});return;}
+    menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
+    if(!operation||!['apply','remove'].includes(operation.kind)){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
+    const result=await menuOfferRepository.changeOrderOffer(restaurantId,orderId,operation);
+    if(result.status==='ok'){res.json({ok:true,version:result.version,totals:result.totals,appliedMenuOffer:result.appliedMenuOffer});return;}
+    res.status(result.status==='expired'?403:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':'La cuenta cambió o no admite la operación. Actualiza antes de continuar.'});
+  }));
+
   // Operational offer catalog is read on demand, never through a new listener.
   routePost('/api/pro/menu-offers/available',safe(async(req,res)=>{
     const {restaurantId,deviceId,generation}=req.body??{};
