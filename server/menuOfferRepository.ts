@@ -3,9 +3,10 @@ import {calculateOrderTotals} from '../src/utils/currency.ts';
 import {applyMenuOfferAction,validateMenuOffer,quoteOrderMenuOffer,sameOrderOfferQuote,freezeMenuOffer,canKeepAppliedMenuOffer,classifyPromotionRecovery,canApplyPromotionAtCheckout,type OrderOfferQuote,type MenuOfferRecord} from '../src/utils/menuOffers.ts';
 import {CommercialUnavailable} from './commercialRepository.ts';
 import type {OrderRecord} from '../src/types/models';
-type Field={stringValue?:string;integerValue?:string;booleanValue?:boolean;doubleValue?:number;arrayValue?:{values?:Field[]};mapValue?:{fields?:Record<string,Field>};nullValue?:null};
+type Field={stringValue?:string;integerValue?:string;booleanValue?:boolean;doubleValue?:number;arrayValue?:{values?:Field[]};mapValue?:{fields?:Record<string,Field>};nullValue?:null;timestampValue?:string};
 type Doc={name:string;updateTime:string;fields?:Record<string,Field>};
 function fieldValue(f:Field):unknown{
+ if(typeof f.timestampValue==='string')return Date.parse(f.timestampValue);
  if(typeof f.stringValue==='string')return f.stringValue;
  if(typeof f.booleanValue==='boolean')return f.booleanValue;
  if(f.integerValue!==undefined)return Number(f.integerValue);
@@ -119,11 +120,11 @@ export function createMenuOfferRepository(project:string,database:string,token:(
     if(order.id!==orderId||order.restaurantId!==r||!Array.isArray(order.items)||!Array.isArray(order.payments))return {status:'invalid' as const};
     const outcome=classifyPromotionRecovery(order,expected,operation);
     if(!outcome)return {status:'invalid' as const};
-    if(outcome!=='fenced')return {status:'ok' as const,outcome,version:order.version};
+    if(outcome!=='fenced')return {status:'ok' as const,outcome,version:order.version,order:{...order,updatedAtMs:Date.parse(doc.updateTime)}};
     if(['paid','cancelled'].includes(order.status))return {status:'invalid' as const};
     const writes=[{update:{name:doc.name,fields:{version:{integerValue:String(expected+1)}}},updateMask:{fieldPaths:['version']},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}],currentDocument:{updateTime:doc.updateTime}}];
     const response=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
-    if(response.ok)return {status:'ok' as const,outcome:'fenced' as const,version:expected+1};
+    if(response.ok){const commit=await response.json();const updatedAtMs=Date.parse(commit.commitTime);if(!Number.isFinite(updatedAtMs))throw new CommercialUnavailable();return {status:'ok' as const,outcome:'fenced' as const,version:expected+1,order:{...order,version:expected+1,updatedAtMs}};}
     const err=await response.json().catch(()=>({}));
     if(!['ABORTED','FAILED_PRECONDITION','ALREADY_EXISTS'].includes(err?.error?.status))throw new CommercialUnavailable();
    }

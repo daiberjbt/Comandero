@@ -981,11 +981,13 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if(!session||!Number.isSafeInteger(caller.user.authTimeSec)||session.uid!==uid||session.deviceId!==deviceId||session.generation!==generation||session.authTimeSec!==caller.user.authTimeSec||session.expiresAtMs<=Date.now()||session.restaurantId!==restaurantId){res.status(403).json({ok:false,error:'Sesión no autorizada.'});return;}
     const member=await fetchMembershipFn(restaurantId,uid,caller.idToken);
     if(!member||member.status!=='active'||!['admin','cajero'].includes(member.role)){res.status(403).json({ok:false,error:'Acceso no autorizado.'});return;}
+    const billing=(await readCommercial({restaurantId})).store.restaurants[restaurantId];
+    if(!hasLivePro(billing,Date.now())&&(member.role!=='admin'||!await isOwner(restaurantId,uid,caller.idToken))){res.status(403).json({ok:false,error:'Solo el propietario puede resolver una operación pendiente sin Plan Pro vigente.'});return;}
     menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
     if(!operation||!['apply','remove'].includes(operation.kind)){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
     if(!verifyPromotionRecoveryPermit(process.env.PRO_MENU_OFFER_RECOVERY_SECRET||'',permit,uid,restaurantId,orderId,operation,Date.now(),true)){res.status(403).json({ok:false,error:'Permiso de recuperación inválido.'});return;}
     const result=await menuOfferRepository.recoverOrderOffer(restaurantId,orderId,operation);
-    if(result.status==='ok'){res.json({ok:true,version:result.version,outcome:result.outcome});return;}
+    if(result.status==='ok'){res.json({ok:true,version:result.version,outcome:result.outcome,order:result.order});return;}
     res.status(409).json({ok:false,error:'No se pudo confirmar el estado de la cuenta. Conserva la operación pendiente.'});
   }));
 

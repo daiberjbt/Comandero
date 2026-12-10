@@ -6,7 +6,7 @@ import {canApplyPromotionAtCheckout,canRequestOrderOfferChange,quoteOrderMenuOff
 import type {OrderRecord} from '../../types/models';
 import {formatCOP} from '../../utils/currency';
 export function OrderOfferPreview({order,disabled}:{order:OrderRecord;disabled:boolean}){
- const {firebaseUser,cloudRestaurantId,accountSession,entitlement,products,isOnline,role,pendingEntityIds,conflicts,effectiveCloudSyncEnabled,syncStatus,changeOrderPromotion,recoverOrderPromotion}=useComandero();
+ const {restaurant,firebaseUser,cloudRestaurantId,accountSession,entitlement,products,isOnline,role,pendingEntityIds,conflicts,effectiveCloudSyncEnabled,syncStatus,changeOrderPromotion,recoverOrderPromotion}=useComandero();
  const [records,setRecords]=useState<MenuOfferRecord[]|null>(null),[quote,setQuote]=useState<OrderOfferQuote|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const [pending,setPending]=useState(false);
  const epoch=useRef(0),running=useRef(false);
@@ -43,7 +43,7 @@ export function OrderOfferPreview({order,disabled}:{order:OrderRecord;disabled:b
   catch(e){if(stamp===epoch.current)setMessage(e instanceof Error?e.message:'No se pudo recuperar.');}
   finally{if(stamp===epoch.current){running.current=false;setBusy(false);}}
  }
- if(pending)return <section className="rounded-xl border border-amber-500 p-2 space-y-2"><p className="text-xs font-semibold">Promoción pendiente de confirmar</p><p className="text-xs">Revisa la cuenta antes de cobrar o modificar productos.</p><button type="button" disabled={busy||!isOnline||!effectiveCloudSyncEnabled||!['admin','cajero'].includes(role)} onClick={()=>void recover()} className="rounded-lg border px-3 py-2 text-xs disabled:opacity-50">{busy?'Verificando…':'Recuperar cuenta'}</button>{message&&<p role="status" className="text-xs">{message}</p>}</section>;
+ if(pending)return <section className="rounded-xl border border-amber-500 p-2 space-y-2"><p className="text-xs font-semibold">Promoción pendiente de confirmar</p><p className="text-xs">Revisa la cuenta antes de cobrar o modificar productos.</p><button type="button" disabled={busy||!isOnline||(!effectiveCloudSyncEnabled&&restaurant.ownerId!==firebaseUser?.uid)||accountSession.mode!=='active'||!['admin','cajero'].includes(role)} onClick={()=>void recover()} className="rounded-lg border px-3 py-2 text-xs disabled:opacity-50">{busy?'Verificando…':'Recuperar cuenta'}</button>{message&&<p role="status" className="text-xs">{message}</p>}</section>;
  if(order.appliedMenuOffer)return <section className="space-y-2"><p className="text-xs text-emerald-700 dark:text-emerald-400">Promoción: {order.appliedMenuOffer.name} · −{formatCOP(order.appliedMenuOffer.discountCop)}</p>{canChange&&<button type="button" disabled={busy} onClick={()=>void change({kind:'remove',expectedVersion:order.version})} className="rounded-lg border px-3 py-2 text-xs">Retirar promoción</button>}{message&&<p role="status" className="text-xs">{message}</p>}</section>;
  if(!eligible||!['admin','cajero','mesero'].includes(role)||order.discount!==0||order.paidAmount!==0)return null;
  return <section className="rounded-xl border border-[#E7DFD1] dark:border-[#35302A] p-2 space-y-2"><button type="button" disabled={!allowed||busy} onClick={()=>void request()} className="flex items-center gap-2 font-semibold text-xs disabled:opacity-50"><Tag className="w-4 h-4 text-[#D99B16]"/>{busy?'Consultando…':'Consultar promociones · Pro'}</button>
