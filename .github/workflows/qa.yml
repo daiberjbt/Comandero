@@ -59,6 +59,7 @@ jobs:
           PID=$!
           trap 'kill "$PID" || true' EXIT
           for i in $(seq 1 15); do curl -fsS http://127.0.0.1:18765/ >/dev/null && break; sleep 1; done
-          google-chrome --headless --no-sandbox --disable-dev-shm-usage --user-data-dir=/tmp/purchase-journal-chrome --virtual-time-budget=15000 --dump-dom http://127.0.0.1:18765/ >/tmp/purchase-journal-result.html
-          cat /tmp/purchase-journal-result.html
-          grep -q '<body>PASS</body>' /tmp/purchase-journal-result.html
+          google-chrome --headless --no-sandbox --disable-dev-shm-usage --disable-background-networking --user-data-dir=/tmp/purchase-journal-chrome --remote-debugging-address=127.0.0.1 --remote-debugging-port=19222 about:blank >/tmp/purchase-chrome.log 2>&1 &
+          CHROME_PID=$!
+          trap 'kill "$CHROME_PID" "$PID" 2>/dev/null || true' EXIT
+          node scripts/checkPurchaseBrowser.mjs
