@@ -143,6 +143,37 @@ export function createMenuOfferRepository(project:string,database:string,token:(
    return {status:'conflict' as const};
   },
 
+  // Owner-only inspection, also after Pro expiry. No writes and no automatic
+  // release: an absent receipt cannot prove physical money was not received.
+  async inspectCheckoutRecovery(r:string,orderId:string,uid:string,session:{deviceId:string;generation:number;authTimeSec:number}){
+   if(![r,orderId,uid,session.deviceId].every(validId)||![session.generation,session.authTimeSec].every(v=>Number.isSafeInteger(v)&&v>0))return {status:'invalid' as const};
+   const [config,account,member,billing]=await Promise.all([read('restaurants/'+r),read('_platformCommercialV2/config/restaurants/acct_'+uid),read('restaurants/'+r+'/members/'+uid),read('_platformCommercialV2/config/restaurants/'+r)]);
+   let active:any;try{active=JSON.parse(account?.fields?.payload?.stringValue??'null')?.accountSession;}catch{throw new CommercialUnavailable();}
+   if(!config||config.fields?.ownerId?.stringValue!==uid||!member||member.fields?.status?.stringValue!=='active'||member.fields?.role?.stringValue!=='admin'||!billing||!active||active.uid!==uid||active.restaurantId!==r||active.deviceId!==session.deviceId||active.generation!==session.generation||active.authTimeSec!==session.authTimeSec||!Number.isSafeInteger(active.expiresAtMs)||active.expiresAtMs<=Date.now())return {status:'forbidden' as const};
+   // Read receipt after the claim. A concurrent settlement may otherwise make
+   // both appear missing. An ambiguous inspection never authorizes a new payment.
+   const claimDoc=await read('_proCheckoutClaims/'+r+'/orders/'+orderId);
+   const receiptDoc=await read('_proCheckoutReceipts/'+r+'/orders/'+orderId);
+   const orderDoc=await read('restaurants/'+r+'/orders/'+orderId);
+   if(!orderDoc)return {status:'invalid' as const};
+   const order=unpack(orderDoc.fields) as unknown as OrderRecord;
+   if(order.id!==orderId||order.restaurantId!==r||!Number.isSafeInteger(order.version)||!Number.isSafeInteger(order.paidAmount)||!Number.isSafeInteger(order.total))return {status:'invalid' as const};
+   const receipt=receiptDoc?unpack(receiptDoc.fields):null;
+   if(receipt){
+    if(receipt.restaurantId!==r||receipt.orderId!==orderId||!validId(receipt.attemptId)||!Number.isSafeInteger(receipt.settledVersion)||receipt.settledVersion!==order.version||order.status!=='paid'||receipt.paidAmount!==order.paidAmount||order.paidAmount!==order.total||!Array.isArray(receipt.paymentIds)||!Array.isArray(order.payments)||!receipt.paymentIds.every(id=>validId(id)&&order.payments.some(p=>p.paymentId===id)))return {status:'conflict' as const};
+    return {status:'ok' as const,outcome:'settled' as const,attemptId:receipt.attemptId,orderVersion:order.version,paidAmount:order.paidAmount,paymentIds:receipt.paymentIds};
+   }
+   if(claimDoc){
+    const claim=unpack(claimDoc.fields) as unknown as PromotionalCheckoutClaim;
+    if(claim.restaurantId!==r||claim.orderId!==orderId||!validId(claim.attemptId)||!validId(claim.cashSessionId)||!validId(claim.uid)||!Number.isSafeInteger(claim.createdAtMs)||claim.orderVersion!==order.version||!order.appliedMenuOffer||!['open','delivered'].includes(order.status))return {status:'conflict' as const};
+    const lock=await read('_proCheckoutClaims/'+r+'/cashLocks/'+claim.cashSessionId);
+    const ids=lock?unpack(lock.fields).orderIds:null;
+    if(!Array.isArray(ids)||!ids.includes(orderId))return {status:'conflict' as const};
+    return {status:'ok' as const,outcome:'pending_review' as const,attemptId:claim.attemptId,orderVersion:order.version,cashSessionId:claim.cashSessionId,claimedBy:claim.uid,createdAtMs:claim.createdAtMs,paidAmount:order.paidAmount,total:order.total};
+   }
+   return {status:'ok' as const,outcome:'unconfirmed' as const,orderVersion:order.version,paidAmount:order.paidAmount};
+  },
+
   // Advisory quote only. Reads canonical Firestore data, never client-supplied prices.
   async quote(r:string,orderId:string,offerId:string){
    if(!validId(orderId)||!validId(offerId))return {status:'invalid' as const};
