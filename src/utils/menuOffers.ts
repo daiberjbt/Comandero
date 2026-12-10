@@ -70,3 +70,17 @@ export function applyMenuOfferAction(records:readonly MenuOfferRecord[],raw:unkn
  const next={offer,revision:x.expectedRevision+1};
  return {records:old?records.map(r=>r.offer.id===offer.id?next:r):[...records,next],duplicate:false};
 }
+
+/** Bound a quote to a specific unpaid order version; the server must recompute before commit. */
+export type OrderOfferQuote=OfferQuote&{orderId:string;orderVersion:number;offerRevision:number};
+export function quoteOrderMenuOffer(input:{record:MenuOfferRecord;order:import('../types/models').OrderRecord;restaurantId:string;nowMs:number;proExpiresAtMs:number|null;proVerified:boolean;availableProductIds:ReadonlySet<string>}):OrderOfferQuote|null{
+ const {record,order,restaurantId,nowMs,proExpiresAtMs,proVerified,availableProductIds}=input;
+ if(!id(restaurantId)||order.restaurantId!==restaurantId||!id(order.id)||!integer(order.version,1,Number.MAX_SAFE_INTEGER)||!['open','pending','preparing','ready','delivered'].includes(order.status)||!Array.isArray(order.payments)||order.payments.length!==0||!integer(record.revision,1,1000000))return null;
+ const offer=validateMenuOffer(record.offer);
+ if(!offer||offer.requirements.some(r=>!availableProductIds.has(r.productId)))return null;
+ const quote=quoteMenuOffer({offer,items:order.items,nowMs,proExpiresAtMs,proVerified,existingDiscountCop:order.discount,paidAmountCop:order.paidAmount});
+ return quote?{...quote,orderId:order.id,orderVersion:order.version,offerRevision:record.revision}:null;
+}
+export function sameOrderOfferQuote(expected:OrderOfferQuote,actual:OrderOfferQuote|null):boolean{
+ return !!actual&&expected.orderId===actual.orderId&&expected.orderVersion===actual.orderVersion&&expected.offerId===actual.offerId&&expected.offerRevision===actual.offerRevision&&expected.discountCop===actual.discountCop&&expected.matchedBaseCop===actual.matchedBaseCop&&expected.groups===actual.groups&&expected.name===actual.name;
+}

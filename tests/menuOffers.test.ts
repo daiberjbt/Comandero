@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateMenuOffer,isMenuOfferActive,quoteMenuOffer,applyMenuOfferAction,type MenuOffer} from '../src/utils/menuOffers';
+import {validateMenuOffer,isMenuOfferActive,quoteMenuOffer,applyMenuOfferAction,quoteOrderMenuOffer,sameOrderOfferQuote,type MenuOffer} from '../src/utils/menuOffers';
 import {calculateOrderTotals} from '../src/utils/currency';
 import type {OrderItem} from '../src/types/models';
 const nowMs=Date.parse('2026-12-10T17:00:00Z');
@@ -44,4 +44,19 @@ test('offer revision prevents concurrent overwrite and handles identical retries
  const b=applyMenuOfferAction(a.records,next)!;assert.equal(b.records[0].revision,2);assert.equal(b.records[0].offer.enabled,false);
  assert.equal(applyMenuOfferAction(b.records,first),null);
  assert.equal(applyMenuOfferAction(b.records,next)?.duplicate,true);
+});
+
+test('order quote binds tenant, version, offer revision, product availability and payment state',()=>{
+ const order:import('../src/types/models').OrderRecord={id:'ord1',restaurantId:'r1',orderNumber:1,orderType:'dine_in',status:'open',items,subtotal:40000,discount:0,tax:0,tip:0,total:40000,paidAmount:0,payments:[],waiterId:'w',waiterName:'Mesero',openedAtMs:nowMs,updatedAtMs:nowMs,version:3};
+ const context={record:{offer,revision:1},order,restaurantId:'r1',nowMs,proExpiresAtMs:nowMs+3600000,proVerified:true,availableProductIds:new Set(['burger','drink'])};
+ const quote=quoteOrderMenuOffer(context)!;assert.equal(quote.discountCop,4000);assert.equal(quote.orderVersion,3);
+ assert.ok(sameOrderOfferQuote(quote,quoteOrderMenuOffer(context)));
+ assert.equal(sameOrderOfferQuote(quote,quoteOrderMenuOffer({...context,order:{...order,version:4}})),false);
+ assert.equal(sameOrderOfferQuote(quote,quoteOrderMenuOffer({...context,record:{offer,revision:2}})),false);
+ assert.equal(quoteOrderMenuOffer({...context,restaurantId:'other'}),null);
+ assert.equal(quoteOrderMenuOffer({...context,availableProductIds:new Set(['burger'])}),null);
+ assert.equal(quoteOrderMenuOffer({...context,order:{...order,status:'paid'}}),null);
+ assert.equal(quoteOrderMenuOffer({...context,order:{...order,paidAmount:1}}),null);
+ assert.equal(quoteOrderMenuOffer({...context,order:{...order,items:[items[0]],version:4}}),null);
+ assert.equal(quoteOrderMenuOffer({...context,nowMs:nowMs+3600000}),null);
 });
