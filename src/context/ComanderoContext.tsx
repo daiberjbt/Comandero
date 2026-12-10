@@ -2492,6 +2492,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
 
         const res = await commitLocalMutation({
+          ...(existing.appliedMenuOffer?{expectedPromotionPaymentVersion:existing.version}:{}),
           orders: [updatedOrder],
           ...(updatedSession ? { cashSessions: [updatedSession] } : {}),
           ...(freedTable ? { tables: [freedTable] } : {}),
@@ -2527,6 +2528,14 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ...(freedTable ? { tables: [freedTable] } : {}),
           ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
         });
+        if(existing.appliedMenuOffer&&effectiveCloudSyncEnabled){
+          await syncNow();
+          const persisted=await (await getDb()).get('orders',orderId);
+          const pending=await getOutboxForTenant(existing.restaurantId,activeUid);
+          const issues=await (await getDb()).getAllFromIndex('conflicts','by-tenant',activeTenantKey);
+          if(!persisted||persisted.restaurantId!==existing.restaurantId||pending.some(op=>op.entityId===orderId||op.meta?.relatedOrderId===orderId)||issues.some(issue=>issue.entityId===orderId||issue.entityId===existing.tableId||issue.entityId===activeCashSession?.id)||!stamped.every(p=>persisted.payments.some(saved=>saved.paymentId===p.paymentId)))throw new Error('El pago quedó pendiente de confirmación. No recibas ni registres el dinero nuevamente; revisa la cuenta y los conflictos de sincronización.');
+          return persisted;
+        }
         return updatedOrder;
       }),
     [
@@ -2546,7 +2555,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       activeUid,
       activeTenantKey,
       applyLocalDelta,
-      effectiveCloudSyncEnabled,isOnline,pendingEntityIds,conflicts,entitlement.proSyncActive,
+      effectiveCloudSyncEnabled,isOnline,pendingEntityIds,conflicts,entitlement.proSyncActive,syncNow,
     ]
   );
 

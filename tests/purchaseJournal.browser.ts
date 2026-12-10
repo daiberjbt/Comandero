@@ -46,6 +46,10 @@ async function run(){
  assert(!(await local.get('meta',promotionJournalKey(restaurantId,orderId))),'confirmed journal not cleared');
  await commitLocalMutation({orders:[{...remote,version:3}]});
  assert((await local.get('orders',orderId))?.version===3,'normal editing did not resume');
+ const promotional={...remote,version:4,appliedMenuOffer:{offerId:'offer1',offerRevision:1,name:'QA',discountCop:1000,appliedAtMs:1,basketKey:'[]'}};
+ await local.put('orders',promotional);
+ const competing=await Promise.allSettled([commitLocalMutation({orders:[{...promotional,version:5}],expectedPromotionPaymentVersion:4}),commitLocalMutation({orders:[{...promotional,version:5}],expectedPromotionPaymentVersion:4})]);
+ assert(competing.filter(r=>r.status==='fulfilled').length===1,'two local payment versions accepted');
  local.close();document.body.textContent='PASS';
 }
 run().catch(e=>{document.body.textContent='FAIL: '+String(e);});

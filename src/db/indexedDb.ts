@@ -426,6 +426,7 @@ export async function ensureSeededAndLoad(
 }
 
 export interface AtomicMutationParams {
+  expectedPromotionPaymentVersion?: number;
   remoteAcknowledgement?: boolean;
   restaurant?: RestaurantConfig;
   tables?: TableNode[];
@@ -458,6 +459,13 @@ export async function commitLocalMutation(params: AtomicMutationParams): Promise
     if((await tx.objectStore('meta').get(promotionJournalKey(order.restaurantId,order.id)))?.value&&!params.remoteAcknowledgement){
       await tx.done;
       throw new Error('Hay una promoción sin confirmar. Recupera la cuenta antes de modificarla.');
+    }
+  }
+  // Prevent two tabs from recording a promotional payment against the same local version.
+  if(params.expectedPromotionPaymentVersion!==undefined){
+    const order=params.orders?.[0],current=order?await tx.objectStore('orders').get(order.id):undefined;
+    if(!order||params.orders?.length!==1||!current||current.restaurantId!==order.restaurantId||current.version!==params.expectedPromotionPaymentVersion||!current.appliedMenuOffer||JSON.stringify(current.appliedMenuOffer)!==JSON.stringify(order.appliedMenuOffer)||['paid','cancelled'].includes(current.status)){
+      await tx.done;throw new Error('La cuenta promocional cambió en este dispositivo. Verifica el saldo antes de cobrar.');
     }
   }
   // Queue-only operations must not bypass the order journal guard.
