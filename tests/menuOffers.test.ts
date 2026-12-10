@@ -117,4 +117,8 @@ test('recovery permit binds user, tenant, order, operation and expiry',async()=>
  assert.equal(verify(),true);assert.equal(verify(permit,'u2'),false);assert.equal(verify(permit,'u1','r2'),false);assert.equal(verify(permit,'u1','r1','o2'),false);assert.equal(verify(permit,'u1','r1','o1',{...op,expectedVersion:5}),false);
  assert.equal(verify(permit+'x'),false);assert.equal(verify(permit,'u1','r1','o1',op,nowMs+31*86400000),false);
  assert.equal(verifyPromotionRecoveryPermit('',permit,'u1','r1','o1',op,nowMs),false);
+ assert.equal(verifyPromotionRecoveryPermit(secret,permit,'u1','r1','o1',op,nowMs+31*86400000,true),true);
+ assert.equal(verifyPromotionRecoveryPermit(secret,permit,'u2','r1','o1',op,nowMs+31*86400000,true),false);
+ assert.equal(verifyPromotionRecoveryPermit(secret,permit,'u1','r1','o1',{...op,expectedVersion:5},nowMs+31*86400000,true),false);
+ assert.equal(verifyPromotionRecoveryPermit(secret,permit,'u1','r1','o1',op,nowMs-1,true),false);
 });

@@ -76,4 +76,12 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  const found=await b.recoverOrderOffer(r,'ord1',{kind:'apply',quote:fresh.quote});
  assert.equal(found.status,'ok');if(found.status==='ok')assert.equal(found.outcome,'applied');
  assert.equal((await b.recoverOrderOffer(other,'ord1',{kind:'apply',quote:fresh.quote})).status,'invalid');
+
+ // Removal permits must be based on an actual unpaid promotional order.
+ assert.equal(await a.canAuthorizeRemoval(r,'ord1',fresh.quote.orderVersion+1),true);
+ assert.equal(await a.canAuthorizeRemoval(r,'ord1',fresh.quote.orderVersion),false);
+ assert.equal(await a.canAuthorizeRemoval(other,'ord1',fresh.quote.orderVersion+1),false);
+ const removedAgain=await a.changeOrderOffer(r,'ord1',{kind:'remove',expectedVersion:fresh.quote.orderVersion+1});
+ assert.equal(removedAgain.status,'ok');
+ assert.equal(await a.canAuthorizeRemoval(r,'ord1',fresh.quote.orderVersion+2),false);
 });

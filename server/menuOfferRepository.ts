@@ -101,6 +101,13 @@ export function createMenuOfferRepository(project:string,database:string,token:(
   },
   // Fence a possibly still-running mutation by advancing its original order version.
   // If a concurrent commit wins, re-read instead of declaring the operation absent.
+  async canAuthorizeRemoval(r:string,orderId:string,expectedVersion:number){
+   if(!validId(r)||!validId(orderId)||!Number.isSafeInteger(expectedVersion)||expectedVersion<1||expectedVersion>=Number.MAX_SAFE_INTEGER)return false;
+   const doc=await read('restaurants/'+r+'/orders/'+orderId);
+   if(!doc)return false;
+   const order=unpack(doc.fields) as unknown as OrderRecord;
+   return order.id===orderId&&order.restaurantId===r&&order.version===expectedVersion&&['open','pending','preparing','ready','delivered'].includes(order.status)&&order.paidAmount===0&&Array.isArray(order.payments)&&order.payments.length===0&&Array.isArray(order.items)&&!!order.appliedMenuOffer&&canKeepAppliedMenuOffer(order.appliedMenuOffer,order.items,order.discount);
+  },
   async recoverOrderOffer(r:string,orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number}){
    if(!validId(r)||!validId(orderId)||!operation||!['apply','remove'].includes(operation.kind))return {status:'invalid' as const};
    const expected=operation.kind==='apply'?operation.quote?.orderVersion:operation.expectedVersion;
@@ -151,7 +158,7 @@ export function issuePromotionRecoveryPermit(secret:string,uid:string,restaurant
  const payload=Buffer.from(JSON.stringify({uid,restaurantId,orderId,operation,issuedAt:now})).toString('base64url');
  return payload+'.'+createHmac('sha256',secret).update(payload).digest('base64url');
 }
-export function verifyPromotionRecoveryPermit(secret:string,permit:unknown,uid:string,restaurantId:string,orderId:string,operation:unknown,now=Date.now()):boolean{
+export function verifyPromotionRecoveryPermit(secret:string,permit:unknown,uid:string,restaurantId:string,orderId:string,operation:unknown,now=Date.now(),recoveryOnly=false):boolean{
  if(secret.length<32||typeof permit!=='string'||permit.length>12000)return false;
  try{
   const parts=permit.split('.');if(parts.length!==2)return false;
@@ -159,6 +166,6 @@ export function verifyPromotionRecoveryPermit(secret:string,permit:unknown,uid:s
   const actual=Buffer.from(signature,'base64url'),expected=createHmac('sha256',secret).update(payload).digest();
   if(actual.length!==expected.length||!timingSafeEqual(actual,expected))return false;
   const p=JSON.parse(Buffer.from(payload,'base64url').toString('utf8'));
-  return p.uid===uid&&p.restaurantId===restaurantId&&p.orderId===orderId&&JSON.stringify(p.operation)===JSON.stringify(operation)&&Number.isSafeInteger(p.issuedAt)&&p.issuedAt<=now&&now-p.issuedAt<=30*86400000;
+  return p.uid===uid&&p.restaurantId===restaurantId&&p.orderId===orderId&&JSON.stringify(p.operation)===JSON.stringify(operation)&&Number.isSafeInteger(p.issuedAt)&&p.issuedAt<=now&&(recoveryOnly||now-p.issuedAt<=30*86400000);
  }catch{return false;}
 }

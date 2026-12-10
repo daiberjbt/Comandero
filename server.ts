@@ -924,7 +924,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if(operation.kind==='apply'){
       const result=await menuOfferRepository.quote(restaurantId,orderId,operation.quote?.offerId);
       if(result.status!=='ok'||JSON.stringify(result.quote)!==JSON.stringify(operation.quote)){res.status(409).json({ok:false,error:'La cotización cambió.'});return;}
-    }else if(!Number.isSafeInteger(operation.expectedVersion)||operation.expectedVersion<1){res.status(400).json({ok:false,error:'Versión inválida.'});return;}
+    }else if(!await menuOfferRepository.canAuthorizeRemoval(restaurantId,orderId,operation.expectedVersion)){res.status(409).json({ok:false,error:'La cuenta cambió o no tiene una promoción que pueda retirarse.'});return;}
     const secret=process.env.PRO_MENU_OFFER_RECOVERY_SECRET||'';
     if(secret.length<32){res.status(503).json({ok:false,error:'Recuperación de promociones no configurada.'});return;}
     res.json({ok:true,permit:issuePromotionRecoveryPermit(secret,uid,restaurantId,orderId,operation)});
@@ -965,7 +965,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if(!member||member.status!=='active'||!['admin','cajero'].includes(member.role)){res.status(403).json({ok:false,error:'Acceso no autorizado.'});return;}
     menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
     if(!operation||!['apply','remove'].includes(operation.kind)){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
-    if(!verifyPromotionRecoveryPermit(process.env.PRO_MENU_OFFER_RECOVERY_SECRET||'',permit,uid,restaurantId,orderId,operation)){res.status(403).json({ok:false,error:'Permiso de recuperación inválido.'});return;}
+    if(!verifyPromotionRecoveryPermit(process.env.PRO_MENU_OFFER_RECOVERY_SECRET||'',permit,uid,restaurantId,orderId,operation,Date.now(),true)){res.status(403).json({ok:false,error:'Permiso de recuperación inválido.'});return;}
     const result=await menuOfferRepository.recoverOrderOffer(restaurantId,orderId,operation);
     if(result.status==='ok'){res.json({ok:true,version:result.version,outcome:result.outcome});return;}
     res.status(409).json({ok:false,error:'No se pudo confirmar el estado de la cuenta. Conserva la operación pendiente.'});
