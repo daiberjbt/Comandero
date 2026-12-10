@@ -1,4 +1,4 @@
-import {readCheckoutAttempt,readCheckoutSettlement,readCheckoutRelease} from '../db/indexedDb';
+import {readCheckoutAttempt,readCheckoutSettlement,readCheckoutRelease,readCheckoutRecovery,type CheckoutSettlementPayment} from '../db/indexedDb';
 import type {CheckoutClaim,CheckoutRecoveryInspection} from '../services/checkoutClaimClient';
 import {promotionalPaymentTotals} from '../utils/menuOffers';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -30,7 +30,7 @@ export const CheckoutModal: React.FC<{
     pendingEntityIds,
     conflicts,
     recordOrderPayment,
-    authorizePromotionalCheckout,settlePromotionalCheckout,inspectPromotionalCheckout,releasePromotionalCheckout,firebaseUser,role,
+    authorizePromotionalCheckout,settlePromotionalCheckout,inspectPromotionalCheckout,releasePromotionalCheckout,reconcilePromotionalCheckout,firebaseUser,role,
   } = useComandero();
   const order = orders.find((o) => o.id === orderId);
 
@@ -54,6 +54,12 @@ export const CheckoutModal: React.FC<{
   const [noMoneyReceived,setNoMoneyReceived]=useState(false);
   const [releasePending,setReleasePending]=useState(false);
   const [releaseMessage,setReleaseMessage]=useState('');
+  const [recoveryReason,setRecoveryReason]=useState('');
+  const [moneyReceived,setMoneyReceived]=useState(false);
+  const [recoveryPending,setRecoveryPending]=useState(false);
+  const [originalPayment,setOriginalPayment]=useState<{tip:number;payments:CheckoutSettlementPayment[]}|null>(null);
+  const [recoveryTip,setRecoveryTip]=useState<number>(0);
+  const [recoveryPayments,setRecoveryPayments]=useState<CheckoutSettlementPayment[]>([]);
   const [pendingReview,setPendingReview]=useState(true);
   const [receivedConfirmed,setReceivedConfirmed]=useState(false);
   const busyRef=useRef(false);
@@ -61,10 +67,10 @@ export const CheckoutModal: React.FC<{
   const modalScope=JSON.stringify([firebaseUser?.uid,order?.restaurantId,orderId]);
   modalScopeRef.current=modalScope;
   useEffect(()=>{
-    let active=true;setInspection(null);setReleaseReason('');setNoMoneyReceived(false);setReleasePending(false);setReleaseMessage('');setClaim(null);setReceivedConfirmed(false);setPendingReview(true);
+    let active=true;setInspection(null);setRecoveryReason('');setMoneyReceived(false);setRecoveryPending(false);setOriginalPayment(null);setRecoveryTip(0);setRecoveryPayments([]);setReleaseReason('');setNoMoneyReceived(false);setReleasePending(false);setReleaseMessage('');setClaim(null);setReceivedConfirmed(false);setPendingReview(true);
     if(!order?.appliedMenuOffer){setPendingReview(false);return;}
     if(!firebaseUser||!orderId)return;
-    Promise.all([readCheckoutAttempt(firebaseUser.uid,order.restaurantId,orderId),readCheckoutSettlement(firebaseUser.uid,order.restaurantId,orderId),readCheckoutRelease(firebaseUser.uid,order.restaurantId,orderId)]).then(([attempt,settlement,release])=>{if(active){setPendingReview(!!attempt||!!settlement||!!release);if(release){setInspection(release.inspection);setReleaseReason(release.reason);setNoMoneyReceived(true);setReleasePending(true);}}}).catch(()=>{if(active)setPendingReview(true);});
+    Promise.all([readCheckoutAttempt(firebaseUser.uid,order.restaurantId,orderId),readCheckoutSettlement(firebaseUser.uid,order.restaurantId,orderId),readCheckoutRelease(firebaseUser.uid,order.restaurantId,orderId),readCheckoutRecovery(firebaseUser.uid,order.restaurantId,orderId)]).then(([attempt,settlement,release,recovery])=>{if(active){setPendingReview(!!attempt||!!settlement||!!release||!!recovery);if(settlement)setOriginalPayment({tip:settlement.tip,payments:settlement.payments});if(release){setInspection(release.inspection);setReleaseReason(release.reason);setNoMoneyReceived(true);setReleasePending(true);}if(recovery){setInspection(recovery.inspection);setRecoveryReason(recovery.reason);setMoneyReceived(true);setRecoveryPending(true);setOriginalPayment({tip:recovery.tip,payments:recovery.payments});}}}).catch(()=>{if(active)setPendingReview(true);});
     return()=>{active=false;};
   },[modalScope,!!order?.appliedMenuOffer]);
   const syncedSnapshotKeyRef = useRef<string>('');
@@ -208,21 +214,35 @@ export const CheckoutModal: React.FC<{
 
   const canInspect=securePromotion&&role==='admin'&&!!firebaseUser&&restaurant.ownerId===firebaseUser.uid&&isOnline;
   const handleInspect=async()=>{
-    if(!canInspect||busyRef.current||submitting||releasePending)return;
+    if(!canInspect||busyRef.current||submitting||releasePending||recoveryPending)return;
     const scope=modalScope;busyRef.current=true;setSubmitting(true);setErrorMsg('');setInspection(null);setPendingReview(true);
-    try{const result=await inspectPromotionalCheckout(order.id);if(modalScopeRef.current===scope)setInspection(result);}
+    try{const result=await inspectPromotionalCheckout(order.id);const saved=await readCheckoutSettlement(firebaseUser!.uid,order.restaurantId,order.id);if(modalScopeRef.current===scope){setInspection(result);setOriginalPayment(saved?{tip:saved.tip,payments:saved.payments}:null);setRecoveryPayments([]);setRecoveryTip(0);setMoneyReceived(false);setNoMoneyReceived(false);}}
     catch(err){if(modalScopeRef.current===scope)setErrorMsg(err instanceof Error?err.message:'No se pudo revisar el cobro.');}
     finally{busyRef.current=false;if(modalScopeRef.current===scope)setSubmitting(false);}
   };
 
   const handleRelease=async()=>{
-    if(!canInspect||busyRef.current||submitting||inspection?.outcome!=='pending_review'||!noMoneyReceived||releaseReason.trim().length<10||releaseReason.trim().length>500)return;
+    if(!canInspect||busyRef.current||submitting||recoveryPending||originalPayment||moneyReceived||inspection?.outcome!=='pending_review'||!noMoneyReceived||releaseReason.trim().length<10||releaseReason.trim().length>500)return;
     const scope=modalScope;busyRef.current=true;setSubmitting(true);setErrorMsg('');setReleaseMessage('');setPendingReview(true);
     try{
       await releasePromotionalCheckout(order.id,inspection,releaseReason,true);
       if(modalScopeRef.current===scope){setClaim(null);setInspection(null);setReceivedConfirmed(false);setNoMoneyReceived(false);setReleaseReason('');setReleasePending(false);setPendingReview(false);setReleaseMessage('Reserva liberada y conciliada. No se registraron ingresos.');}
     }catch(err){
       if(modalScopeRef.current===scope){setErrorMsg(err instanceof Error?err.message:'No se confirmó la liberación.');try{const pending=await readCheckoutRelease(firebaseUser!.uid,order.restaurantId,order.id);if(modalScopeRef.current===scope&&pending){setInspection(pending.inspection);setReleaseReason(pending.reason);setReleasePending(true);}}catch{if(modalScopeRef.current===scope)setReleasePending(true);}}
+    }finally{busyRef.current=false;if(modalScopeRef.current===scope)setSubmitting(false);}
+  };
+
+  const recoveryPayment=originalPayment??{tip:recoveryTip,payments:recoveryPayments};
+  const recoveryTotal=inspection?.outcome==='pending_review'?promotionalPaymentTotals(order,recoveryPayment.tip).total-inspection.paidAmount:0;
+  const recoveryValid=recoveryPayment.payments.length>0&&recoveryPayment.payments.length<=20&&recoveryTotal>0&&recoveryPayment.payments.reduce((sum,p)=>sum+p.amount,0)===recoveryTotal&&recoveryPayment.payments.every(p=>Number.isSafeInteger(p.amount)&&p.amount>0&&Number.isSafeInteger(p.receivedAmount)&&p.receivedAmount>=p.amount&&!!enabledMethods.find(m=>m.id===p.methodId&&(m.isCash||p.receivedAmount===p.amount)));
+  const handleRecover=async()=>{
+    if(!canInspect||busyRef.current||submitting||releasePending||noMoneyReceived||inspection?.outcome!=='pending_review'||!moneyReceived||!recoveryValid||recoveryReason.trim().length<10||recoveryReason.trim().length>500)return;
+    const scope=modalScope;busyRef.current=true;setSubmitting(true);setErrorMsg('');setPendingReview(true);
+    try{
+      const updated=await reconcilePromotionalCheckout(order.id,inspection,recoveryReason,recoveryPayment,true);
+      if(modalScopeRef.current===scope){setPaidSuccessOrder(updated);setRecoveryPending(false);}
+    }catch(err){
+      if(modalScopeRef.current===scope){setErrorMsg(err instanceof Error?err.message:'No se confirmó la recuperación.');try{const pending=await readCheckoutRecovery(firebaseUser!.uid,order.restaurantId,order.id);if(modalScopeRef.current===scope&&pending){setInspection(pending.inspection);setRecoveryReason(pending.reason);setOriginalPayment({tip:pending.tip,payments:pending.payments});setRecoveryPending(true);}}catch{if(modalScopeRef.current===scope)setRecoveryPending(true);}}
     }finally{busyRef.current=false;if(modalScopeRef.current===scope)setSubmitting(false);}
   };
 
@@ -380,17 +400,36 @@ export const CheckoutModal: React.FC<{
               {securePromotion&&<div role="status" className="rounded-xl border border-[#E7DFD1] dark:border-[#35302A] p-3 text-xs space-y-2">{pendingReview?'Existe una reserva pendiente o se está verificando. No recibas dinero; solicita revisión al propietario.':claimCurrent?'Cobro autorizado. Recibe el dinero y confirma únicamente cuando lo hayas verificado.':'Autoriza el cobro antes de recibir dinero. Los abonos promocionales individuales aún no están habilitados.'}{claimCurrent&&!pendingReview&&<label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={receivedConfirmed} disabled={submitting} onChange={e=>setReceivedConfirmed(e.target.checked)}/>Confirmo que recibí el dinero indicado.</label>}</div>}
               {securePromotion&&canInspect&&<section className="rounded-xl border border-[#E7DFD1] dark:border-[#35302A] p-3 space-y-2 text-xs">
                 <div className="font-semibold">Revisión de cobros · Propietario</div>
-                <button type="button" disabled={submitting||releasePending} onClick={handleInspect} className="px-3 py-2 rounded-lg border border-[#E7DFD1] dark:border-[#35302A] font-medium disabled:opacity-40">Consultar estado en servidor</button>
+                <button type="button" disabled={submitting||releasePending||recoveryPending} onClick={handleInspect} className="px-3 py-2 rounded-lg border border-[#E7DFD1] dark:border-[#35302A] font-medium disabled:opacity-40">Consultar estado en servidor</button>
                 {releaseMessage&&<p role="status" className="text-emerald-700 dark:text-emerald-400">{releaseMessage}</p>}
                 {inspection&&<div role="status" className="space-y-1">
                   {inspection.outcome==='settled'?<><p className="font-semibold text-emerald-700 dark:text-emerald-400">Pago confirmado en servidor: {formatCOP(inspection.paidAmount)}</p><p>No recibas dinero nuevamente. Falta verificar la conciliación local.</p></>:inspection.outcome==='pending_review'?<><p className="font-semibold text-[#9A6B06] dark:text-[#F5B82E]">Reserva pendiente de revisión</p><p>Saldo de la cuenta registrada: {formatCOP(inspection.total-inspection.paidAmount)}</p><p>Intento: {inspection.attemptId}</p><p>Comprueba los medios de pago y el dinero recibido antes de resolver la reserva.</p></>:<p>Operación sin confirmar. La ausencia de una reserva no demuestra que no se recibió dinero. No repitas el cobro.</p>}
                 </div>}
-                {inspection?.outcome==='pending_review'&&<div className="space-y-2 border-t border-[#E7DFD1] dark:border-[#35302A] pt-3">
+                {inspection?.outcome==='pending_review'&&!originalPayment&&!recoveryPending&&<div className="space-y-2 border-t border-[#E7DFD1] dark:border-[#35302A] pt-3">
                   <p className="font-medium">Liberar reserva sin pago</p>
                   <label className="block">Motivo (mínimo 10 caracteres)<textarea value={releaseReason} maxLength={500} disabled={submitting||releasePending} onChange={e=>setReleaseReason(e.target.value)} className="mt-1 w-full p-2 rounded-lg border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#26221E]"/></label>
-                  <label className="flex items-start gap-2"><input type="checkbox" checked={noMoneyReceived} disabled={submitting||releasePending} onChange={e=>setNoMoneyReceived(e.target.checked)}/>Confirmo que verifiqué que no se recibió dinero por este intento.</label>
+                  <label className="flex items-start gap-2"><input type="checkbox" checked={noMoneyReceived} disabled={submitting||releasePending} onChange={e=>{setNoMoneyReceived(e.target.checked);if(e.target.checked)setMoneyReceived(false);}}/>Confirmo que verifiqué que no se recibió dinero por este intento.</label>
                   <button type="button" disabled={submitting||!noMoneyReceived||releaseReason.trim().length<10} onClick={handleRelease} className="w-full py-2 rounded-lg bg-[#F5B82E] text-[#1E1B18] font-semibold disabled:opacity-40">{releasePending?'Reintentar misma liberación':'Liberar reserva'}</button>
                   {releasePending&&<p>La solicitud original está guardada. Reintenta sin cambiar el motivo; no recibas dinero hasta confirmar.</p>}
+                </div>}
+                {inspection?.outcome==='pending_review'&&!releasePending&&<div className="space-y-2 border-t border-[#E7DFD1] dark:border-[#35302A] pt-3">
+                  <p className="font-medium">Conciliar dinero recibido</p><p>No solicites otro pago. Registra solo lo que ya verificaste.</p>
+                  {originalPayment?<p>Se conservarán los importes e identificadores del registro financiero original.</p>:<>
+                    <label className="block">Propina recibida (COP)<input type="number" min={0} value={recoveryTip} disabled={submitting||recoveryPending||moneyReceived} onChange={e=>setRecoveryTip(Math.max(0,roundCOP(Number(e.target.value))))} className="w-full rounded-lg border p-2 bg-transparent"/></label>
+                    <button type="button" disabled={submitting||recoveryPending||moneyReceived||!enabledMethods.length||recoveryPayments.length>=20} onClick={()=>{const m=enabledMethods[0];setRecoveryPayments(prev=>[...prev,{paymentId:generateLocalId('pay'),methodId:m.id,amount:0,receivedAmount:0}]);}} className="rounded-lg border px-3 py-2">Añadir medio recibido</button>
+                  </>}
+                  {recoveryPayment.payments.map((p,i)=><div key={p.paymentId} className="space-y-1 rounded-lg border border-[#E7DFD1] dark:border-[#35302A] p-2">
+                    {originalPayment?<p>{enabledMethods.find(m=>m.id===p.methodId)?.name??p.methodId} · {formatCOP(p.amount)} · Recibido {formatCOP(p.receivedAmount)}</p>:<>
+                    <label className="block">Medio de pago<select value={p.methodId} disabled={submitting||moneyReceived} onChange={e=>setRecoveryPayments(prev=>prev.map((x,k)=>k===i?{...x,methodId:e.target.value,receivedAmount:x.amount}:x))} className="w-full rounded-lg border p-2 bg-transparent">{enabledMethods.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+                    <label className="block">Importe aplicado<input type="number" min={0} value={p.amount} disabled={submitting||moneyReceived} onChange={e=>setRecoveryPayments(prev=>prev.map((x,k)=>k===i?{...x,amount:Math.max(0,roundCOP(Number(e.target.value))),receivedAmount:Math.max(0,roundCOP(Number(e.target.value)))}:x))} className="w-full rounded-lg border p-2 bg-transparent"/></label>
+                    {enabledMethods.find(m=>m.id===p.methodId)?.isCash&&<label className="block">Efectivo recibido<input type="number" min={0} value={p.receivedAmount} disabled={submitting||moneyReceived} onChange={e=>setRecoveryPayments(prev=>prev.map((x,k)=>k===i?{...x,receivedAmount:Math.max(0,roundCOP(Number(e.target.value)))}:x))} className="w-full rounded-lg border p-2 bg-transparent"/></label>}
+                    <button type="button" disabled={submitting||moneyReceived} onClick={()=>setRecoveryPayments(prev=>prev.filter((_,k)=>k!==i))}>Quitar medio</button></>}
+                  </div>)}
+                  <p>Propina: {formatCOP(recoveryPayment.tip)} · Saldo a conciliar: {formatCOP(recoveryTotal)}</p>
+                  <label className="block">Motivo (mínimo 10 caracteres)<textarea value={recoveryReason} maxLength={500} disabled={submitting||recoveryPending} onChange={e=>setRecoveryReason(e.target.value)} className="mt-1 w-full rounded-lg border p-2 bg-transparent"/></label>
+                  <label className="flex items-start gap-2"><input type="checkbox" checked={moneyReceived} disabled={submitting||recoveryPending||!recoveryValid} onChange={e=>{setMoneyReceived(e.target.checked);if(e.target.checked)setNoMoneyReceived(false);}}/>Confirmo que verifiqué el dinero recibido y los medios indicados.</label>
+                  <button type="button" disabled={submitting||!moneyReceived||!recoveryValid||recoveryReason.trim().length<10} onClick={handleRecover} className="w-full py-2 rounded-lg bg-[#F5B82E] text-[#1E1B18] font-semibold disabled:opacity-40">{recoveryPending?'Reintentar misma conciliación':'Conciliar dinero recibido'}</button>
+                  {recoveryPending&&<p>La solicitud original está guardada. No vuelvas a recibir dinero.</p>}
                 </div>}
               </section>}
               <fieldset disabled={submitting||(securePromotion&&(pendingReview||receivedConfirmed))} className="space-y-4 min-w-0">
