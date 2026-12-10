@@ -84,6 +84,11 @@ async function run(){
  try{await authorizeCheckoutAttempt(requestInput,'qa',()=>true,async()=>new Response(JSON.stringify({ok:true,claim:{...winner,deviceId:'wrong',authTimeSec:123,createdAtMs:1}}),{status:200}));}catch{rejected=true;}
  assert(rejected,'mismatched authorization accepted');
  assert(transmitted===1,'unexpected extra network requests');
+ let wrongEpoch=false;
+ try{await authorizeCheckoutAttempt(requestInput,'qa',()=>true,mock,124);}catch{wrongEpoch=true;}
+ assert(wrongEpoch,'authorization from different authentication epoch accepted');
+ assert((await authorizeCheckoutAttempt(requestInput,'qa',()=>true,mock,123)).authTimeSec===123,'matching authentication epoch rejected');
+
  local.close();document.body.textContent='PASS';
 }
 run().catch(e=>{document.body.textContent='FAIL: '+String(e);});
