@@ -50,11 +50,12 @@ export function createMenuOfferRepository(project:string,database:string,token:(
    const {restaurantId:r,orderId,uid,cashSessionId}=input;
    if(![r,orderId,uid,cashSessionId,input.attemptId,session.deviceId].every(validId)||!Number.isSafeInteger(input.orderVersion)||input.orderVersion<1||!Number.isSafeInteger(session.generation)||session.generation<1||!Number.isSafeInteger(session.authTimeSec)||session.authTimeSec<1)return {status:'invalid' as const};
    const p='_proCheckoutClaims/'+r+'/orders/'+orderId;
+   const cashLockPath='_proCheckoutClaims/'+r+'/cashLocks/'+cashSessionId;
    const accountPath='_platformCommercialV2/config/restaurants/acct_'+uid;
    const billingPath='_platformCommercialV2/config/restaurants/'+r;
    for(let i=0;i<3;i++){
-    const [old,orderDoc,cash,billing,member,account]=await Promise.all([
-     read(p),read('restaurants/'+r+'/orders/'+orderId),read('restaurants/'+r+'/cashSessions/'+cashSessionId),read(billingPath),read('restaurants/'+r+'/members/'+uid),read(accountPath)]);
+    const [old,orderDoc,cash,billing,member,account,cashLock]=await Promise.all([
+     read(p),read('restaurants/'+r+'/orders/'+orderId),read('restaurants/'+r+'/cashSessions/'+cashSessionId),read(billingPath),read('restaurants/'+r+'/members/'+uid),read(accountPath),read(cashLockPath)]);
     const now=Date.now(),expiry=Number(billing?.fields?.proExpiresAtMs?.integerValue);
     if(!billing||billing.fields?.proRevoked?.booleanValue!==false||!Number.isSafeInteger(expiry)||expiry<=now)return {status:'expired' as const};
     if(!account||!member||member.fields?.status?.stringValue!=='active'||!['admin','cajero'].includes(member.fields?.role?.stringValue??'')||billing.fields?.authorizedDevices?.mapValue?.fields?.[session.deviceId]?.stringValue!==uid)return {status:'forbidden' as const};
@@ -63,15 +64,26 @@ export function createMenuOfferRepository(project:string,database:string,token:(
     if(!active||active.uid!==uid||active.restaurantId!==r||active.deviceId!==session.deviceId||active.generation!==session.generation||active.authTimeSec!==session.authTimeSec||!Number.isSafeInteger(active.expiresAtMs)||active.expiresAtMs<=now)return {status:'forbidden' as const};
     if(!orderDoc||!cash||cash.fields?.status?.stringValue!=='open'||cash.fields?.restaurantId?.stringValue!==r||cash.fields?.id?.stringValue!==cashSessionId)return {status:'invalid' as const};
     const order=unpack(orderDoc.fields) as unknown as OrderRecord;
+    if(order.tableId!==undefined&&!validId(order.tableId))return {status:'invalid' as const};
+    const table=order.tableId?await read('restaurants/'+r+'/tables/'+order.tableId):null;
+    if(order.tableId&&(!table||table.fields?.currentOrderId?.stringValue!==orderId||table.fields?.restaurantId?.stringValue!==r||table.fields?.id?.stringValue!==order.tableId||table.fields?.deleted?.booleanValue!==false))return {status:'invalid' as const};
     const existing=old?unpack(old.fields) as unknown as PromotionalCheckoutClaim:null;
     if(existing&&(!Number.isSafeInteger(existing.createdAtMs)||existing.createdAtMs<0))throw new CommercialUnavailable();
     const plan=planPromotionalCheckoutClaim(existing,{...input,deviceId:session.deviceId,generation:session.generation,authTimeSec:session.authTimeSec},order,now);
     if(plan.status!=='acquire'&&plan.status!=='same')return {status:plan.status};
     // Verify even on retry; never return a stale authorization after a concurrent change.
-    const checks=[...new Map([orderDoc,cash,billing,member,account].map(d=>[d.name,d])).values()];
+    const checks=[...new Map([orderDoc,cash,billing,member,account,...(table?[table]:[])].map(d=>[d.name,d])).values()];
     const writes:Record<string,unknown>[] = checks.map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}}));
-    if(old)writes.push({verify:old.name,currentDocument:{updateTime:old.updateTime}});
-    else writes.push({update:{name:root+'/'+p,fields:Object.fromEntries(Object.entries(plan.claim).map(([k,v])=>[k,pack(v)]))},currentDocument:{exists:false}});
+    const lockOrders=cashLock?unpack(cashLock.fields).orderIds:[];
+    if(!Array.isArray(lockOrders)||lockOrders.length>100||!lockOrders.every(validId)||new Set(lockOrders).size!==lockOrders.length)throw new CommercialUnavailable();
+    if(old){
+     if(!cashLock||!lockOrders.includes(orderId))throw new CommercialUnavailable();
+     writes.push({verify:old.name,currentDocument:{updateTime:old.updateTime}},{verify:cashLock.name,currentDocument:{updateTime:cashLock.updateTime}});
+    }else{
+     if(lockOrders.includes(orderId)||lockOrders.length>=100)return {status:'conflict' as const};
+     writes.push({update:{name:root+'/'+p,fields:Object.fromEntries(Object.entries(plan.claim).map(([k,v])=>[k,pack(v)]))},currentDocument:{exists:false}},
+     {update:{name:root+'/'+cashLockPath,fields:{orderIds:pack([...lockOrders,orderId])}},currentDocument:cashLock?{updateTime:cashLock.updateTime}:{exists:false}});
+    }
     if(Math.min(expiry,active.expiresAtMs)<=Date.now())return {status:'expired' as const};
     const response=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
     if(response.ok)return {status:'ok' as const,claim:plan.claim};
@@ -88,9 +100,9 @@ export function createMenuOfferRepository(project:string,database:string,token:(
    if(![r,orderId,uid,cashSessionId,attemptId,session.deviceId].every(validId)||![orderVersion,session.generation,session.authTimeSec].every(v=>Number.isSafeInteger(v)&&v>0)||!payment||!Number.isSafeInteger(payment.tip)||!Array.isArray(payment.payments)||payment.payments.length<1||payment.payments.length>20)return {status:'invalid' as const};
    if(payment.payments.some(p=>!p||!validId(p.paymentId)||!validId(p.methodId)||!Number.isSafeInteger(p.amount)||!Number.isSafeInteger(p.receivedAmount)))return {status:'invalid' as const};
    const digest=createHash('sha256').update(JSON.stringify({tip:payment.tip,payments:payment.payments.map(p=>({paymentId:p.paymentId,methodId:p.methodId,amount:p.amount,receivedAmount:p.receivedAmount}))})).digest('hex');
-   const claimPath='_proCheckoutClaims/'+r+'/orders/'+orderId,receiptPath='_proCheckoutReceipts/'+r+'/orders/'+orderId;
+   const claimPath='_proCheckoutClaims/'+r+'/orders/'+orderId,receiptPath='_proCheckoutReceipts/'+r+'/orders/'+orderId,cashLockPath='_proCheckoutClaims/'+r+'/cashLocks/'+cashSessionId;
    for(let i=0;i<3;i++){
-    const [claimDoc,receipt,orderDoc,cashDoc,billing,member,account,config]=await Promise.all([read(claimPath),read(receiptPath),read('restaurants/'+r+'/orders/'+orderId),read('restaurants/'+r+'/cashSessions/'+cashSessionId),read('_platformCommercialV2/config/restaurants/'+r),read('restaurants/'+r+'/members/'+uid),read('_platformCommercialV2/config/restaurants/acct_'+uid),read('restaurants/'+r)]);
+    const [claimDoc,receipt,orderDoc,cashDoc,billing,member,account,config,cashLock]=await Promise.all([read(claimPath),read(receiptPath),read('restaurants/'+r+'/orders/'+orderId),read('restaurants/'+r+'/cashSessions/'+cashSessionId),read('_platformCommercialV2/config/restaurants/'+r),read('restaurants/'+r+'/members/'+uid),read('_platformCommercialV2/config/restaurants/acct_'+uid),read('restaurants/'+r),read(cashLockPath)]);
     const now=Date.now(),expiry=Number(billing?.fields?.proExpiresAtMs?.integerValue);
     if(!billing||billing.fields?.proRevoked?.booleanValue!==false||!Number.isSafeInteger(expiry)||expiry<=now)return {status:'expired' as const};
     if(!account||!member||member.fields?.status?.stringValue!=='active'||!['admin','cajero'].includes(member.fields?.role?.stringValue??'')||billing.fields?.authorizedDevices?.mapValue?.fields?.[session.deviceId]?.stringValue!==uid)return {status:'forbidden' as const};
@@ -102,7 +114,10 @@ export function createMenuOfferRepository(project:string,database:string,token:(
      const saved=unpack(receipt.fields);
      return matches(receipt)&&saved.digest===digest?{status:'ok' as const,duplicate:true,receipt:saved}:{status:'conflict' as const};
     }
-    if(!claimDoc||!matches(claimDoc)||!orderDoc||!cashDoc||!config)return {status:'conflict' as const};
+    if(!claimDoc||!matches(claimDoc)||!orderDoc||!cashDoc||!config||!cashLock)return {status:'conflict' as const};
+    const lockOrders=unpack(cashLock.fields).orderIds;
+    if(!Array.isArray(lockOrders)||!lockOrders.every(validId)||new Set(lockOrders).size!==lockOrders.length||!lockOrders.includes(orderId))throw new CommercialUnavailable();
+    const remaining=lockOrders.filter(x=>x!==orderId);
     const order=unpack(orderDoc.fields) as unknown as OrderRecord,cash=unpack(cashDoc.fields) as unknown as CashSession;
     if(order.tableId!==undefined&&!validId(order.tableId))return {status:'invalid' as const};
     const tableDoc=order.tableId?await read('restaurants/'+r+'/tables/'+order.tableId):null;
@@ -116,6 +131,7 @@ export function createMenuOfferRepository(project:string,database:string,token:(
      patch(orderDoc,{status:plan.order.status,tip:plan.order.tip,total:plan.order.total,paidAmount:plan.order.paidAmount,payments:plan.order.payments,closedAtMs:now,version:plan.order.version}),
      patch(cashDoc,{expectedCash:plan.cash.expectedCash,totalSales:plan.cash.totalSales,salesByMethod:plan.cash.salesByMethod??{},appliedPaymentIds:plan.cash.appliedPaymentIds??[],version:plan.cash.version}),
      {delete:claimDoc.name,currentDocument:{updateTime:claimDoc.updateTime}},
+     remaining.length?{update:{name:cashLock.name,fields:{orderIds:pack(remaining)}},currentDocument:{updateTime:cashLock.updateTime}}:{delete:cashLock.name,currentDocument:{updateTime:cashLock.updateTime}},
      {update:{name:root+'/'+receiptPath,fields:Object.fromEntries(Object.entries(result).map(([k,v])=>[k,pack(v)]))},currentDocument:{exists:false}}];
     if(tableDoc&&plan.table)writes.push(patch(tableDoc,{status:plan.table.status,version:plan.table.version},['currentOrderId','guestCount','occupiedAt']));
     if(Math.min(expiry,active.expiresAtMs)<=Date.now())return {status:'expired' as const};
