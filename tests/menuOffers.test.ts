@@ -137,3 +137,16 @@ test('promotional checkout retains confirmed taxes even when configuration chang
  assert.deepEqual(promotionalPaymentTotals(order,1000),{subtotal:40000,discount:4000,ivaTax:0,incTax:2880,tax:2880,tip:1000,total:39880});
  assert.throws(()=>promotionalPaymentTotals({...order,tax:1},0));
 });
+
+test('stale promotional payment is a conflict before any remote cash update',async()=>{
+ const {mergeOrderRecords}=await import('../src/utils/syncMerge');
+ const appliedMenuOffer=freezeMenuOffer({...quoteMenuOffer(input)!,orderId:'o1',orderVersion:1,offerRevision:1},items,nowMs)!;
+ const order:import('../src/types/models').OrderRecord={id:'o1',restaurantId:'r1',orderNumber:1,orderType:'direct',status:'open',items,subtotal:40000,discount:4000,ivaTax:0,incTax:0,tax:0,tip:0,total:36000,paidAmount:0,payments:[],waiterId:'w',waiterName:'QA',openedAtMs:nowMs,updatedAtMs:nowMs,version:2,appliedMenuOffer};
+ const payment={paymentId:'p1',methodId:'cash',methodName:'Efectivo',amount:18000,receivedAmount:18000,changeAmount:0,tipAmount:0,paidAtMs:nowMs,cashierId:'w',cashierName:'QA'};
+ const local={...order,version:3,payments:[payment],paidAmount:18000};
+ assert.equal(mergeOrderRecords(local,order,0,0,2,'admin').conflictReason,null);
+ const remote={...order,version:3,payments:[{...payment,paymentId:'p2'}],paidAmount:18000};
+ const conflict=mergeOrderRecords(local,remote,0,0,2,'admin');
+ assert.ok(conflict.conflictReason);assert.deepEqual(conflict.resolved,remote);
+ assert.equal(mergeOrderRecords(local,{...local,version:4},0,0,2,'admin').conflictReason,null);
+});

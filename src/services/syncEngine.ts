@@ -2054,6 +2054,7 @@ async function syncSingleOutboxOp(
       const orderData = orderSnap.exists() ? orderSnap.data() : undefined;
       const orderExisted = Boolean(orderData);
       const remoteOrderSnapshot = orderData ? mapFirestoreOrder(orderData) : undefined;
+      if(!remoteOrderSnapshot&&local.appliedMenuOffer)throw new Error('No se puede recrear un pedido promocional ausente en el servidor.');
 
       if (remoteOrderSnapshot) {
         const mergeOutcome = mergeOrderRecords(
