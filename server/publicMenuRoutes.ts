@@ -16,6 +16,7 @@ export function registerPublicMenuRoutes(app:Express,deps:Dependencies){
  const globalLimit=createSlidingWindowRateLimiter(180,60000,1);
  const perToken=createSlidingWindowRateLimiter(40,60000,3000);
  const orderLimit=createSlidingWindowRateLimiter(8,60000,3000);
+ const inboxLimit=createSlidingWindowRateLimiter(180,60000,3000);
  const adminLimit=createSlidingWindowRateLimiter(40,60000,3000);
  const limited=(res:Response,limit:{allowed:boolean;retryAfterSec:number})=>{if(limit.allowed)return false;res.setHeader('Retry-After',String(limit.retryAfterSec));res.status(429).json({ok:false,error:'Demasiadas solicitudes. Intenta nuevamente.'});return true;};
  app.post('/api/qr-menu/manage',safe(async(req,res)=>{
@@ -42,7 +43,7 @@ export function registerPublicMenuRoutes(app:Express,deps:Dependencies){
   if(!restaurant||restaurant.id!==link.restaurantId||!table||table.id!==link.tableId||table.restaurantId!==link.restaurantId||table.deleted||table.kind!=='table'||table.status==='out_of_service')return unavailable(res);
   const products=await repo.products(link.restaurantId);
   const ordering=await repo.ordering?.(link.restaurantId)===true;
-  return res.json({ok:true,menu:projectPublicMenu(restaurant,table,products,ordering&&['occupied','preparing','ready'].includes(table.status))});
+  return res.json({ok:true,menu:projectPublicMenu(restaurant,table,products,ordering&&typeof table.currentOrderId==='string'&&validId(table.currentOrderId)&&['occupied','preparing','ready'].includes(table.status))});
  }));
  app.post('/api/qr-menu/config',safe(async(req,res)=>{
   const {restaurantId,enabled}=req.body??{};
@@ -69,6 +70,7 @@ export function registerPublicMenuRoutes(app:Express,deps:Dependencies){
   const {restaurantId,id,status}=req.body??{};
   if(!validId(restaurantId)||(id!==undefined&&(!validId(id)||!['accepted','rejected'].includes(status))))return res.status(400).json({ok:false});
   if(!await (deps.authorizeStaff??deps.authorizeOwner)(req,res,restaurantId))return;
+  if(limited(res,inboxLimit(restaurantId)))return;
   if(!hasPublicMenuPro(await deps.billing(restaurantId)))return res.status(403).json({ok:false});
   const repo=deps.repository();if(!repo.inbox||!repo.resolveRequest)return res.status(503).json({ok:false});
   let orderId:string|null=null;

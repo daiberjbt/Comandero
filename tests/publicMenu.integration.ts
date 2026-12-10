@@ -28,6 +28,9 @@ test('QR actual Firestore REST: duplicate submission, concurrent acceptance, sta
  const lines=[{productId:'p1',quantity:2,addonIds:[],notes:'Sin azúcar'}];
  assert.equal(await repo.submit!(link,randomUUID(),lines),'unavailable');
  await repo.setOrdering!(r,true);
+ await put(orderPath,{id:s(o),restaurantId:s(r),tableId:s(t),status:s('paid'),items:arr(),discount:n(0),tip:n(0),paidAmount:n(5000),payments:arr(),version:n(1)});
+ assert.equal(await repo.submit!(link,randomUUID(),lines),'unavailable');
+ await put(orderPath,{id:s(o),restaurantId:s(r),tableId:s(t),status:s('open'),items:arr(),discount:n(0),tip:n(0),paidAmount:n(0),payments:arr(),version:n(1)});
  const key=randomUUID();
  const submissions=await Promise.all([repo.submit!(link,key,lines),second.submit!(link,key,lines)]);
  assert.equal(submissions.filter(x=>x==='created').length,1);

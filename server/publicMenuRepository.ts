@@ -90,6 +90,7 @@ export function createPublicMenuRepository(project:string,database:string,token:
   if(value.restaurantId!==r||d.name!==root+'/'+requestPath(r,value.id)||!['pending','handled','rejected'].includes(String(f.status)))throw new CommercialUnavailable();
   return {...value,status:f.status as QRRequest['status']};
  };
+ const resolutionSignal=(r:string)=>({update:{name:root+'/restaurants/'+checked(r)+'/qrSignals/inbox',fields:{eventId:str(generateMenuToken()),kind:str('resolved')}},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}]});
  const commit=async(writes:unknown[])=>{
   const res=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
   if(res.ok)return true;
@@ -121,13 +122,16 @@ export function createPublicMenuRepository(project:string,database:string,token:
    const products=docs.map(d=>fields(d!.fields) as unknown as MenuProduct);
    const lines=validateQRRequest(raw,products,r);if(!lines)return 'invalid';
    const record:QRRequest={id,restaurantId:r,tableId:t,tableName:String(tf.name),orderId:String(tf.currentOrderId),lines,createdAtMs:Date.now(),status:'pending'};
-   const checks=[config,qr!,table,billing,...docs.map(d=>d!)].map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}}));
+   const liveOrder=await read('restaurants/'+r+'/orders/'+checked(String(tf.currentOrderId)));
+   const orderFields=fields(liveOrder?.fields);
+   if(!liveOrder||orderFields.restaurantId!==r||orderFields.tableId!==t||orderFields.id!==tf.currentOrderId||!['open','pending','preparing','ready','delivered'].includes(String(orderFields.status))||orderFields.paidAmount!==0||!Array.isArray(orderFields.payments)||orderFields.payments.length)return 'unavailable';
+   const checks=[config,qr!,table,billing,liveOrder,...docs.map(d=>d!)].map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}}));
    // A short per-table lease limits abuse across server instances; no client can alter it.
    const leasePath='_publicMenuRequestLimits/'+tableKey(r,t),lease=await read(leasePath);
    const last=fields(lease?.fields).lastAtMs;
    if(typeof last==='number'&&Date.now()-last<10000)return 'unavailable';
    const signalPath='restaurants/'+r+'/qrSignals/inbox';
-   const signalWrite={update:{name:root+'/'+signalPath,fields:{eventId:str(id)}},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}]};
+   const signalWrite={update:{name:root+'/'+signalPath,fields:{eventId:str(id),kind:str('new')}},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}]};
    const writes=[...checks,signalWrite,update(leasePath,{lastAtMs:{integerValue:String(Date.now())}},lease),update(p,{restaurantId:str(r),status:str('pending'),payload:str(JSON.stringify(record)),createdAtMs:{integerValue:String(record.createdAtMs)}},null)];
    if(b.proExpiresAtMs<=Date.now())return 'unavailable';
    if(await commit(writes))return 'created';
@@ -161,7 +165,7 @@ export function createPublicMenuRepository(project:string,database:string,token:
     const patch={items,...totals,version:o.version+1};
     const updatedFields=Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,encode(v)]));
     const checks=[table,restaurant,billing].map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}}));
-    const writes=[...checks,{update:{name:order.name,fields:updatedFields},updateMask:{fieldPaths:Object.keys(updatedFields)},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}],currentDocument:{updateTime:order.updateTime}},update(p,{restaurantId:str(r),status:str('handled'),payload:str(JSON.stringify({...record,status:'handled'})),createdAtMs:{integerValue:String(record.createdAtMs)}},old)];
+    const writes=[...checks,resolutionSignal(r),{update:{name:order.name,fields:updatedFields},updateMask:{fieldPaths:Object.keys(updatedFields)},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}],currentDocument:{updateTime:order.updateTime}},update(p,{restaurantId:str(r),status:str('handled'),payload:str(JSON.stringify({...record,status:'handled'})),createdAtMs:{integerValue:String(record.createdAtMs)}},old)];
     if(b.proExpiresAtMs<=Date.now())return null;
     if(await commit(writes))return record.orderId;
    }
@@ -170,7 +174,7 @@ export function createPublicMenuRepository(project:string,database:string,token:
   async resolveRequest(r,id,status){
    const p=requestPath(r,id),old=await read(p);if(!old)return false;
    const record=parseRequest(old,r);if(record.status===status)return true;if(record.status!=='pending')return false;
-   return commit([update(p,{restaurantId:str(r),status:str(status),payload:str(JSON.stringify({...record,status})),createdAtMs:{integerValue:String(record.createdAtMs)}},old)]);
+   return commit([resolutionSignal(r),update(p,{restaurantId:str(r),status:str(status),payload:str(JSON.stringify({...record,status})),createdAtMs:{integerValue:String(record.createdAtMs)}},old)]);
   },
   async getLink(r,t){return parseLink(await read(linkPath(r,t)),r,t);},
   async changeLink(r,t,action){

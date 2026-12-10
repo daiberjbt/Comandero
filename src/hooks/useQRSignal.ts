@@ -18,7 +18,8 @@ export function useQRSignal(){
    if(typeof id!=='string'||! /^[a-f0-9]{64}$/.test(id)||id===previous.current)return;
    const first=!previous.current;previous.current=id;setEventId(id);
    const at=value.updatedAt?.toMillis?.();
-   if(!first||(typeof at==='number'&&Date.now()-at<120000))setUnread(true);
+   if(value.kind==='new'&&(!first||(typeof at==='number'&&Date.now()-at<120000)))setUnread(true);
+   else if(value.kind==='resolved')setUnread(false);
   },()=>{if(live){setUnread(false);}});
   return()=>{live=false;unsub();};
  },[enabled,cloudRestaurantId,firebaseUser?.uid,accountSession.generation,role]);
