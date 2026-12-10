@@ -1,5 +1,6 @@
 import { createPurchaseRepository } from './server/purchaseRepository.ts';
 import { createExpenseRepository } from './server/expenseRepository.ts';
+import { createMenuOfferRepository } from './server/menuOfferRepository.ts';
 import { registerPublicMenuRoutes } from './server/publicMenuRoutes.ts';
 import { createPublicMenuRepository, type PublicMenuRepository } from './server/publicMenuRepository.ts';
 import { decideSession, transferDeviceSlot, hasLivePro, staffLeaseEnd, ownerOnlyDevices } from './server/sessionPolicy.ts';
@@ -67,6 +68,7 @@ export interface ServerAppOptions {
   publicMenuRepository?: PublicMenuRepository;
   purchaseRepository?: ReturnType<typeof createPurchaseRepository>;
   expenseRepository?: ReturnType<typeof createExpenseRepository>;
+  menuOfferRepository?: ReturnType<typeof createMenuOfferRepository>;
   commercialRepository?: CommercialRepository | SplitCommercialRepository;
   entitlementSecret?: string;
   activationSecret?: string;
@@ -857,6 +859,31 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const result=await expenseRepository.mutate(restaurantId,month,action);
     if(result.status==='ok'){res.json({ok:true,readOnly:false,entries:result.entries});return;}
     res.status(result.status==='expired'?403:result.status==='invalid'?400:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':result.status==='capacity'?'Límite mensual alcanzado; no se modificaron datos.':result.status==='conflict'?'Otro dispositivo modificó los datos. Reintenta.':'Gasto inválido o registro en conflicto.'});
+  }));
+
+  // Offer administration is isolated from subscription promotions and order mutations.
+  let menuOfferRepository=options?.menuOfferRepository;
+  const menuOfferLimiter=createSlidingWindowRateLimiter(30,60000,3000);
+  routePost('/api/pro/menu-offers',safe(async(req,res)=>{
+    const {restaurantId,deviceId,generation,action}=req.body??{};
+    if(typeof restaurantId!=='string'||!ID_PATTERN.test(restaurantId)||typeof deviceId!=='string'||!ID_PATTERN.test(deviceId)||!Number.isSafeInteger(generation)||generation<1){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
+    const caller=await authenticateCaller(req,res);if(!caller)return;
+    const uid=caller.user.uid;
+    if(!menuOfferLimiter(uid).allowed){res.status(429).json({ok:false,error:'Demasiadas solicitudes.'});return;}
+    const accountId='acct_'+uid;
+    const session=(await readCommercial({restaurantId:accountId})).store.restaurants[accountId]?.accountSession;
+    if(!session||!Number.isSafeInteger(caller.user.authTimeSec)||session.uid!==uid||session.deviceId!==deviceId||session.generation!==generation||session.authTimeSec!==caller.user.authTimeSec||session.expiresAtMs<=Date.now()||session.restaurantId!==restaurantId){res.status(403).json({ok:false,error:'Sesión no autorizada.'});return;}
+    const member=await fetchMembershipFn(restaurantId,uid,caller.idToken);
+    if(!member||member.status!=='active'||member.role!=='admin'||!await canManageTeam(restaurantId,uid,caller.idToken)){res.status(403).json({ok:false,error:'Acceso reservado a administradores autorizados.'});return;}
+    const billing=(await readCommercial({restaurantId})).store.restaurants[restaurantId];
+    const active=hasLivePro(billing,Date.now());
+    if(!active&&(action!==undefined||!await isOwner(restaurantId,uid,caller.idToken))){res.status(403).json({ok:false,error:'Necesitas Plan Pro vigente.'});return;}
+    if(action!==undefined&&(!action||action.kind!=='save')){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
+    menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
+    if(action===undefined){res.json({ok:true,readOnly:!active,records:await menuOfferRepository.list(restaurantId)});return;}
+    const result=await menuOfferRepository.mutate(restaurantId,action);
+    if(result.status==='ok'){res.json({ok:true,readOnly:false,records:result.records});return;}
+    res.status(result.status==='expired'?403:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':result.status==='capacity'?'Límite de promociones alcanzado.':'Datos inválidos o versión en conflicto. Actualiza antes de reintentar.'});
   }));
 
   // Legal contact information is intentionally public; configure only business contact details.

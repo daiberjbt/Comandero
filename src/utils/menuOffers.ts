@@ -56,3 +56,17 @@ export function quoteMenuOffer(input:{offer:MenuOffer;items:readonly OrderItem[]
  if(!discountCop)return null;
  return {offerId:offer.id,name:offer.name,discountCop,matchedBaseCop,groups};
 }
+
+export type MenuOfferRecord={offer:MenuOffer;revision:number};
+export type MenuOfferAction={kind:'save';offer:MenuOffer;expectedRevision:number};
+/** Optimistic revisions prevent lost updates; exact retries do not create a new revision. */
+export function applyMenuOfferAction(records:readonly MenuOfferRecord[],raw:unknown):{records:MenuOfferRecord[];duplicate:boolean}|null{
+ if(!raw||typeof raw!=='object')return null;
+ const x=raw as Record<string,unknown>,offer=validateMenuOffer(x.offer);
+ if(x.kind!=='save'||!offer||!integer(x.expectedRevision,0,1000000))return null;
+ const old=records.find(r=>r.offer.id===offer.id);
+ if(old&&old.revision===x.expectedRevision+1&&JSON.stringify(old.offer)===JSON.stringify(offer))return {records:[...records],duplicate:true};
+ if((old?.revision??0)!==x.expectedRevision||(!old&&records.length>=100)||x.expectedRevision>=1000000)return null;
+ const next={offer,revision:x.expectedRevision+1};
+ return {records:old?records.map(r=>r.offer.id===offer.id?next:r):[...records,next],duplicate:false};
+}

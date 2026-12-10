@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateMenuOffer,isMenuOfferActive,quoteMenuOffer,type MenuOffer} from '../src/utils/menuOffers';
+import {validateMenuOffer,isMenuOfferActive,quoteMenuOffer,applyMenuOfferAction,type MenuOffer} from '../src/utils/menuOffers';
 import {calculateOrderTotals} from '../src/utils/currency';
 import type {OrderItem} from '../src/types/models';
 const nowMs=Date.parse('2026-12-10T17:00:00Z');
@@ -33,4 +33,15 @@ test('percent and fixed discounts bounded by eligible base',()=>{
  assert.equal(quoteMenuOffer({...input,offer:{...offer,benefit:{kind:'percent',basisPoints:1250}}})?.discountCop,5000);
  assert.equal(quoteMenuOffer({...input,offer:{...offer,benefit:{kind:'fixed',amountCop:99999}}})?.discountCop,40000);
  assert.equal(quoteMenuOffer({...input,offer:{...offer,benefit:{kind:'combo',priceCop:25000}}}),null);
+});
+
+test('offer revision prevents concurrent overwrite and handles identical retries',()=>{
+ const first={kind:'save',offer,expectedRevision:0},a=applyMenuOfferAction([],first)!;
+ assert.equal(a.records[0].revision,1);
+ assert.equal(applyMenuOfferAction(a.records,first)?.duplicate,true);
+ assert.equal(applyMenuOfferAction(a.records,{...first,offer:{...offer,name:'Different'}}),null);
+ const next={kind:'save',offer:{...offer,enabled:false},expectedRevision:1};
+ const b=applyMenuOfferAction(a.records,next)!;assert.equal(b.records[0].revision,2);assert.equal(b.records[0].offer.enabled,false);
+ assert.equal(applyMenuOfferAction(b.records,first),null);
+ assert.equal(applyMenuOfferAction(b.records,next)?.duplicate,true);
 });

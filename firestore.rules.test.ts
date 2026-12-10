@@ -977,3 +977,13 @@ test('expense ledger is inaccessible to direct client roles',{skip:SKIP_MSG},asy
  }
  await assertFails(getDoc(doc(testEnv.unauthenticatedContext().firestore(),'_proExpenseLedger','rest_1','months','2026-12')));
 });
+
+test('menu offer storage denies direct client access',{skip:SKIP_MSG},async()=>{
+ if(!testEnv)throw new Error('Missing emulator');
+ await testEnv.withSecurityRulesDisabled(async ctx=>{await setDoc(doc(ctx.firestore(),'_proMenuOffers','rest_1'),{payload:'private'});});
+ for(const uid of ['u_admin','u_waiter','u_platform','u_r2_admin']){
+  const db=verifiedCtx(uid).firestore(),ref=doc(db,'_proMenuOffers','rest_1');
+  await assertFails(getDoc(ref));await assertFails(setDoc(ref,{payload:'tampered'}));await assertFails(deleteDoc(ref));
+ }
+ await assertFails(getDoc(doc(testEnv.unauthenticatedContext().firestore(),'_proMenuOffers','rest_1')));
+});
