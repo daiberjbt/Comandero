@@ -568,6 +568,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
     res.once('finish',release);res.once('close',release);
     next();
   });
+  const purchaseRestoreParser=express.json({limit:'1mb'});
+  app.use((req,res,next)=>req.method==='POST'&&req.path==='/api/pro/purchases/restore'?purchaseRestoreParser(req,res,next):next());
   app.use(express.json({ limit: '32kb' }));
 
   const firebaseCfg = loadFirebaseAppletConfig();
@@ -800,7 +802,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
   // Private purchase ledger: owner/delegated administrator only, never public QR access.
   let purchaseRepository:ReturnType<typeof createPurchaseRepository>|undefined;
   const purchaseLimiter=createSlidingWindowRateLimiter(30,60000,3000);
-  routePost('/api/pro/purchases',safe(async(req,res)=>{
+  routePost(['/api/pro/purchases','/api/pro/purchases/restore'],safe(async(req,res)=>{
     const {restaurantId,deviceId,generation,action}=req.body??{};
     if(typeof restaurantId!=='string'||!ID_PATTERN.test(restaurantId)||typeof deviceId!=='string'||!ID_PATTERN.test(deviceId)||!Number.isSafeInteger(generation)){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
     const caller=await authenticateCaller(req,res);if(!caller)return;
@@ -817,6 +819,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
     if(!active&&(action!==undefined||!await isOwner(restaurantId,uid,caller.idToken))){res.status(403).json({ok:false,error:'Necesitas Plan Pro vigente.'});return;}
     purchaseRepository??=createPurchaseRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
     if(action===undefined){res.json({ok:true,readOnly:!active,state:await purchaseRepository.list(restaurantId)});return;}
+    const restoring=req.path==='/api/pro/purchases/restore';
+    if(restoring!== (action?.kind==='restore')){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
+    if(restoring&&!await isOwner(restaurantId,uid,caller.idToken)){res.status(403).json({ok:false,error:'Solo el propietario puede restaurar respaldos.'});return;}
     const result=await purchaseRepository.mutate(restaurantId,action);
     if(result.status==='ok'){res.json({ok:true,readOnly:false,state:result.state});return;}
     res.status(result.status==='expired'?403:result.status==='invalid'?400:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':result.status==='capacity'?'Se alcanzó el límite del registro. No se perdió información.':result.status==='conflict'?'Otro dispositivo modificó los datos. Actualiza e intenta nuevamente.':'Datos inválidos, duplicados o saldo insuficiente.'});

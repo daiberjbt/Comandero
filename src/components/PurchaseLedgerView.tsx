@@ -5,6 +5,7 @@ import {getOrCreateDeviceId,getDb} from '../db/indexedDb';
 import {formatCOP} from '../utils/currency';
 import {purchaseCategories,summarizePurchases,validateSupplier,validatePurchase,type LedgerState,type LedgerAction,type PurchaseCategory} from '../utils/purchaseLedger';
 
+type PendingAction=LedgerAction|{kind:'restore';backup:unknown};
 const localDate=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Bogota',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const field='w-full rounded-xl border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412] p-3 text-sm';
 const panel='rounded-2xl bg-white dark:bg-[#201D1A] border border-[#E7DFD1] dark:border-[#35302A] p-4 space-y-3';
@@ -22,7 +23,7 @@ export function PurchaseLedgerView(){
  const [supplierName,setSupplierName]=useState(''),[contact,setContact]=useState('');
  const [supplierId,setSupplierId]=useState(''),[description,setDescription]=useState(''),[category,setCategory]=useState<PurchaseCategory>('food'),[date,setDate]=useState(localDate),[amount,setAmount]=useState(''),[paid,setPaid]=useState('0'),[reference,setReference]=useState(''),[notes,setNotes]=useState(''),[purchaseId,setPurchaseId]=useState('');
  const [month,setMonth]=useState(()=>localDate().slice(0,7));
- const [pending,setPending]=useState<LedgerAction|null>(null);
+ const [pending,setPending]=useState<PendingAction|null>(null);
  const epoch=useRef(0),running=useRef(false);
  const [recovered,setRecovered]=useState(false);
  const pendingKey='purchasePending::'+firebaseUser?.uid+'::'+cloudRestaurantId;
@@ -30,11 +31,11 @@ export function PurchaseLedgerView(){
  useEffect(()=>{
   let cancelled=false;setRecovered(false);
   if(role!=='admin'||!firebaseUser||!cloudRestaurantId)return;
-  void (async()=>{try{const db=await getDb();const row=await db.get('meta',pendingKey);if(!cancelled){setPending((row?.value as LedgerAction|undefined)??null);setRecovered(true);}}catch{if(!cancelled)setMessage('No se pudo recuperar el registro local. No se habilitarán nuevos guardados.');}})();
+  void (async()=>{try{const db=await getDb();const row=await db.get('meta',pendingKey);if(!cancelled){setPending((row?.value as PendingAction|undefined)??null);setRecovered(true);}}catch{if(!cancelled)setMessage('No se pudo recuperar el registro local. No se habilitarán nuevos guardados.');}})();
   return()=>{cancelled=true;};
  },[pendingKey,role,accountSession.generation]);
  useEffect(()=>{epoch.current++;running.current=false;setState(null);setReadOnly(true);setMessage('');setBusy(false);setPending(null);setForm(null);setSupplierName('');setContact('');setSupplierId('');setDescription('');setCategory('food');setDate(localDate());setAmount('');setPaid('0');setReference('');setNotes('');setPurchaseId('');return()=>{epoch.current++;running.current=false;};},[firebaseUser?.uid,cloudRestaurantId,accountSession.generation,role]);
- async function request(action?:LedgerAction){
+ async function request(action?:PendingAction){
   if(!ready||!firebaseUser||running.current||(action&&(!writable||!recovered)))return;
   const stamp=epoch.current;running.current=true;setBusy(true);setMessage('');
   let journalDb:Awaited<ReturnType<typeof getDb>>|undefined;
@@ -43,12 +44,12 @@ export function PurchaseLedgerView(){
     if(!recovered)return;
     journalDb=await getDb();if(stamp!==epoch.current)return;
     const tx=journalDb.transaction('meta','readwrite');const previous=await tx.store.get(pendingKey);
-    if(previous?.value&&JSON.stringify(previous.value)!==JSON.stringify(action)){await tx.done;setPending(previous.value as LedgerAction);throw new Error('Existe un guardado pendiente. Confírmalo primero.');}
+    if(previous?.value&&JSON.stringify(previous.value)!==JSON.stringify(action)){await tx.done;setPending(previous.value as PendingAction);throw new Error('Existe un guardado pendiente. Confírmalo primero.');}
     await tx.store.put({key:pendingKey,value:action});await tx.done;if(stamp!==epoch.current)return;setPending(action);
    }
    const deviceId=await getOrCreateDeviceId(),token=await firebaseUser.getIdToken();
    if(stamp!==epoch.current)return;
-   const response=await fetch('/api/pro/purchases',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:accountSession.generation,action}),signal:AbortSignal.timeout(20000)});
+   const response=await fetch(action?.kind==='restore'?'/api/pro/purchases/restore':'/api/pro/purchases',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:accountSession.generation,action}),signal:AbortSignal.timeout(20000)});
    const data=await response.json();if(stamp!==epoch.current)return;
    if(!response.ok||!data.ok){if(response.status===400&&action&&journalDb){await journalDb.delete('meta',pendingKey);if(stamp===epoch.current)setPending(null);}if(response.status===403){setState(null);setReadOnly(true);}throw new Error(data.error||'No se pudo completar la solicitud.');}
    if(!Array.isArray(data.state?.suppliers)||!Array.isArray(data.state?.purchases)||!Array.isArray(data.state?.payments))throw new Error('Respuesta inválida.');
@@ -78,6 +79,18 @@ export function PurchaseLedgerView(){
   if(!p||!Number.isSafeInteger(value)||value<=0||value>p.amountCop-p.paidCop||!date||date<p.date){setMessage('Ingresa un abono válido que no supere el saldo pendiente.');return;}
   void request({kind:'payment',payment:{id,purchaseId,amountCop:value,date,reference}});
  }
+ async function restore(file:File){
+  if(!canEdit||!owner||running.current)return;
+  if(file.size>900000){setMessage('El respaldo supera el tamaño permitido.');return;}
+  const stamp=epoch.current;
+  try{
+   const backup=JSON.parse(await file.text());
+   if(stamp!==epoch.current)return;
+   if(backup?.schemaVersion!==1||backup?.restaurantId!==cloudRestaurantId||!Array.isArray(backup?.purchases)){setMessage('El respaldo no corresponde a este restaurante.');return;}
+   if(!window.confirm('¿Restaurar el respaldo? Se conservarán los registros existentes y se rechazarán los conflictos.'))return;
+   await request({kind:'restore',backup});
+  }catch{if(stamp===epoch.current)setMessage('No se pudo leer el respaldo.');}
+ }
  function download(){
   if(!state||!ready)return;
   const blob=new Blob([JSON.stringify({schemaVersion:1,restaurantId:cloudRestaurantId,exportedAt:new Date().toISOString(),...state},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='comandero-compras-'+localDate()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -93,6 +106,7 @@ export function PurchaseLedgerView(){
   {message&&<p role="status" className="text-sm rounded-xl bg-[#F3EDE2] dark:bg-[#292521] p-3">{message}</p>}
   {pending&&<div className="space-y-2"><p className="text-xs">No se confirmó el guardado. Reintenta la misma operación para evitar duplicados.</p><button className={primary} disabled={busy||!writable||!recovered} onClick={()=>void request(pending)}>Reintentar guardado</button></div>}
   {ready&&state&&<>
+   {owner&&<label className="block text-sm font-semibold">Restaurar respaldo de compras<input type="file" accept=".json,application/json" className={field} disabled={!canEdit} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void restore(file);}}/><span className="text-xs font-normal opacity-75">Solo archivos de este restaurante. No se reemplaza el historial existente.</span></label>}
    <label className="block text-xs font-semibold">Mes de compras<input type="month" className={field} value={month} onChange={e=>{if(/^\d{4}-\d{2}$/.test(e.target.value))setMonth(e.target.value);}}/></label>
    {summary&&<div className="grid grid-cols-2 lg:grid-cols-4 gap-2">{[['Compras del mes',formatCOP(summary.totalCop)],['Pagado de estas compras',formatCOP(summary.paidCop)],['Deuda total con proveedores',formatCOP(summary.allPendingCop)],['Compras del mes',String(summary.count)]].map(([label,value],i)=><div key={i} className="rounded-xl bg-[#F6F2EA] dark:bg-[#292521] p-3"><p className="text-xs opacity-80">{label}</p><p className="text-lg font-bold tabular-nums">{value}</p></div>)}</div>}
    <p className="text-xs opacity-75">Estos registros no descuentan dinero de caja automáticamente. Las compras no representan por sí solas el costo de los platos vendidos.</p>

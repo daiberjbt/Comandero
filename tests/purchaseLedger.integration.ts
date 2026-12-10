@@ -41,4 +41,11 @@ test('Purchase ledger REST: concurrent payments, duplicate retries, tenant isola
  await billing(r,Date.now()+3600000);
  assert.equal((await a.mutate(r,supplier)).status,'ok');
  assert.equal((await a.list(r)).purchases[0].paidCop,100000);
+ const snapshot=await a.list(r);
+ const backup={schemaVersion:1,restaurantId:r,...snapshot};
+ assert.equal((await a.mutate(r,{kind:'restore',backup})).status,'ok');
+ assert.equal((await b.mutate(other,{kind:'restore',backup})).status,'invalid');
+ assert.deepEqual(await a.list(r),snapshot);
+ assert.equal((await a.mutate(r,{kind:'restore',backup:{...backup,purchases:[{...snapshot.purchases[0],amountCop:1}]}})).status,'invalid');
+ assert.deepEqual(await a.list(r),snapshot);
 });

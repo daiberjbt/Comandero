@@ -1,4 +1,4 @@
-import {applyLedgerAction,type LedgerState} from '../src/utils/purchaseLedger.ts';
+import {applyLedgerAction,mergePurchaseBackup,type LedgerState} from '../src/utils/purchaseLedger.ts';
 import {CommercialUnavailable} from './commercialRepository.ts';
 type Doc={name:string;updateTime:string;fields?:Record<string,{stringValue?:string;integerValue?:string;booleanValue?:boolean}>};
 export function createPurchaseRepository(project:string,database:string,token:()=>Promise<string>,request:typeof fetch=fetch){
@@ -22,7 +22,10 @@ export function createPurchaseRepository(project:string,database:string,token:()
     const [old,billing]=await Promise.all([read(p),read('_platformCommercialV2/config/restaurants/'+r)]);
     const expiry=Number(billing?.fields?.proExpiresAtMs?.integerValue);
     if(!billing||billing.fields?.proRevoked?.booleanValue!==false||!Number.isFinite(expiry)||expiry<=Date.now())return {status:'expired' as const};
-    const result=applyLedgerAction(decode(old),raw);if(!result)return {status:'invalid' as const};
+    const current=decode(old);
+    const restore=raw&&typeof raw==='object'&&(raw as {kind?:unknown}).kind==='restore';
+    const merged=restore?mergePurchaseBackup(current,(raw as {backup?:unknown}).backup,r):null;
+    const result=restore?(merged?{state:merged,duplicate:JSON.stringify(merged)===JSON.stringify(current)}:null):applyLedgerAction(current,raw);if(!result)return {status:'invalid' as const};
     if(result.duplicate)return {status:'ok' as const,state:result.state};
     const payload=JSON.stringify(result.state);
     // Bounded below the Firestore document limit. Never silently truncate.
