@@ -1,3 +1,4 @@
+import { canKeepAppliedMenuOffer } from './menuOffers';
 import type {
   CashMovement,
   CashSession,
@@ -206,6 +207,7 @@ export function mergeOrderRecords(
         : remoteOrder.tip
       : remoteOrder.tip;
 
+  if(JSON.stringify(localOrder.appliedMenuOffer??null)!==JSON.stringify(remoteOrder.appliedMenuOffer??null)||!canKeepAppliedMenuOffer(remoteOrder.appliedMenuOffer,mergedItems,resolvedDiscount))return {resolved:remoteOrder,conflictReason:'La promoción cambió o los productos no coinciden. Actualiza la cuenta antes de continuar.'};
   const totals = calculateOrderTotals({
     items: mergedItems,
     discount: resolvedDiscount,
@@ -279,6 +281,7 @@ export function mergeDraftItemsIntoRemoteOrder(
   incRate: number
 ): OrderRecord {
   if (!localDraftOrder.items.length) return remoteOrder;
+  if(localDraftOrder.appliedMenuOffer||remoteOrder.appliedMenuOffer)throw new Error('No se pueden unir borradores con una promoción aplicada.');
   const mergedItems = mergeOrderItemsConcurrent(localDraftOrder.items, remoteOrder.items);
   const totals = calculateOrderTotals({
     items: mergedItems,

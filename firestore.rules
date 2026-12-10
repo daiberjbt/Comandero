@@ -363,8 +363,20 @@ service cloud.firestore {
         'id', 'restaurantId', 'orderNumber', 'tableId', 'tableName',
         'orderType', 'status', 'items', 'subtotal', 'discount', 'ivaTax', 'incTax', 'tax',
         'tip', 'total', 'paidAmount', 'payments', 'waiterId', 'waiterName',
-        'guestCount', 'openedAtMs', 'closedAtMs', 'version', 'createdAt', 'updatedAt'
+        'guestCount', 'openedAtMs', 'closedAtMs', 'version', 'createdAt', 'updatedAt', 'appliedMenuOffer'
       ]) &&
+      (!('appliedMenuOffer' in data) || (
+        data.appliedMenuOffer is map &&
+        data.appliedMenuOffer.keys().hasAll(['offerId','offerRevision','name','discountCop','appliedAtMs','basketKey']) &&
+        data.appliedMenuOffer.keys().hasOnly(['offerId','offerRevision','name','discountCop','appliedAtMs','basketKey']) &&
+        isValidId(data.appliedMenuOffer.offerId) &&
+        data.appliedMenuOffer.offerRevision is int && data.appliedMenuOffer.offerRevision >= 1 &&
+        data.appliedMenuOffer.name is string && data.appliedMenuOffer.name.size() <= 100 &&
+        data.appliedMenuOffer.discountCop is int && data.appliedMenuOffer.discountCop > 0 &&
+        data.appliedMenuOffer.discountCop == data.discount &&
+        data.appliedMenuOffer.appliedAtMs is int && data.appliedMenuOffer.appliedAtMs > 0 &&
+        data.appliedMenuOffer.basketKey is string && data.appliedMenuOffer.basketKey.size() <= 50000
+      )) &&
       data.id == orderId &&
       isValidId(data.id) &&
       data.restaurantId == restaurantId &&
@@ -854,6 +866,7 @@ service cloud.firestore {
           hasCurrentPro(restaurantId) &&
           request.resource.data.createdAt == request.time &&
           request.resource.data.updatedAt == request.time &&
+          !('appliedMenuOffer' in request.resource.data) &&
           isValidOrder(request.resource.data, restaurantId, orderId) &&
           (isPaidBootstrapOwner(restaurantId) || canCreateOperationalOrder(request.resource.data));
         function validOrderUpdate() {
@@ -867,6 +880,11 @@ service cloud.firestore {
           isValidId(orderId) &&
           !(old.status in ['paid', 'cancelled']) &&
           isValidOrder(next, restaurantId, orderId) &&
+          !changed.hasAny(['appliedMenuOffer']) &&
+          (!('appliedMenuOffer' in old) || (
+            next.items == old.items && next.discount == old.discount && next.subtotal == old.subtotal &&
+            next.tax == old.tax && next.get('ivaTax',0) == old.get('ivaTax',0) && next.get('incTax',0) == old.get('incTax',0)
+          )) &&
           next.id == old.id &&
           next.restaurantId == old.restaurantId &&
           next.orderNumber == old.orderNumber &&

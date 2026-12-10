@@ -1,3 +1,4 @@
+import { canKeepAppliedMenuOffer } from '../utils/menuOffers';
 import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -1439,6 +1440,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const srcOrder = ordersRef.current.find((o) => o.id === srcTable.currentOrderId);
         const dstOrder = ordersRef.current.find((o) => o.id === dstTable.currentOrderId);
         if (!srcOrder || !dstOrder) return;
+        if(srcOrder.appliedMenuOffer||dstOrder.appliedMenuOffer)throw new Error('Retira la promoción antes de unir cuentas.');
         if (isTerminalOrderStatus(srcOrder.status) || isTerminalOrderStatus(dstOrder.status)) {
           throw new Error('No se pueden fusionar pedidos ya pagados o cancelados.');
         }
@@ -1883,6 +1885,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const canDiscountOrTip = canRoleApplyDiscountOrTip(role);
       const requestedDiscount = canDiscountOrTip ? discount ?? existing.discount : existing.discount;
       const requestedTip = canDiscountOrTip ? tip ?? existing.tip : existing.tip;
+      if(!canKeepAppliedMenuOffer(existing.appliedMenuOffer,sanitizedItems,requestedDiscount))throw new Error('Retira la promoción antes de modificar los productos o el descuento.');
 
       const totals = calculateOrderTotals({
         items: sanitizedItems,
@@ -2061,6 +2064,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         })
         .filter((x): x is OrderItem => x !== null);
 
+      if(existing.appliedMenuOffer)throw new Error('Retira la promoción antes de cancelar productos.');
       const totals = calculateOrderTotals({
         items: nextItems,
         discount: existing.discount,
@@ -2156,6 +2160,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         const src = ordersRef.current.find((o) => o.id === sourceOrderId);
         if (!src || isTerminalOrderStatus(src.status) || itemIds.length === 0) return null;
+        if(src.appliedMenuOffer)throw new Error('Retira la promoción antes de dividir la cuenta.');
 
         if (src.paidAmount > 0 || src.payments.length > 0) {
           throw new Error(
@@ -2335,6 +2340,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const allPayments = [...existing.payments, ...stamped];
         const paidAmount = allPayments.reduce((s, p) => s + roundCOP(p.amount), 0);
 
+        if(!canKeepAppliedMenuOffer(existing.appliedMenuOffer,existing.items,discountAmount))throw new Error('El descuento promocional no coincide con la cuenta. Actualiza el pedido.');
         const totals = calculateOrderTotals({
           items: existing.items,
           discount: discountAmount,
