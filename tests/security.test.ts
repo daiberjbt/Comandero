@@ -616,12 +616,12 @@ test('promotion recovery requires original signed permission and active session;
  writeLicensingStore(licensingStorePath,store);
  const secret='qa-only-promotion-recovery-secret-123456789',oldSecret=process.env.PRO_MENU_OFFER_RECOVERY_SECRET,oldGate=process.env.PRO_MENU_OFFER_MUTATIONS;
  process.env.PRO_MENU_OFFER_RECOVERY_SECRET=secret;process.env.PRO_MENU_OFFER_MUTATIONS='true';
- let recoveries=0,removalChecks=0,changes=0,claimCalls=0;
+ let recoveries=0,removalChecks=0,changes=0,claimCalls=0,settleCalls=0;
  const order={id:'ord1',restaurantId:r,version:2,updatedAtMs:Date.now()} as import('../src/types/models').OrderRecord;
  const server=await startTestServer({licensingStorePath,verifyIdTokenFn:async token=>users.includes(token)?{uid:token,emailVerified:true,authTimeSec}:null,
  fetchMembershipFn:async(rest,uid)=>rest!==r?null:{status:'active',role:uid==='cashier'?'cajero':uid==='waiter'?'mesero':'admin'},
  fetchRestaurantOwnerFn:async rest=>rest===r?'owner':'',
- menuOfferRepository:{settleCheckoutClaim:async()=>({status:'forbidden' as const}),acquireCheckoutClaim:async(input,session)=>{claimCalls++;assert.equal(input.uid,'owner');assert.equal(input.attemptId,'attempt1');assert.equal(session.authTimeSec,authTimeSec);return {status:'forbidden' as const};},list:async()=>[],quote:async()=>({status:'invalid' as const}),mutate:async()=>({status:'invalid' as const}),canAuthorizeRemoval:async()=>{removalChecks++;return true;},changeOrderOffer:async()=>{changes++;return {status:'expired' as const};},recoverOrderOffer:async()=>{recoveries++;return {status:'ok' as const,outcome:'fenced' as const,version:2,order};}}});
+ menuOfferRepository:{settleCheckoutClaim:async(input,session,payment)=>{settleCalls++;assert.equal(input.uid,'owner');assert.equal(session.authTimeSec,authTimeSec);assert.deepEqual(payment,{tip:0,payments:[{paymentId:'pay1',methodId:'cash',amount:1000,receivedAmount:1000}]});return {status:'forbidden' as const};},acquireCheckoutClaim:async(input,session)=>{claimCalls++;assert.equal(input.uid,'owner');assert.equal(input.attemptId,'attempt1');assert.equal(session.authTimeSec,authTimeSec);return {status:'forbidden' as const};},list:async()=>[],quote:async()=>({status:'invalid' as const}),mutate:async()=>({status:'invalid' as const}),canAuthorizeRemoval:async()=>{removalChecks++;return true;},changeOrderOffer:async()=>{changes++;return {status:'expired' as const};},recoverOrderOffer:async()=>{recoveries++;return {status:'ok' as const,outcome:'fenced' as const,version:2,order};}}});
  try{
   const operation={kind:'remove',expectedVersion:1};
   const permit=(uid:string)=>issuePromotionRecoveryPermit(secret,uid,r,'ord1',operation);
@@ -635,6 +635,14 @@ test('promotion recovery requires original signed permission and active session;
    assert.equal((await post('owner','checkout-claim',{...payload,orderVersion:0})).status,400);
    assert.equal((await post('owner','checkout-claim',payload)).status,403);
    assert.equal(claimCalls,1);
+   const settlement={...payload,payment:{tip:0,payments:[{paymentId:'pay1',methodId:'cash',amount:1000,receivedAmount:1000,cashierId:'forged'}]}};
+   process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS='false';
+   assert.equal((await post('owner','checkout-settle',settlement)).status,503);
+   process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS='true';
+   assert.equal((await post('owner','checkout-settle',{...settlement,payment:{tip:0,payments:[]}})).status,400);
+   assert.equal((await post('owner','checkout-settle',settlement)).status,403);
+   assert.equal(settleCalls,1);
+
   }finally{if(oldClaimGate===undefined)delete process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS;else process.env.PRO_MENU_OFFER_CHECKOUT_CLAIMS=oldClaimGate;}
   assert.equal((await post('owner','permit')).status,200);
   assert.equal((await post('cashier','recover')).status,200);
