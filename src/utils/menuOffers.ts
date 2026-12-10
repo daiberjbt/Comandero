@@ -154,3 +154,18 @@ export function reconcileOrderOfferResponse(order:import('../types/models').Orde
  }
  return {...order,subtotal,discount,ivaTax,incTax,tax,tip,total,version:expectedVersion+1,appliedMenuOffer,updatedAtMs:Date.now()};
 }
+
+// Recovery must fence the original expected version before releasing a pending journal.
+// A read alone cannot prove that an in-flight request will not commit afterwards.
+export type PromotionRecoveryOutcome='applied'|'removed'|'superseded'|'fenced';
+export function classifyPromotionRecovery(order:import('../types/models').OrderRecord,expectedVersion:number,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number}):PromotionRecoveryOutcome|null{
+ if(!integer(expectedVersion,1,Number.MAX_SAFE_INTEGER-1)||!integer(order.version,1,Number.MAX_SAFE_INTEGER)||order.version<expectedVersion)return null;
+ if(order.version===expectedVersion)return 'fenced';
+ if(order.version===expectedVersion+1){
+  if(operation.kind==='apply'){
+   const a=order.appliedMenuOffer,q=operation.quote;
+   if(a&&q&&a.offerId===q.offerId&&a.offerRevision===q.offerRevision&&a.discountCop===q.discountCop&&a.name===q.name&&canKeepAppliedMenuOffer(a,order.items,order.discount))return 'applied';
+  }else if(!order.appliedMenuOffer&&order.discount===0)return 'removed';
+ }
+ return 'superseded';
+}

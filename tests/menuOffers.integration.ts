@@ -62,4 +62,18 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  const removal=await a.changeOrderOffer(r,'ord1',{kind:'remove',expectedVersion:2});assert.equal(removal.status,'ok');if(removal.status==='ok')assert.equal(removal.totals.total,21600);
  assert.equal((await readOrder()).appliedMenuOffer,undefined);
  await billing(Date.now()-1000);assert.equal((await a.changeOrderOffer(r,'ord1',{kind:'apply',quote:current.quote})).status,'expired');
+
+ // Recover after ambiguous timeout: fence original version and reject any delayed apply.
+ await billing(Date.now()+3600000);
+ await put('restaurants/'+r+'/orders/ord1',fullOrder);
+ const delayed=await a.quote(r,'ord1','lunch');if(delayed.status!=='ok')throw new Error('Missing quote');
+ const recovered=await b.recoverOrderOffer(r,'ord1',{kind:'apply',quote:delayed.quote});
+ assert.equal(recovered.status,'ok');if(recovered.status==='ok'){assert.equal(recovered.outcome,'fenced');assert.equal(recovered.version,2);}
+ assert.equal((await a.changeOrderOffer(r,'ord1',{kind:'apply',quote:delayed.quote})).status,'conflict');
+ assert.equal((await readOrder()).discount.integerValue,'0');
+ const fresh=await a.quote(r,'ord1','lunch');if(fresh.status!=='ok')throw new Error('Missing quote');
+ assert.equal((await a.changeOrderOffer(r,'ord1',{kind:'apply',quote:fresh.quote})).status,'ok');
+ const found=await b.recoverOrderOffer(r,'ord1',{kind:'apply',quote:fresh.quote});
+ assert.equal(found.status,'ok');if(found.status==='ok')assert.equal(found.outcome,'applied');
+ assert.equal((await b.recoverOrderOffer(other,'ord1',{kind:'apply',quote:fresh.quote})).status,'invalid');
 });

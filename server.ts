@@ -924,6 +924,25 @@ export function createServerApp(options?: ServerAppOptions): Express {
     res.status(result.status==='expired'?403:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':'La cuenta cambió o no admite la operación. Actualiza antes de continuar.'});
   }));
 
+  // Recovery stays available independently of the mutation release gate.
+  routePost('/api/pro/menu-offers/recover',safe(async(req,res)=>{
+    const {restaurantId,deviceId,generation,orderId,operation}=req.body??{};
+    if([restaurantId,deviceId,orderId].some(v=>typeof v!=='string'||!ID_PATTERN.test(v))||!Number.isSafeInteger(generation)||generation<1){res.status(400).json({ok:false,error:'Solicitud inválida.'});return;}
+    const caller=await authenticateCaller(req,res);if(!caller)return;
+    const uid=caller.user.uid;
+    if(!menuOfferLimiter(uid).allowed){res.status(429).json({ok:false,error:'Demasiadas solicitudes.'});return;}
+    const accountId='acct_'+uid;
+    const session=(await readCommercial({restaurantId:accountId})).store.restaurants[accountId]?.accountSession;
+    if(!session||!Number.isSafeInteger(caller.user.authTimeSec)||session.uid!==uid||session.deviceId!==deviceId||session.generation!==generation||session.authTimeSec!==caller.user.authTimeSec||session.expiresAtMs<=Date.now()||session.restaurantId!==restaurantId){res.status(403).json({ok:false,error:'Sesión no autorizada.'});return;}
+    const member=await fetchMembershipFn(restaurantId,uid,caller.idToken);
+    if(!member||member.status!=='active'||!['admin','cajero'].includes(member.role)){res.status(403).json({ok:false,error:'Acceso no autorizado.'});return;}
+    menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
+    if(!operation||!['apply','remove'].includes(operation.kind)){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
+    const result=await menuOfferRepository.recoverOrderOffer(restaurantId,orderId,operation);
+    if(result.status==='ok'){res.json({ok:true,version:result.version,outcome:result.outcome});return;}
+    res.status(409).json({ok:false,error:'No se pudo confirmar el estado de la cuenta. Conserva la operación pendiente.'});
+  }));
+
   // Operational offer catalog is read on demand, never through a new listener.
   routePost('/api/pro/menu-offers/available',safe(async(req,res)=>{
     const {restaurantId,deviceId,generation}=req.body??{};
