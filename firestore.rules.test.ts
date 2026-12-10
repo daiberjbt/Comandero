@@ -1033,6 +1033,16 @@ test('promotional checkout: concurrent authenticated transactions preserve one p
  await assertSucceeds(updateDoc(cd,{expectedCash:129160,totalSales:29160,appliedPaymentIds:['diag'],salesByMethod:{Efectivo:29160},version:2,updatedAt:serverTimestamp()}));
  await assertSucceeds(updateDoc(td,{status:'available',currentOrderId:deleteField(),version:2,updatedAt:serverTimestamp()}));
  await seed();
- const results=await Promise.all([pay('u_admin','p1'),pay('u_cashier','p2')]);
- assert.equal(results.filter(Boolean).length,1);await verify(true);
+ // Both authorized identities must be able to settle independently.
+ assert.equal(await pay('u_admin','solo-admin'),true);await verify(true);
+ await seed();assert.equal(await pay('u_cashier','solo-cashier'),true);await verify(true);
+ await seed();
+ // A stale concurrent write may be denied by rules before the SDK retries.
+ // Require one actual success, and allow only an explicit authorization rejection
+ // or a transaction that observes the already-settled order for the loser.
+ const results=await Promise.allSettled([pay('u_admin','p1'),pay('u_cashier','p2')]);
+ assert.equal(results.filter(r=>r.status==='fulfilled'&&r.value===true).length,1);
+ for(const r of results){if(r.status==='rejected')assert.equal(r.reason?.code,'permission-denied');}
+ await verify(true);
+ assert.equal(await pay('u_admin','retry-after-paid'),false);await verify(true);
 });
