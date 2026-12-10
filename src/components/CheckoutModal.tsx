@@ -1,3 +1,4 @@
+import {promotionalPaymentTotals} from '../utils/menuOffers';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Clock, FileDown, Plus, Printer, Trash2, Users, X } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
@@ -46,7 +47,7 @@ export const CheckoutModal: React.FC<{
 
   const baseTotals = useMemo(() => {
     if (!order) return { subtotal: 0, discount: 0, ivaTax: 0, incTax: 0, tax: 0, tip: 0, total: 0 };
-    const pre = calculateOrderTotals({
+    const pre = order.appliedMenuOffer?promotionalPaymentTotals(order,0):calculateOrderTotals({
       items: order.items,
       discount,
       taxRate: restaurant.taxRate,
@@ -55,7 +56,7 @@ export const CheckoutModal: React.FC<{
     });
     const suggestedTip = roundCOP(((pre.subtotal - pre.discount) * (restaurant.suggestedTipRate || 0)) / 100);
     const tipAmount = includeTip ? (customTip !== null ? customTip : suggestedTip) : 0;
-    return calculateOrderTotals({
+    return order.appliedMenuOffer?promotionalPaymentTotals(order,roundCOP(tipAmount)):calculateOrderTotals({
       items: order.items,
       discount,
       taxRate: restaurant.taxRate,
@@ -101,7 +102,7 @@ export const CheckoutModal: React.FC<{
 
     const nextDiscount = Math.max(0, roundCOP(order.discount || 0));
     setDiscount(nextDiscount);
-    const pre = calculateOrderTotals({
+    const pre = order.appliedMenuOffer?promotionalPaymentTotals(order,0):calculateOrderTotals({
       items: order.items,
       discount: nextDiscount,
       taxRate: restaurant.taxRate,
@@ -110,7 +111,7 @@ export const CheckoutModal: React.FC<{
     });
     const suggestedTip = roundCOP(((pre.subtotal - pre.discount) * (restaurant.suggestedTipRate || 0)) / 100);
     const tipAmount = includeTip ? (customTip !== null ? customTip : suggestedTip) : 0;
-    const totals = calculateOrderTotals({
+    const totals = order.appliedMenuOffer?promotionalPaymentTotals(order,roundCOP(tipAmount)):calculateOrderTotals({
       items: order.items,
       discount: nextDiscount,
       taxRate: restaurant.taxRate,
@@ -329,7 +330,8 @@ export const CheckoutModal: React.FC<{
                     type="number"
                     min={0}
                     max={baseTotals.subtotal}
-                    value={discount}
+                    value={order.appliedMenuOffer?order.discount:discount}
+                    disabled={!!order.appliedMenuOffer}
                     onChange={(e) =>
                       setDiscount(
                         Math.min(baseTotals.subtotal, Math.max(0, roundCOP(Number(e.target.value))))
@@ -341,7 +343,7 @@ export const CheckoutModal: React.FC<{
                 {baseTotals.ivaTax > 0 && (
                   <div className="flex justify-between">
                     <span className="text-[#6E675F] dark:text-[#A8A095]">
-                      IVA ({restaurant.taxRate}%)
+                      IVA {order.appliedMenuOffer?'confirmado':`(${restaurant.taxRate}%)`}
                     </span>
                     <span className="tabular-nums">{formatCOP(baseTotals.ivaTax)}</span>
                   </div>
@@ -349,7 +351,7 @@ export const CheckoutModal: React.FC<{
                 {baseTotals.incTax > 0 && (
                   <div className="flex justify-between">
                     <span className="text-[#6E675F] dark:text-[#A8A095]">
-                      Impoconsumo INC ({restaurant.incRate}%)
+                      Impoconsumo INC {order.appliedMenuOffer?'confirmado':`(${restaurant.incRate}%)`}
                     </span>
                     <span className="tabular-nums">{formatCOP(baseTotals.incTax)}</span>
                   </div>
