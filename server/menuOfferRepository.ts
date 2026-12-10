@@ -170,3 +170,34 @@ export function verifyPromotionRecoveryPermit(secret:string,permit:unknown,uid:s
   return p.uid===uid&&p.restaurantId===restaurantId&&p.orderId===orderId&&JSON.stringify(p.operation)===JSON.stringify(operation)&&Number.isSafeInteger(p.issuedAt)&&p.issuedAt<=now&&(recoveryOnly||now-p.issuedAt<=30*86400000);
  }catch{return false;}
 }
+
+
+// Server-side checkout reservation policy. The caller must use a conditional
+// Firestore commit over the reservation AND canonical order snapshot. No TTL:
+// an expired timer cannot prove that physical money was never received.
+export type PromotionalCheckoutClaim = {
+ restaurantId:string; orderId:string; uid:string; attemptId:string;
+ orderVersion:number; cashSessionId:string; createdAtMs:number;
+};
+export function planPromotionalCheckoutClaim(
+ current:PromotionalCheckoutClaim|null,
+ input:Omit<PromotionalCheckoutClaim,'createdAtMs'>,
+ order:Pick<OrderRecord,'id'|'restaurantId'|'version'|'status'|'appliedMenuOffer'|'paidAmount'|'total'>,
+ nowMs:number
+):{status:'acquire'|'same';claim:PromotionalCheckoutClaim}|{status:'conflict'|'invalid'}{
+ if(![input.restaurantId,input.orderId,input.uid,input.attemptId,input.cashSessionId].every(validId)||
+    !Number.isSafeInteger(input.orderVersion)||input.orderVersion<1||
+    !Number.isSafeInteger(nowMs)||nowMs<0)return {status:'invalid'};
+ if(order.id!==input.orderId||order.restaurantId!==input.restaurantId||
+    order.version!==input.orderVersion||!order.appliedMenuOffer||
+    !['open','delivered'].includes(order.status)||
+    !Number.isSafeInteger(order.paidAmount)||order.paidAmount<0||
+    !Number.isSafeInteger(order.total)||order.total<=order.paidAmount)return {status:'invalid'};
+ if(current){
+  const same=current.restaurantId===input.restaurantId&&current.orderId===input.orderId&&
+   current.uid===input.uid&&current.attemptId===input.attemptId&&
+   current.orderVersion===input.orderVersion&&current.cashSessionId===input.cashSessionId;
+  return same?{status:'same',claim:current}:{status:'conflict'};
+ }
+ return {status:'acquire',claim:{...input,createdAtMs:nowMs}};
+}
