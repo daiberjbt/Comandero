@@ -1,0 +1,18 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {validatePurchase,validateSupplier,summarizePurchases,validPurchaseDate} from '../src/utils/purchaseLedger';
+const supplier=validateSupplier({id:'s1',name:'Proveedor',contact:'',archived:false})!;
+const raw={id:'p1',supplierId:'s1',description:'Verduras',category:'food',date:'2026-12-10',amountCop:100000,paidCop:40000,reference:'',notes:''};
+test('purchase validation and outstanding balances',()=>{
+ const p=validatePurchase(raw,supplier);assert.ok(p);
+ assert.deepEqual(summarizePurchases([p],'2026-12-01','2026-12-31'),{count:1,totalCop:100000,paidCop:40000,pendingCop:60000,allPendingCop:60000});
+ assert.equal(summarizePurchases([p],'2027-01-01','2027-01-31').allPendingCop,60000);
+ assert.throws(()=>summarizePurchases([p,p],'2026-12-01','2026-12-31'));
+ assert.throws(()=>summarizePurchases([p],'2026-12-31','2026-12-01'));
+});
+test('reject invalid dates, amounts, foreign or archived supplier and invalid category',()=>{
+ for(const change of [{amountCop:-1},{amountCop:2.3},{paidCop:100001},{supplierId:'other'},{category:'__proto__'},{date:'2026-02-30'},{notes:'x'.repeat(201)}])assert.equal(validatePurchase({...raw,...change},supplier),null);
+ assert.equal(validatePurchase(raw,{...supplier,archived:true}),null);
+ assert.equal(validPurchaseDate('2024-02-29'),true);
+ assert.equal(validPurchaseDate('2025-02-29'),false);
+});
