@@ -180,23 +180,29 @@ export function createMenuOfferRepository(project:string,database:string,token:(
 
   // Recovery-only reads: do not relax Firestore's subscription-based rules.
   // The exact immutable receipt/audit must exist before any financial snapshot is returned.
-  async checkoutRecoverySnapshots(r:string,orderId:string,uid:string,session:{deviceId:string;generation:number;authTimeSec:number},input:{attemptId:string;kind:'settled'|'released'}){
-   if(![r,orderId,uid,session.deviceId,input?.attemptId].every(validId)||!['settled','released'].includes(input.kind)||![session.generation,session.authTimeSec].every(v=>Number.isSafeInteger(v)&&v>0))return {status:'invalid' as const};
+  async checkoutRecoverySnapshots(r:string,orderId:string,uid:string,session:{deviceId:string;generation:number;authTimeSec:number},input:{attemptId:string;kind:'settled'|'released'|'resolved';origin?:true}){
+   if(![r,orderId,uid,session.deviceId,input?.attemptId].every(validId)||!(input.origin===true?input.kind==='resolved':['settled','released'].includes(input.kind))||![session.generation,session.authTimeSec].every(v=>Number.isSafeInteger(v)&&v>0))return {status:'invalid' as const};
    const [config,account,member,billing]=await Promise.all([read('restaurants/'+r),read('_platformCommercialV2/config/restaurants/acct_'+uid),read('restaurants/'+r+'/members/'+uid),read('_platformCommercialV2/config/restaurants/'+r)]);
    let active:any;try{active=JSON.parse(account?.fields?.payload?.stringValue??'null')?.accountSession;}catch{throw new CommercialUnavailable();}
-   if(!config||config.fields?.ownerId?.stringValue!==uid||!member||member.fields?.status?.stringValue!=='active'||member.fields?.role?.stringValue!=='admin'||!billing||!active||active.uid!==uid||active.restaurantId!==r||active.deviceId!==session.deviceId||active.generation!==session.generation||active.authTimeSec!==session.authTimeSec||!Number.isSafeInteger(active.expiresAtMs)||active.expiresAtMs<=Date.now())return {status:'forbidden' as const};
-   const proofPath=input.kind==='settled'?'_proCheckoutReceipts/'+r+'/orders/'+orderId:'_proCheckoutRecoveryAudit/'+r+'/orders/'+orderId+'/attempts/'+input.attemptId;
-   const proofDoc=await read(proofPath);
+   const owner=config?.fields?.ownerId?.stringValue===uid&&member?.fields?.role?.stringValue==='admin';
+   const expiry=Number(billing?.fields?.proExpiresAtMs?.integerValue);
+   const originAllowed=input.origin===true&&['admin','cajero'].includes(member?.fields?.role?.stringValue??'')&&billing?.fields?.proRevoked?.booleanValue===false&&Number.isSafeInteger(expiry)&&expiry>Date.now()&&billing?.fields?.authorizedDevices?.mapValue?.fields?.[session.deviceId]?.stringValue===uid;
+   if(!config||(!input.origin?!owner:!originAllowed)||!member||member.fields?.status?.stringValue!=='active'||!billing||!active||active.uid!==uid||active.restaurantId!==r||active.deviceId!==session.deviceId||active.generation!==session.generation||active.authTimeSec!==session.authTimeSec||!Number.isSafeInteger(active.expiresAtMs)||active.expiresAtMs<=Date.now())return {status:'forbidden' as const};
+   let kind:'settled'|'released'=input.kind==='released'?'released':'settled';
+   const receiptPath='_proCheckoutReceipts/'+r+'/orders/'+orderId,auditPath='_proCheckoutRecoveryAudit/'+r+'/orders/'+orderId+'/attempts/'+input.attemptId;
+   let proofDoc=await read(kind==='settled'?receiptPath:auditPath);
+   if(input.origin===true&&(!proofDoc||unpack(proofDoc.fields).attemptId!==input.attemptId)){kind='released';proofDoc=await read(auditPath);}
    if(!proofDoc)return {status:'conflict' as const};
    const proof=unpack(proofDoc.fields);
+   if(input.origin===true&&(kind==='settled'?(proof.uid!==uid||proof.deviceId!==session.deviceId):(proof.claimedBy!==uid||proof.claimDeviceId!==session.deviceId)))return {status:'forbidden' as const};
    if(proof.restaurantId!==r||proof.orderId!==orderId||proof.attemptId!==input.attemptId||!validId(proof.cashSessionId))return {status:'conflict' as const};
    const orderDoc=await read('restaurants/'+r+'/orders/'+orderId);
    if(!orderDoc)return {status:'conflict' as const};
    const order=unpack(orderDoc.fields) as unknown as OrderRecord;
    if(order.id!==orderId||order.restaurantId!==r||!order.appliedMenuOffer||!Array.isArray(order.payments)||order.payments.reduce((sum,p)=>sum+p.amount,0)!==order.paidAmount||!Number.isSafeInteger(order.paidAmount)||order.paidAmount<0||!Number.isSafeInteger(order.version)||order.version<1)return {status:'conflict' as const};
-   if(input.kind==='released'){
-    if(proof.outcome!=='released_without_payment'||proof.ownerUid!==uid||proof.resolvedVersion!==order.version||proof.previousPaidAmount!==order.paidAmount||!['open','delivered'].includes(order.status)||order.total<=order.paidAmount)return {status:'conflict' as const};
-    if(active.expiresAtMs<=Date.now())return {status:'forbidden' as const};
+   if(kind==='released'){
+    if(proof.outcome!=='released_without_payment'||(!input.origin&&proof.ownerUid!==uid)||proof.resolvedVersion!==order.version||proof.previousPaidAmount!==order.paidAmount||!['open','delivered'].includes(order.status)||order.total<=order.paidAmount)return {status:'conflict' as const};
+    if(active.expiresAtMs<=Date.now()||(input.origin===true&&expiry<=Date.now()))return {status:'forbidden' as const};
     return {status:'ok' as const,kind:'released' as const,audit:proof,order};
    }
    if(proof.settledVersion!==order.version||proof.paidAmount!==order.paidAmount||order.status!=='paid'||order.paidAmount!==order.total||!Array.isArray(proof.paymentIds)||!proof.paymentIds.length||!proof.paymentIds.every(id=>validId(id)&&order.payments.some(p=>p.paymentId===id))||(order.tableId!==undefined&&!validId(order.tableId)))return {status:'conflict' as const};
@@ -204,7 +210,7 @@ export function createMenuOfferRepository(project:string,database:string,token:(
    if(!cashDoc||(order.tableId&&!tableDoc))return {status:'conflict' as const};
    const cash=unpack(cashDoc.fields) as unknown as CashSession,table=tableDoc?unpack(tableDoc.fields) as unknown as TableNode:null;
    if(cash.restaurantId!==r||cash.id!==proof.cashSessionId||!Array.isArray(cash.appliedPaymentIds)||!proof.paymentIds.every(id=>cash.appliedPaymentIds!.includes(id))||(table&&(table.restaurantId!==r||table.id!==order.tableId||table.currentOrderId===order.id)))return {status:'conflict' as const};
-   if(active.expiresAtMs<=Date.now())return {status:'forbidden' as const};
+   if(active.expiresAtMs<=Date.now()||(input.origin===true&&expiry<=Date.now()))return {status:'forbidden' as const};
    return {status:'ok' as const,kind:'settled' as const,receipt:proof,order,cash,table};
   },
 
