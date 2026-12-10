@@ -1,4 +1,4 @@
-import {reserveCheckoutAttempt,readCheckoutAttempt,type CheckoutAttempt} from '../db/indexedDb';
+import {reserveCheckoutAttempt,readCheckoutAttempt,type CheckoutAttempt,reserveCheckoutSettlement,readCheckoutSettlement,type CheckoutSettlementJournal,type CheckoutSettlementPayment} from '../db/indexedDb';
 export type CheckoutClaim = CheckoutAttempt & {authTimeSec:number;createdAtMs:number};
 export function matchesCheckoutClaim(attempt:CheckoutAttempt,raw:unknown):raw is CheckoutClaim{
  if(!raw||typeof raw!=='object')return false;
@@ -25,4 +25,42 @@ export async function authorizeCheckoutAttempt(input:Omit<CheckoutAttempt,'attem
  const saved=await readCheckoutAttempt(input.uid,input.restaurantId,input.orderId);
  if(!isCurrent()||!saved||!matchesCheckoutClaim(saved,result.claim))throw fail();
  return result.claim;
+}
+
+
+export interface CheckoutSettlementReceipt extends CheckoutAttempt {
+ authTimeSec:number;digest:string;settledAtMs:number;paidAmount:number;settledVersion:number;paymentIds:string[];
+}
+async function settlementDigest(journal:CheckoutSettlementJournal):Promise<string>{
+ const bytes=new TextEncoder().encode(JSON.stringify({tip:journal.tip,payments:journal.payments.map(p=>({paymentId:p.paymentId,methodId:p.methodId,amount:p.amount,receivedAmount:p.receivedAmount}))}));
+ return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+}
+export async function matchesCheckoutSettlement(journal:CheckoutSettlementJournal,raw:unknown):Promise<boolean>{
+ if(!raw||typeof raw!=='object')return false;
+ const r=raw as CheckoutSettlementReceipt,a=journal.attempt;
+ return r.uid===a.uid&&r.restaurantId===a.restaurantId&&r.orderId===a.orderId&&r.orderVersion===a.orderVersion&&r.cashSessionId===a.cashSessionId&&r.deviceId===a.deviceId&&r.generation===a.generation&&r.attemptId===a.attemptId&&r.authTimeSec===journal.authTimeSec&&r.settledVersion===a.orderVersion+1&&Number.isSafeInteger(r.settledAtMs)&&r.settledAtMs>=0&&Number.isSafeInteger(r.paidAmount)&&r.paidAmount>=journal.payments.reduce((sum,p)=>sum+p.amount,0)&&r.paidAmount<=600000000&&Array.isArray(r.paymentIds)&&JSON.stringify(r.paymentIds)===JSON.stringify(journal.payments.map(p=>p.paymentId))&&r.digest===await settlementDigest(journal);
+}
+
+
+// Persist before transmission, and keep both journals even on a valid receipt.
+// Reconciliation of authoritative order/cash/table snapshots is a separate step.
+export async function submitCheckoutSettlement(claim:CheckoutClaim,payment:{tip:number;payments:CheckoutSettlementPayment[]},token:string,isCurrent:()=>boolean,expectedAuthTimeSec:number,request:typeof fetch=fetch):Promise<CheckoutSettlementReceipt>{
+ const fail=()=>new Error('Liquidación sin conciliación confirmada. Conserva el intento; no vuelvas a recibir dinero.');
+ if(!token||!isCurrent()||!Number.isSafeInteger(expectedAuthTimeSec)||expectedAuthTimeSec<1||!claim||claim.authTimeSec!==expectedAuthTimeSec)throw fail();
+ const attempt=await readCheckoutAttempt(claim.uid,claim.restaurantId,claim.orderId);
+ if(!attempt||!matchesCheckoutClaim(attempt,claim)||!isCurrent())throw fail();
+ if(!await reserveCheckoutSettlement({attempt,authTimeSec:expectedAuthTimeSec,tip:payment.tip,payments:payment.payments})||!isCurrent())throw fail();
+ const journal=await readCheckoutSettlement(attempt.uid,attempt.restaurantId,attempt.orderId);
+ if(!journal||journal.authTimeSec!==expectedAuthTimeSec||!matchesCheckoutClaim(journal.attempt,claim)||!isCurrent())throw fail();
+ let response:Response,data:unknown;
+ try{
+  response=await request('/api/pro/menu-offers/checkout-settle',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:attempt.restaurantId,orderId:attempt.orderId,orderVersion:attempt.orderVersion,cashSessionId:attempt.cashSessionId,deviceId:attempt.deviceId,generation:attempt.generation,attemptId:attempt.attemptId,payment:{tip:journal.tip,payments:journal.payments}}),signal:AbortSignal.timeout(20000)});
+  data=await response.json();
+ }catch{throw fail();}
+ if(!isCurrent()||!response.ok||!data||typeof data!=='object')throw fail();
+ const result=data as {ok?:unknown;receipt?:unknown};
+ if(result.ok!==true||!await matchesCheckoutSettlement(journal,result.receipt)||!isCurrent())throw fail();
+ const saved=await readCheckoutSettlement(attempt.uid,attempt.restaurantId,attempt.orderId);
+ if(!saved||JSON.stringify(saved)!==JSON.stringify(journal)||!isCurrent())throw fail();
+ return result.receipt as CheckoutSettlementReceipt;
 }
