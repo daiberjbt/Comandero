@@ -240,6 +240,36 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  assert.equal((await a.acquireCheckoutClaim({...releaseAttempt,orderVersion:releaseOffer.version+1},winnerSession)).status,'conflict');
  assert.equal((await a.acquireCheckoutClaim({...releaseAttempt,attemptId:'freshattempt',orderVersion:releaseOffer.version+1},winnerSession)).status,'ok');
 
+ // Recovery of money already received: original cashier unavailable, owner on another session.
+ const freshAttempt={...releaseAttempt,attemptId:'freshattempt',orderVersion:releaseOffer.version+1};
+ const ownerAttempt={...freshAttempt,uid:owner};
+ const evidence={moneyReceived:true as const,reason:'Dinero recibido y verificado por el propietario.'};
+ const recoveryPayment={tip:0,payments:[{paymentId:'recoveredpayment',methodId:'cash',amount:releaseOffer.totals.total,receivedAmount:releaseOffer.totals.total}]};
+ assert.equal((await a.settleCheckoutClaim(freshAttempt,winnerSession,recoveryPayment,evidence)).status,'forbidden');
+ assert.equal((await a.settleCheckoutClaim(ownerAttempt,{...ownerSession,generation:1},recoveryPayment,evidence)).status,'forbidden');
+ assert.equal((await a.settleCheckoutClaim(ownerAttempt,ownerSession,recoveryPayment,{...evidence,reason:'no'})).status,'invalid');
+ await put('restaurants/'+r+'/members/'+winner.uid,{status:'revoked',role:'cajero'});
+ await put('_platformCommercialV2/config/restaurants/'+r,{proExpiresAtMs:Date.now()-1000,proRevoked:false,authorizedDevices:{}});
+ const beforeRecovered=(await (await get('restaurants/'+r+'/cashSessions/cash1')).json()).fields;
+ assert.equal((await a.settleCheckoutClaim(freshAttempt,winnerSession,recoveryPayment)).status,'expired');
+ assert.equal((await a.settleCheckoutClaim({...ownerAttempt,attemptId:'wrong'},ownerSession,recoveryPayment,evidence)).status,'conflict');
+ const recoveredPayments=await Promise.all([a.settleCheckoutClaim(ownerAttempt,ownerSession,recoveryPayment,evidence),b.settleCheckoutClaim(ownerAttempt,ownerSession,recoveryPayment,evidence)]);
+ assert.ok(recoveredPayments.every(x=>x.status==='ok'));
+ assert.equal(recoveredPayments.filter(x=>x.status==='ok'&&!x.duplicate).length,1);
+ assert.equal(recoveredPayments.filter(x=>x.status==='ok'&&x.duplicate).length,1);
+ const recoveredOrder=(await (await get('restaurants/'+r+'/orders/'+releaseId)).json()).fields;
+ assert.equal(recoveredOrder.status.stringValue,'paid');assert.equal(recoveredOrder.payments.arrayValue.values.length,1);
+ const recoveredCash=(await (await get('restaurants/'+r+'/cashSessions/cash1')).json()).fields;
+ assert.equal(Number(recoveredCash.totalSales.integerValue),Number(beforeRecovered.totalSales.integerValue)+releaseOffer.totals.total);
+ const recoveredReceipt=(await (await get('_proCheckoutReceipts/'+r+'/orders/'+releaseId)).json()).fields;
+ assert.equal(recoveredReceipt.uid.stringValue,winner.uid);assert.equal(recoveredReceipt.recoveredBy.stringValue,owner);
+ assert.equal(recoveredReceipt.recoveryReason.stringValue,evidence.reason);
+ assert.equal((await get(lockPath)).status,404);
+ assert.equal((await a.settleCheckoutClaim(ownerAttempt,ownerSession,recoveryPayment,{...evidence,reason:'Motivo distinto de recuperación.'})).status,'conflict');
+ const recoveredInspection=await a.inspectCheckoutRecovery(r,releaseId,owner,ownerSession);
+ assert.equal(recoveredInspection.status,'ok');if(recoveredInspection.status==='ok')assert.equal(recoveredInspection.outcome,'settled');
+
+
 
 
 
