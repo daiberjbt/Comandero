@@ -64,6 +64,7 @@ export interface PersistedEntitlement extends LegacyEntitlementRecord {}
 
 export interface ServerAppOptions {
   publicMenuRepository?: PublicMenuRepository;
+  purchaseRepository?: ReturnType<typeof createPurchaseRepository>;
   commercialRepository?: CommercialRepository | SplitCommercialRepository;
   entitlementSecret?: string;
   activationSecret?: string;
@@ -800,7 +801,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
 
 
   // Private purchase ledger: owner/delegated administrator only, never public QR access.
-  let purchaseRepository:ReturnType<typeof createPurchaseRepository>|undefined;
+  let purchaseRepository=options?.purchaseRepository;
   const purchaseLimiter=createSlidingWindowRateLimiter(30,60000,3000);
   routePost(['/api/pro/purchases','/api/pro/purchases/restore'],safe(async(req,res)=>{
     const {restaurantId,deviceId,generation,action,month}=req.body??{};
@@ -817,12 +818,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const active=hasLivePro(billing,Date.now());
     // Owner can export existing data after expiration, but cannot modify it.
     if(!active&&(action!==undefined||!await isOwner(restaurantId,uid,caller.idToken))){res.status(403).json({ok:false,error:'Necesitas Plan Pro vigente.'});return;}
+    const restoring=req.path==='/api/pro/purchases/restore';
+    if(restoring!==(action?.kind==='restore')){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
+    if(restoring&&!await isOwner(restaurantId,uid,caller.idToken)){res.status(403).json({ok:false,error:'Solo el propietario puede restaurar respaldos.'});return;}
     purchaseRepository??=createPurchaseRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
     if(month!==undefined&&(typeof month!=='string'||!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))){res.status(400).json({ok:false,error:'Mes inválido.'});return;}
     if(action===undefined){if(month!==undefined){res.json({ok:true,readOnly:!active,...await purchaseRepository.listMonth(restaurantId,month)});return;}res.json({ok:true,readOnly:!active,state:await purchaseRepository.list(restaurantId)});return;}
-    const restoring=req.path==='/api/pro/purchases/restore';
-    if(restoring!== (action?.kind==='restore')){res.status(400).json({ok:false,error:'Operación inválida.'});return;}
-    if(restoring&&!await isOwner(restaurantId,uid,caller.idToken)){res.status(403).json({ok:false,error:'Solo el propietario puede restaurar respaldos.'});return;}
     const result=await purchaseRepository.mutate(restaurantId,action,month);
     if(result.status==='ok'){if(month!==undefined){const purchases=result.state.purchases.filter(p=>p.date.startsWith(month+'-')),ids=new Set(purchases.map(p=>p.id));res.json({ok:true,readOnly:false,state:{suppliers:result.state.suppliers,purchases,payments:result.state.payments.filter(p=>ids.has(p.purchaseId))},allPendingCop:'allPendingCop' in result?result.allPendingCop:result.state.purchases.reduce((n,p)=>n+p.amountCop-p.paidCop,0)});return;}res.json({ok:true,readOnly:false,state:result.state});return;}
     res.status(result.status==='expired'?403:result.status==='invalid'?400:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':result.status==='capacity'?'Se alcanzó el límite del registro. No se perdió información.':result.status==='conflict'?'Otro dispositivo modificó los datos. Actualiza e intenta nuevamente.':'Datos inválidos, duplicados o saldo insuficiente.'});

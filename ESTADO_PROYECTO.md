@@ -19,3 +19,6 @@ Actualizado: 2026-12-10.
 6. Mejoras operativas, facilidad de uso e integridad de datos.
 ## Restricciones
 Funciones avanzadas Pro vigente, preservar diseño y offline principal, minimización Firebase, historial sin eliminación al vencimiento. No fidelización, reservas ni domicilios. QA antes de main y Render. No costos adicionales sin autorización.
+
+## Auditoría de publicación
+- eb24803: QA en ejecución al revisar. Nuevo cambio: validación de operación/restauración antes de construir repositorio, eliminación condicional de operación local para no borrar una operación nueva de otra pestaña, pruebas de denegación directa Firestore para todos los roles y rutas sin autenticación/sesión. Pendiente: QA del nuevo commit, pruebas de sesión válida por rol/propietario, recuperación en navegador. Producción intacta.

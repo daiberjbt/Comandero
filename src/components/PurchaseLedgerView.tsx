@@ -48,15 +48,21 @@ export function PurchaseLedgerView(){
     if(previous?.value&&JSON.stringify(previous.value)!==JSON.stringify(action)){await tx.done;setPending(previous.value as PendingAction);throw new Error('Existe un guardado pendiente. Confírmalo primero.');}
     await tx.store.put({key:pendingKey,value:action});await tx.done;if(stamp!==epoch.current)return;setPending(action);
    }
+   const clearOwnJournal=async()=>{
+    if(!journalDb||!action)return;
+    const tx=journalDb.transaction('meta','readwrite'),row=await tx.store.get(pendingKey);
+    if(JSON.stringify(row?.value)===JSON.stringify(action))await tx.store.delete(pendingKey);
+    await tx.done;
+   };
    const deviceId=await getOrCreateDeviceId(),token=await firebaseUser.getIdToken();
    if(stamp!==epoch.current)return;
    const response=await fetch(action?.kind==='restore'?'/api/pro/purchases/restore':'/api/pro/purchases',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:accountSession.generation,action,month}),signal:AbortSignal.timeout(20000)});
    const data=await response.json();if(stamp!==epoch.current)return;
-   if(!response.ok||!data.ok){if(response.status===400&&action&&journalDb){await journalDb.delete('meta',pendingKey);if(stamp===epoch.current)setPending(null);}if(response.status===403){setState(null);setReadOnly(true);}throw new Error(data.error||'No se pudo completar la solicitud.');}
+   if(!response.ok||!data.ok){if(response.status===400&&action&&journalDb){await clearOwnJournal();if(stamp===epoch.current)setPending(null);}if(response.status===403){setState(null);setReadOnly(true);}throw new Error(data.error||'No se pudo completar la solicitud.');}
    if(!Array.isArray(data.state?.suppliers)||!Array.isArray(data.state?.purchases)||!Array.isArray(data.state?.payments))throw new Error('Respuesta inválida.');
    if(!Number.isSafeInteger(data.allPendingCop)||data.allPendingCop<0)throw new Error('Saldo inválido.');
    setState(data.state);setAllPending(data.allPendingCop);setReadOnly(data.readOnly===true);
-   if(action&&journalDb){await journalDb.delete('meta',pendingKey);if(stamp===epoch.current){setPending(null);setForm(null);setMessage('Registro guardado correctamente.');}}
+   if(action&&journalDb){await clearOwnJournal();if(stamp===epoch.current){setPending(null);setForm(null);setMessage('Registro guardado correctamente.');}}
   }catch(e){if(stamp===epoch.current)setMessage(e instanceof Error?e.message:'No se pudo confirmar la operación.');}
   finally{if(stamp===epoch.current){running.current=false;setBusy(false);}}
  }

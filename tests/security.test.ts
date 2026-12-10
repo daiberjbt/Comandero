@@ -495,3 +495,15 @@ test('security headers protect valid responses and 404 pages; malformed bodies a
  const bad=await fetch(srv.baseUrl+'/api/session/authorize',{method:'POST',headers:{'Content-Type':'application/json'},body:'{'});
  assert.equal(bad.status,400);assert.equal(bad.headers.get('cache-control'),'no-store');
 });
+
+test('purchase endpoints reject unauthenticated, malformed and unenrolled sessions before storage access',async()=>{
+ const body={restaurantId:'rest_cloud_1',deviceId:'device1',generation:1,month:'2026-12'};
+ for(const route of ['/api/pro/purchases','/api/pro/purchases/restore']){
+  const post=(token:string|undefined,data:unknown)=>fetch(srv.baseUrl+route,{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(data)});
+  assert.equal((await post(undefined,body)).status,401);
+  assert.equal((await post('token_unverified',body)).status,401);
+  assert.equal((await post('token_admin',{...body,restaurantId:'../other'})).status,400);
+  assert.equal((await post('token_admin',body)).status,403);
+  assert.equal((await post('token_waiter',body)).status,403);
+ }
+});
