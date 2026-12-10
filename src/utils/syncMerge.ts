@@ -1,3 +1,4 @@
+import {promotionalPaymentTotals} from './menuOffers';
 import { canKeepAppliedMenuOffer } from './menuOffers';
 import type {
   CashMovement,
@@ -208,7 +209,7 @@ export function mergeOrderRecords(
       : remoteOrder.tip;
 
   if(JSON.stringify(localOrder.appliedMenuOffer??null)!==JSON.stringify(remoteOrder.appliedMenuOffer??null)||!canKeepAppliedMenuOffer(remoteOrder.appliedMenuOffer,mergedItems,resolvedDiscount))return {resolved:remoteOrder,conflictReason:'La promoción cambió o los productos no coinciden. Actualiza la cuenta antes de continuar.'};
-  const totals = calculateOrderTotals({
+  const totals = remoteOrder.appliedMenuOffer?promotionalPaymentTotals(remoteOrder,resolvedTip):calculateOrderTotals({
     items: mergedItems,
     discount: resolvedDiscount,
     taxRate,

@@ -171,6 +171,14 @@ export function classifyPromotionRecovery(order:import('../types/models').OrderR
 }
 
 /** Apply at checkout, after kitchen completion, to avoid freezing a live comanda. */
-export function canApplyPromotionAtCheckout(order:Pick<import('../types/models').OrderRecord,'status'|'items'>):boolean{
- return order.status==='delivered'&&Array.isArray(order.items)&&order.items.some(i=>i.kitchenStatus!=='cancelled')&&!order.items.some(i=>i.kitchenStatus==='draft');
+export function canApplyPromotionAtCheckout(order:Pick<import('../types/models').OrderRecord,'status'|'items'|'orderType'>):boolean{
+ if(!Array.isArray(order.items)||!order.items.some(i=>i.kitchenStatus!=='cancelled'))return false;
+ if(order.orderType==='direct'&&order.status==='open')return order.items.every(i=>i.kitchenStatus==='draft'||i.kitchenStatus==='cancelled');
+ return order.status==='delivered'&&!order.items.some(i=>i.kitchenStatus==='draft');
+}
+
+/** Preserve canonical financial totals of an accepted promotion; only tip can change. */
+export function promotionalPaymentTotals(order:import('../types/models').OrderRecord,tip:number){
+ if(!order.appliedMenuOffer||!canKeepAppliedMenuOffer(order.appliedMenuOffer,order.items,order.discount)||!integer(tip,0,100000000)||!integer(order.subtotal,0,500000000)||!integer(order.discount,1,order.subtotal)||!integer(order.tax,0,order.subtotal)||!integer(order.ivaTax,0,order.tax)||!integer(order.incTax,0,order.tax)||order.ivaTax+order.incTax!==order.tax||order.total!==order.subtotal-order.discount+order.tax+order.tip)throw new Error('Los valores de la promoción no coinciden con la cuenta.');
+ return {subtotal:order.subtotal,discount:order.discount,ivaTax:order.ivaTax,incTax:order.incTax,tax:order.tax,tip,total:order.subtotal-order.discount+order.tax+tip};
 }

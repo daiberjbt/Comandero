@@ -1,3 +1,4 @@
+import {canApplyPromotionAtCheckout,promotionalPaymentTotals} from '../src/utils/menuOffers';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {reconcileOrderOfferResponse,canRequestOrderOfferChange,validateMenuOffer,isMenuOfferActive,quoteMenuOffer,applyMenuOfferAction,quoteOrderMenuOffer,sameOrderOfferQuote,freezeMenuOffer,canKeepAppliedMenuOffer,offerBasketKey,type MenuOffer} from '../src/utils/menuOffers';
@@ -121,4 +122,18 @@ test('recovery permit binds user, tenant, order, operation and expiry',async()=>
  assert.equal(verifyPromotionRecoveryPermit(secret,permit,'u2','r1','o1',op,nowMs+31*86400000,true),false);
  assert.equal(verifyPromotionRecoveryPermit(secret,permit,'u1','r1','o1',{...op,expectedVersion:5},nowMs+31*86400000,true),false);
  assert.equal(verifyPromotionRecoveryPermit(secret,permit,'u1','r1','o1',op,nowMs-1,true),false);
+});
+
+test('direct sales can apply promotion without kitchen; active kitchen orders cannot',()=>{
+ assert.equal(canApplyPromotionAtCheckout({orderType:'direct',status:'open',items}),true);
+ assert.equal(canApplyPromotionAtCheckout({orderType:'dine_in',status:'open',items}),false);
+ assert.equal(canApplyPromotionAtCheckout({orderType:'direct',status:'preparing',items}),false);
+ assert.equal(canApplyPromotionAtCheckout({orderType:'direct',status:'open',items:[{...items[0],kitchenStatus:'pending'}]}),false);
+ assert.equal(canApplyPromotionAtCheckout({orderType:'takeaway',status:'delivered',items:items.map(i=>({...i,kitchenStatus:'delivered'}))}),true);
+});
+test('promotional checkout retains confirmed taxes even when configuration changes',()=>{
+ const appliedMenuOffer=freezeMenuOffer({...quoteMenuOffer(input)!,orderId:'o1',orderVersion:1,offerRevision:1},items,nowMs)!;
+ const order:import('../src/types/models').OrderRecord={id:'o1',restaurantId:'r1',orderNumber:1,orderType:'direct',status:'open',items,subtotal:40000,discount:4000,ivaTax:0,incTax:2880,tax:2880,tip:0,total:38880,paidAmount:0,payments:[],waiterId:'w',waiterName:'QA',openedAtMs:nowMs,updatedAtMs:nowMs,version:2,appliedMenuOffer};
+ assert.deepEqual(promotionalPaymentTotals(order,1000),{subtotal:40000,discount:4000,ivaTax:0,incTax:2880,tax:2880,tip:1000,total:39880});
+ assert.throws(()=>promotionalPaymentTotals({...order,tax:1},0));
 });

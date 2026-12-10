@@ -1,5 +1,5 @@
 import {clearPurchaseOperation,type PurchaseJournalDb} from '../db/purchaseJournal';
-import { canKeepAppliedMenuOffer,canApplyPromotionAtCheckout,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
+import { canKeepAppliedMenuOffer,promotionalPaymentTotals,canApplyPromotionAtCheckout,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
 import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -2422,7 +2422,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const paidAmount = allPayments.reduce((s, p) => s + roundCOP(p.amount), 0);
 
         if(!canKeepAppliedMenuOffer(existing.appliedMenuOffer,existing.items,discountAmount))throw new Error('El descuento promocional no coincide con la cuenta. Actualiza el pedido.');
-        const totals = calculateOrderTotals({
+        const totals = existing.appliedMenuOffer?promotionalPaymentTotals(existing,roundCOP(tipAmount)):calculateOrderTotals({
           items: existing.items,
           discount: discountAmount,
           taxRate: restaurant.taxRate,
