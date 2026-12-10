@@ -1,4 +1,4 @@
-import {authorizeCheckoutAttempt,type CheckoutClaim} from '../services/checkoutClaimClient';
+import {authorizeCheckoutAttempt,submitCheckoutSettlement,type CheckoutClaim} from '../services/checkoutClaimClient';
 import {clearPurchaseOperation,type PurchaseJournalDb} from '../db/purchaseJournal';
 import { canKeepAppliedMenuOffer,promotionalPaymentTotals,canApplyPromotionAtCheckout,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
 import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
@@ -23,6 +23,9 @@ import {
   commitLocalMutation,
   reconcileLocalOrderOffer,
   completePromotionRecovery,
+  completeCheckoutSettlement,
+  readCheckoutSettlement,
+  type CheckoutSettlementPayment,
   reserveOrderPromotion,
   promotionJournalKey,
   assertNoPendingPromotion,
@@ -77,6 +80,7 @@ import {
   fetchCashSessionAdjustments,
   fetchHistoricalOrdersFromCloud,
   fetchPromotionRecoveryOrder,
+  fetchCheckoutReconciliation,
   mapFirestoreOrder,
   fetchIsPlatformAdmin,
   fetchOrderAdjustments,
@@ -227,6 +231,7 @@ interface ComanderoContextValue {
   createDirectOrder: (orderType: Extract<OrderType, 'takeaway' | 'direct'>, label?: string) => Promise<OrderRecord>;
   updateOrderDraft: (orderId: string, items: OrderItem[], discount?: number, tip?: number) => Promise<void>;
   authorizePromotionalCheckout: (orderId:string)=>Promise<CheckoutClaim>;
+  settlePromotionalCheckout: (claim:CheckoutClaim,payment:{tip:number;payments:CheckoutSettlementPayment[]})=>Promise<OrderRecord>;
   recoverOrderPromotion: (orderId:string)=>Promise<string>;
   changeOrderPromotion: (orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>Promise<void>;
   sendOrderToKitchen: (orderId: string) => Promise<void>;
@@ -1960,6 +1965,22 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if(!current()||typeof authTimeSec!=='number'||!Number.isSafeInteger(authTimeSec)||authTimeSec<1)throw new Error('Valida nuevamente la sesión.');
     return authorizeCheckoutAttempt({uid:user.uid,restaurantId:cloudRestaurantId,orderId,orderVersion:order.version,cashSessionId:cash.id,deviceId,generation},tokenResult.token,current,fetch,authTimeSec);
   },[firebaseUser,cloudRestaurantId,activeCashSession,isOnline,effectiveCloudSyncEnabled,entitlement,role]);
+
+  // Staged action: a verified claim must be obtained before money is received.
+  const settlePromotionalCheckout=useCallback(async(claim:CheckoutClaim,payment:{tip:number;payments:CheckoutSettlementPayment[]}):Promise<OrderRecord>=>{
+    const user=firebaseUser,session=accountSessionRef.current,scope=activeSyncScopeRef.current,epoch=sessionEpochRef.current;
+    if(!user||!scope||!isOnline||!effectiveCloudSyncEnabled||!entitlement.proSyncActive||!entitlement.verified||entitlement.proExpired||entitlement.clockTampered||entitlement.offlineExpired||!['admin','cajero'].includes(role)||claim.uid!==user.uid||claim.restaurantId!==cloudRestaurantId||session.mode!=='active'||session.generation!==claim.generation)throw new Error('No se puede confirmar el cobro. Conserva el intento y solicita revisión.');
+    const current=()=>activeSyncScopeRef.current===scope&&sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===claim.generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
+    const token=await user.getIdTokenResult(),deviceId=await getOrCreateDeviceId();
+    if(!current()||token.claims.auth_time!==claim.authTimeSec||deviceId!==claim.deviceId)throw new Error('La sesión cambió. No repitas el cobro.');
+    const receipt=await submitCheckoutSettlement(claim,payment,token.token,current,claim.authTimeSec);
+    const journal=await readCheckoutSettlement(user.uid,claim.restaurantId,claim.orderId);
+    if(!journal||!current())throw new Error('El cobro requiere conciliación. No recibas dinero nuevamente.');
+    const snapshots=await fetchCheckoutReconciliation(claim.restaurantId,claim.orderId,claim.cashSessionId);
+    if(!current()||!await completeCheckoutSettlement({journal,receipt,...snapshots})||!current())throw new Error('El cobro fue enviado, pero requiere conciliación. No lo repitas.');
+    await applyLocalDelta({orders:[snapshots.order],cashSessions:[snapshots.cash],...(snapshots.table?{tables:[snapshots.table]}:{})});
+    return snapshots.order;
+  },[firebaseUser,cloudRestaurantId,isOnline,effectiveCloudSyncEnabled,entitlement,role,applyLocalDelta]);
 
   const changeOrderPromotion=useCallback(async(orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>
     runWithOpLock('promotion:'+orderId,async()=>{
@@ -3837,6 +3858,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updateOrderDraft,
       changeOrderPromotion,
       authorizePromotionalCheckout,
+      settlePromotionalCheckout,
       recoverOrderPromotion,
       sendOrderToKitchen,
       cancelOrderItem,
@@ -3945,6 +3967,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updateOrderDraft,
       changeOrderPromotion,
       authorizePromotionalCheckout,
+      settlePromotionalCheckout,
       recoverOrderPromotion,
       sendOrderToKitchen,
       cancelOrderItem,
