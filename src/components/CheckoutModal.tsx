@@ -30,7 +30,7 @@ export const CheckoutModal: React.FC<{
     pendingEntityIds,
     conflicts,
     recordOrderPayment,
-    authorizePromotionalCheckout,settlePromotionalCheckout,inspectPromotionalCheckout,releasePromotionalCheckout,reconcilePromotionalCheckout,firebaseUser,role,
+    authorizePromotionalCheckout,settlePromotionalCheckout,inspectPromotionalCheckout,releasePromotionalCheckout,reconcilePromotionalCheckout,reconcileOriginCheckout,firebaseUser,role,
   } = useComandero();
   const order = orders.find((o) => o.id === orderId);
 
@@ -60,6 +60,7 @@ export const CheckoutModal: React.FC<{
   const [originalPayment,setOriginalPayment]=useState<{tip:number;payments:CheckoutSettlementPayment[]}|null>(null);
   const [recoveryTip,setRecoveryTip]=useState<number>(0);
   const [recoveryPayments,setRecoveryPayments]=useState<CheckoutSettlementPayment[]>([]);
+  const [originPending,setOriginPending]=useState(false);
   const [pendingReview,setPendingReview]=useState(true);
   const [receivedConfirmed,setReceivedConfirmed]=useState(false);
   const busyRef=useRef(false);
@@ -67,10 +68,10 @@ export const CheckoutModal: React.FC<{
   const modalScope=JSON.stringify([firebaseUser?.uid,order?.restaurantId,orderId]);
   modalScopeRef.current=modalScope;
   useEffect(()=>{
-    let active=true;setInspection(null);setRecoveryReason('');setMoneyReceived(false);setRecoveryPending(false);setOriginalPayment(null);setRecoveryTip(0);setRecoveryPayments([]);setReleaseReason('');setNoMoneyReceived(false);setReleasePending(false);setReleaseMessage('');setClaim(null);setReceivedConfirmed(false);setPendingReview(true);
+    let active=true;setOriginPending(false);setInspection(null);setRecoveryReason('');setMoneyReceived(false);setRecoveryPending(false);setOriginalPayment(null);setRecoveryTip(0);setRecoveryPayments([]);setReleaseReason('');setNoMoneyReceived(false);setReleasePending(false);setReleaseMessage('');setClaim(null);setReceivedConfirmed(false);setPendingReview(true);
     if(!order?.appliedMenuOffer){setPendingReview(false);return;}
     if(!firebaseUser||!orderId)return;
-    Promise.all([readCheckoutAttempt(firebaseUser.uid,order.restaurantId,orderId),readCheckoutSettlement(firebaseUser.uid,order.restaurantId,orderId),readCheckoutRelease(firebaseUser.uid,order.restaurantId,orderId),readCheckoutRecovery(firebaseUser.uid,order.restaurantId,orderId)]).then(([attempt,settlement,release,recovery])=>{if(active){setPendingReview(!!attempt||!!settlement||!!release||!!recovery);if(settlement)setOriginalPayment({tip:settlement.tip,payments:settlement.payments});if(release){setInspection(release.inspection);setReleaseReason(release.reason);setNoMoneyReceived(true);setReleasePending(true);}if(recovery){setInspection(recovery.inspection);setRecoveryReason(recovery.reason);setMoneyReceived(true);setRecoveryPending(true);setOriginalPayment({tip:recovery.tip,payments:recovery.payments});}}}).catch(()=>{if(active)setPendingReview(true);});
+    Promise.all([readCheckoutAttempt(firebaseUser.uid,order.restaurantId,orderId),readCheckoutSettlement(firebaseUser.uid,order.restaurantId,orderId),readCheckoutRelease(firebaseUser.uid,order.restaurantId,orderId),readCheckoutRecovery(firebaseUser.uid,order.restaurantId,orderId)]).then(([attempt,settlement,release,recovery])=>{if(active){setOriginPending(!!attempt);setPendingReview(!!attempt||!!settlement||!!release||!!recovery);if(settlement)setOriginalPayment({tip:settlement.tip,payments:settlement.payments});if(release){setInspection(release.inspection);setReleaseReason(release.reason);setNoMoneyReceived(true);setReleasePending(true);}if(recovery){setInspection(recovery.inspection);setRecoveryReason(recovery.reason);setMoneyReceived(true);setRecoveryPending(true);setOriginalPayment({tip:recovery.tip,payments:recovery.payments});}}}).catch(()=>{if(active)setPendingReview(true);});
     return()=>{active=false;};
   },[modalScope,!!order?.appliedMenuOffer]);
   const syncedSnapshotKeyRef = useRef<string>('');
@@ -213,6 +214,16 @@ export const CheckoutModal: React.FC<{
   };
 
   const canInspect=securePromotion&&role==='admin'&&!!firebaseUser&&restaurant.ownerId===firebaseUser.uid&&isOnline;
+  const canReconcileOrigin=securePromotion&&originPending&&pendingReview&&isOnline&&effectiveCloudSyncEnabled&&entitlement.proSyncActive&&['admin','cajero'].includes(role)&&!releasePending&&!recoveryPending;
+  const handleOriginResolution=async()=>{
+    if(!canReconcileOrigin||busyRef.current||submitting)return;
+    const scope=modalScope;busyRef.current=true;setSubmitting(true);setErrorMsg('');setPendingReview(true);
+    try{
+      const updated=await reconcileOriginCheckout(order.id);
+      if(modalScopeRef.current===scope){setOriginPending(false);setClaim(null);setInspection(null);setOriginalPayment(null);setReceivedConfirmed(false);setNoMoneyReceived(false);setMoneyReceived(false);setPendingReview(false);if(updated.status==='paid')setPaidSuccessOrder(updated);else setReleaseMessage('Reserva liberada y conciliada. No se registraron ingresos.');}
+    }catch(err){if(modalScopeRef.current===scope)setErrorMsg(err instanceof Error?err.message:'No se confirmó la resolución. No repitas el cobro.');}
+    finally{busyRef.current=false;if(modalScopeRef.current===scope)setSubmitting(false);}
+  };
   const handleInspect=async()=>{
     if(!canInspect||busyRef.current||submitting||releasePending||recoveryPending)return;
     const scope=modalScope;busyRef.current=true;setSubmitting(true);setErrorMsg('');setInspection(null);setPendingReview(true);
@@ -249,7 +260,7 @@ export const CheckoutModal: React.FC<{
   const handleAuthorize=async()=>{
     if(busyRef.current||submitting||pendingReview||promotionNeedsSync||!activeCashSession||totalDraftPayment!==remainingToPay||remainingToPay<=0)return;
     busyRef.current=true;setSubmitting(true);setErrorMsg('');const scope=modalScope;
-    try{const authorized=await authorizePromotionalCheckout(order.id);if(modalScopeRef.current===scope)setClaim(authorized);}
+    try{const authorized=await authorizePromotionalCheckout(order.id);if(modalScopeRef.current===scope){setClaim(authorized);setOriginPending(true);}}
     catch(err){if(modalScopeRef.current===scope){setPendingReview(true);setErrorMsg(err instanceof Error?err.message:'No se confirmó la autorización.');}}
     finally{busyRef.current=false;if(modalScopeRef.current===scope)setSubmitting(false);}
   };
@@ -282,7 +293,7 @@ export const CheckoutModal: React.FC<{
       const updated = securePromotion&&claim?await settlePromotionalCheckout(claim,{tip:baseTotals.tip,payments:payments.map(({paymentId,methodId,amount,receivedAmount})=>({paymentId,methodId,amount,receivedAmount}))}):await recordOrderPayment(order.id, payments, baseTotals.tip, baseTotals.discount);
       if(modalScopeRef.current===scope)setPaidSuccessOrder(updated);
     } catch (err) {
-      if(modalScopeRef.current===scope){if(securePromotion)setPendingReview(true);setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el pago.');}
+      if(modalScopeRef.current===scope){if(securePromotion){setPendingReview(true);setOriginPending(true);}setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el pago.');}
     } finally {
       busyRef.current=false;if(modalScopeRef.current===scope)setSubmitting(false);
     }
@@ -398,6 +409,8 @@ export const CheckoutModal: React.FC<{
           ) : (
             <>
               {securePromotion&&<div role="status" className="rounded-xl border border-[#E7DFD1] dark:border-[#35302A] p-3 text-xs space-y-2">{pendingReview?'Existe una reserva pendiente o se está verificando. No recibas dinero; solicita revisión al propietario.':claimCurrent?'Cobro autorizado. Recibe el dinero y confirma únicamente cuando lo hayas verificado.':'Autoriza el cobro antes de recibir dinero. Los abonos promocionales individuales aún no están habilitados.'}{claimCurrent&&!pendingReview&&<label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={receivedConfirmed} disabled={submitting} onChange={e=>setReceivedConfirmed(e.target.checked)}/>Confirmo que recibí el dinero indicado.</label>}</div>}
+              {securePromotion&&pendingReview&&originPending&&<section className="rounded-xl border border-[#E7DFD1] dark:border-[#35302A] p-3 space-y-2 text-xs"><p className="font-semibold">Cobro pendiente en este dispositivo</p><p>Consulta si el propietario o el servidor ya resolvieron este intento. Esta acción no recibe ni registra otro pago.</p><button type="button" disabled={submitting||!canReconcileOrigin} onClick={handleOriginResolution} className="w-full rounded-lg border border-[#E7DFD1] dark:border-[#35302A] py-2 font-medium disabled:opacity-40">Consultar resolución</button></section>}
+              {securePromotion&&releaseMessage&&!canInspect&&<p role="status" className="text-xs text-emerald-700 dark:text-emerald-400">{releaseMessage}</p>}
               {securePromotion&&canInspect&&<section className="rounded-xl border border-[#E7DFD1] dark:border-[#35302A] p-3 space-y-2 text-xs">
                 <div className="font-semibold">Revisión de cobros · Propietario</div>
                 <button type="button" disabled={submitting||releasePending||recoveryPending} onClick={handleInspect} className="px-3 py-2 rounded-lg border border-[#E7DFD1] dark:border-[#35302A] font-medium disabled:opacity-40">Consultar estado en servidor</button>
