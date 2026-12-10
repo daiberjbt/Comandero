@@ -29,7 +29,7 @@ const encode=(v:unknown):Field=>{
 };
 const fields=(f:Record<string,Field>={})=>Object.fromEntries(Object.entries(f).map(([k,v])=>[k,decode(v)]));
 const tableKey=(r:string,t:string)=>createHash('sha256').update(checked(r)+'/'+checked(t)).digest('hex');
-export type QRRequest={id:string;restaurantId:string;tableId:string;tableName:string;lines:QRRequestLine[];createdAtMs:number;status:'pending'|'handled'|'rejected';orderId?:string};
+export type QRRequest={id:string;restaurantId:string;tableId:string;tableName:string;lines:QRRequestLine[];createdAtMs:number;status:'pending'|'handled'|'rejected';orderId?:string;kind?:'order'|'call'};
 type QRRecord={restaurantId:string;tableId:string;token:string;enabled:boolean};
 export interface PublicMenuRepository {
  getLink(restaurantId:string,tableId:string):Promise<QRRecord|null>;
@@ -44,6 +44,7 @@ export interface PublicMenuRepository {
  inbox?(r:string):Promise<QRRequest[]>;
  resolveRequest?(r:string,id:string,status:'handled'|'rejected'):Promise<boolean>;
  acceptRequest?(r:string,id:string):Promise<string|null>;
+ callWaiter?(link:QRRecord):Promise<'created'|'duplicate'|'unavailable'>;
 }
 export function createPublicMenuRepository(project:string,database:string,token:()=>Promise<string>,request:typeof fetch=fetch):PublicMenuRepository{
  if(!/^[a-z][a-z0-9-]+$/.test(project)||! /^(\(default\)|[a-zA-Z0-9_-]+)$/.test(database))throw new Error('Invalid Firestore destination');
@@ -137,6 +138,21 @@ export function createPublicMenuRepository(project:string,database:string,token:
    if(await commit(writes))return 'created';
    return await read(p)?'duplicate':'unavailable';
   },
+  async callWaiter(link){
+   const r=link.restaurantId,t=link.tableId;
+   const qr=await read(linkPath(r,t)),table=await read('restaurants/'+checked(r)+'/tables/'+checked(t)),billing=await read('_platformCommercialV2/config/restaurants/'+r);
+   const current=parseLink(qr,r,t),tf=fields(table?.fields),b=fields(billing?.fields);
+   if(!qr||!table||!billing||!current?.enabled||current.token!==link.token||tf.restaurantId!==r||tf.id!==t||tf.kind!=='table'||tf.deleted!==false||tf.status==='out_of_service'||b.proRevoked!==false||typeof b.proExpiresAtMs!=='number'||b.proExpiresAtMs<=Date.now())return 'unavailable';
+   const p=requestPath(r,'call_'+tableKey(r,t)),old=await read(p),prior=old?parseRequest(old,r):null;
+   if(prior&&(prior.status==='pending'||Date.now()-prior.createdAtMs<60000))return 'duplicate';
+   const id='call_'+tableKey(r,t);
+   const record:QRRequest={id,restaurantId:r,tableId:t,tableName:String(tf.name),kind:'call',lines:[],createdAtMs:Date.now(),status:'pending'};
+   const checks=[qr,table,billing].map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}}));
+   const signal={update:{name:root+'/restaurants/'+r+'/qrSignals/inbox',fields:{eventId:str(generateMenuToken()),kind:str('new')}},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}]};
+   if(b.proExpiresAtMs<=Date.now())return 'unavailable';
+   if(await commit([...checks,signal,update(p,{restaurantId:str(r),status:str('pending'),payload:str(JSON.stringify(record)),createdAtMs:{integerValue:String(record.createdAtMs)}},old)]))return 'created';
+   const latest=await read(p);return latest&&parseRequest(latest,r).status==='pending'?'duplicate':'unavailable';
+  },
   async inbox(r){
    const res=await call('/restaurants/'+checked(r)+':runQuery',{method:'POST',body:JSON.stringify({structuredQuery:{from:[{collectionId:'qrRequests'}],where:{fieldFilter:{field:{fieldPath:'status'},op:'EQUAL',value:{stringValue:'pending'}}},limit:100}})});
    if(!res.ok)throw new CommercialUnavailable();
@@ -148,6 +164,7 @@ export function createPublicMenuRepository(project:string,database:string,token:
    for(let retry=0;retry<3;retry++){
     const old=await read(p);if(!old)return null;
     const record=parseRequest(old,r);
+    if(record.kind==='call')return null;
     if(record.status==='handled')return record.orderId??null;
     if(record.status!=='pending'||!record.orderId||Date.now()-record.createdAtMs>2*3600000)return null;
     const table=await read('restaurants/'+checked(r)+'/tables/'+checked(record.tableId));
