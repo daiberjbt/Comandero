@@ -134,14 +134,14 @@ export async function submitCheckoutRecovery(input:CheckoutRecoveryJournal,sessi
 export type RecoverySnapshotResponse=
  |{kind:'released';audit:CheckoutReleaseAudit;order:Record<string,unknown>}
  |{kind:'settled';receipt:CheckoutSettlementReceipt;order:Record<string,unknown>;cash:Record<string,unknown>;table:Record<string,unknown>|null};
-export async function fetchOwnerRecoverySnapshots(input:{restaurantId:string;orderId:string;deviceId:string;generation:number;attemptId:string;kind:'settled'|'released'},token:string,isCurrent:()=>boolean,request:typeof fetch=fetch):Promise<RecoverySnapshotResponse>{
+export async function fetchOwnerRecoverySnapshots(input:{restaurantId:string;orderId:string;deviceId:string;generation:number;attemptId:string}&({kind:'settled'|'released';origin?:never}|{kind:'resolved';origin:true}),token:string,isCurrent:()=>boolean,request:typeof fetch=fetch):Promise<RecoverySnapshotResponse>{
  const fail=()=>new Error('No se pudieron verificar los registros auditados. No repitas el cobro.');
  if(!token||!isCurrent())throw fail();
  let response:Response,data:any;
  try{response=await request('/api/pro/menu-offers/checkout-recovery-snapshots',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(input),signal:AbortSignal.timeout(20000)});data=await response.json();}catch{throw fail();}
  const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
  const version=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
- if(!isCurrent()||!response.ok||data?.ok!==true||data.status!=='ok'||data.kind!==input.kind||!obj(data.order))throw fail();
+ if(!isCurrent()||!response.ok||data?.ok!==true||data.status!=='ok'||(input.kind==='resolved'?!['settled','released'].includes(data.kind):data.kind!==input.kind)||!obj(data.order))throw fail();
  const order=data.order;
  if(order.restaurantId!==input.restaurantId||order.id!==input.orderId||!version(order.version)||!Array.isArray(order.items)||!Array.isArray(order.payments)||!obj(order.appliedMenuOffer)||!version(order.updatedAt))throw fail();
  const proof=data.kind==='released'?data.audit:data.receipt;
