@@ -1,3 +1,5 @@
+import {readCheckoutAttempt,readCheckoutSettlement} from '../db/indexedDb';
+import type {CheckoutClaim} from '../services/checkoutClaimClient';
 import {promotionalPaymentTotals} from '../utils/menuOffers';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Clock, FileDown, Plus, Printer, Trash2, Users, X } from 'lucide-react';
@@ -28,6 +30,7 @@ export const CheckoutModal: React.FC<{
     pendingEntityIds,
     conflicts,
     recordOrderPayment,
+    authorizePromotionalCheckout,settlePromotionalCheckout,firebaseUser,
   } = useComandero();
   const order = orders.find((o) => o.id === orderId);
 
@@ -45,6 +48,20 @@ export const CheckoutModal: React.FC<{
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const [claim,setClaim]=useState<CheckoutClaim|null>(null);
+  const [pendingReview,setPendingReview]=useState(true);
+  const [receivedConfirmed,setReceivedConfirmed]=useState(false);
+  const busyRef=useRef(false);
+  const modalScopeRef=useRef('');
+  const modalScope=JSON.stringify([firebaseUser?.uid,order?.restaurantId,orderId]);
+  modalScopeRef.current=modalScope;
+  useEffect(()=>{
+    let active=true;setClaim(null);setReceivedConfirmed(false);setPendingReview(true);
+    if(!order?.appliedMenuOffer){setPendingReview(false);return;}
+    if(!firebaseUser||!orderId)return;
+    Promise.all([readCheckoutAttempt(firebaseUser.uid,order.restaurantId,orderId),readCheckoutSettlement(firebaseUser.uid,order.restaurantId,orderId)]).then(([attempt,settlement])=>{if(active)setPendingReview(!!attempt||!!settlement);}).catch(()=>{if(active)setPendingReview(true);});
+    return()=>{active=false;};
+  },[modalScope,!!order?.appliedMenuOffer]);
   const syncedSnapshotKeyRef = useRef<string>('');
 
   const baseTotals = useMemo(() => {
@@ -163,6 +180,8 @@ export const CheckoutModal: React.FC<{
     isCloudLinked && (!isOnline || pendingEntityIds.has(currentOrder.id));
 
   const promotionNeedsSync=!!order.appliedMenuOffer&&(conflicts.some(c=>c.entityId===order.id||c.entityId===order.tableId||c.entityId===activeCashSession?.id)||pendingEntityIds.has(order.id)||entitlement.proSyncActive&&(!effectiveCloudSyncEnabled||!isOnline));
+  const securePromotion=!!order.appliedMenuOffer;
+  const claimCurrent=!!claim&&claim.orderId===order.id&&claim.restaurantId===order.restaurantId&&claim.orderVersion===order.version&&claim.uid===firebaseUser?.uid&&claim.cashSessionId===activeCashSession?.id;
   const totalDraftPayment = rows.reduce((s, r) => s + Math.max(0, roundCOP(r.amount)), 0);
   const perPersonAmount = splitPeople > 1 ? Math.ceil(remainingToPay / splitPeople) : remainingToPay;
 
@@ -182,8 +201,18 @@ export const CheckoutModal: React.FC<{
     ]);
   };
 
+  const handleAuthorize=async()=>{
+    if(busyRef.current||submitting||pendingReview||promotionNeedsSync||!activeCashSession||totalDraftPayment!==remainingToPay||remainingToPay<=0)return;
+    busyRef.current=true;setSubmitting(true);setErrorMsg('');const scope=modalScope;
+    try{const authorized=await authorizePromotionalCheckout(order.id);if(modalScopeRef.current===scope)setClaim(authorized);}
+    catch(err){if(modalScopeRef.current===scope){setPendingReview(true);setErrorMsg(err instanceof Error?err.message:'No se confirmó la autorización.');}}
+    finally{busyRef.current=false;if(modalScopeRef.current===scope)setSubmitting(false);}
+  };
+
   const handleConfirmPayment = async () => {
-    if (submitting || promotionNeedsSync || rows.length === 0 || totalDraftPayment <= 0) return;
+    if (busyRef.current || submitting || promotionNeedsSync || rows.length === 0 || totalDraftPayment <= 0) return;
+    if(securePromotion&&(!claimCurrent||!claim||pendingReview||!receivedConfirmed||totalDraftPayment!==remainingToPay))return;
+    if(securePromotion&&rows.some(r=>r.isCash&&roundCOP(r.receivedAmount)<roundCOP(r.amount))) {setErrorMsg('El efectivo recibido no cubre el importe indicado.');return;}
 
     const payments: Omit<OrderPayment, 'paidAtMs' | 'cashierId' | 'cashierName'>[] = rows
       .filter((r) => roundCOP(r.amount) > 0)
@@ -191,7 +220,7 @@ export const CheckoutModal: React.FC<{
         const amt = roundCOP(r.amount);
         const rec = r.isCash ? Math.max(amt, roundCOP(r.receivedAmount)) : amt;
         return {
-          paymentId: generateLocalId('pay'),
+          paymentId: securePromotion ? r.id : generateLocalId('pay'),
           methodId: r.methodId,
           methodName: r.methodName,
           amount: amt,
@@ -202,15 +231,15 @@ export const CheckoutModal: React.FC<{
       });
 
     if (payments.length === 0) return;
-    setSubmitting(true);
-    setErrorMsg('');
+    busyRef.current=true;setSubmitting(true);
+    setErrorMsg('');const scope=modalScope;
     try {
-      const updated = await recordOrderPayment(order.id, payments, baseTotals.tip, baseTotals.discount);
-      setPaidSuccessOrder(updated);
+      const updated = securePromotion&&claim?await settlePromotionalCheckout(claim,{tip:baseTotals.tip,payments:payments.map(({paymentId,methodId,amount,receivedAmount})=>({paymentId,methodId,amount,receivedAmount}))}):await recordOrderPayment(order.id, payments, baseTotals.tip, baseTotals.discount);
+      if(modalScopeRef.current===scope)setPaidSuccessOrder(updated);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el pago.');
+      if(modalScopeRef.current===scope){if(securePromotion)setPendingReview(true);setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el pago.');}
     } finally {
-      setSubmitting(false);
+      busyRef.current=false;if(modalScopeRef.current===scope)setSubmitting(false);
     }
   };
 
@@ -235,6 +264,7 @@ export const CheckoutModal: React.FC<{
           <button
             type="button"
             aria-label="Cerrar cobro"
+            disabled={submitting}
             onClick={onClose}
             className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-[#F3EDE2] dark:hover:bg-[#2D2924]"
           >
@@ -322,6 +352,8 @@ export const CheckoutModal: React.FC<{
             </div>
           ) : (
             <>
+              {securePromotion&&<div role="status" className="rounded-xl border border-[#E7DFD1] dark:border-[#35302A] p-3 text-xs space-y-2">{pendingReview?'Existe una reserva pendiente o se está verificando. No recibas dinero; solicita revisión al propietario.':claimCurrent?'Cobro autorizado. Recibe el dinero y confirma únicamente cuando lo hayas verificado.':'Autoriza el cobro antes de recibir dinero. Los abonos promocionales individuales aún no están habilitados.'}{claimCurrent&&!pendingReview&&<label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={receivedConfirmed} disabled={submitting} onChange={e=>setReceivedConfirmed(e.target.checked)}/>Confirmo que recibí el dinero indicado.</label>}</div>}
+              <fieldset disabled={submitting||(securePromotion&&(pendingReview||receivedConfirmed))} className="space-y-4 min-w-0">
               {/* Bill Summary */}
               <div className="rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E7DFD1] dark:border-[#35302A] p-4 space-y-2 text-sm">
                 <div className="flex justify-between">
@@ -581,6 +613,7 @@ export const CheckoutModal: React.FC<{
                 </div>
               )}
 
+              </fieldset>
               {/* Actions */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
                 <button
@@ -600,14 +633,14 @@ export const CheckoutModal: React.FC<{
                   <span>Pre-cuenta PDF</span>
                 </button>
                 <button
-                  disabled={promotionNeedsSync || submitting || totalDraftPayment <= 0}
-                  onClick={handleConfirmPayment}
+                  disabled={promotionNeedsSync || submitting || totalDraftPayment <= 0 || (securePromotion&&(pendingReview||!activeCashSession||totalDraftPayment!==remainingToPay||(!!claim&&(!claimCurrent||!receivedConfirmed))))}
+                  onClick={securePromotion&&!claim?handleAuthorize:handleConfirmPayment}
                   className="inline-flex items-center justify-center gap-2 py-3 px-3 sm:px-4 rounded-xl bg-[#F5B82E] hover:bg-[#E5A820] text-[#1E1B18] text-xs sm:text-sm font-semibold disabled:opacity-40"
                 >
                   <span className="truncate">
                     {submitting
                       ? 'Registrando...'
-                      : `Registrar pago (${formatCOP(totalDraftPayment)})`}
+                      : securePromotion&&!claim?'Autorizar cobro':`Registrar pago (${formatCOP(totalDraftPayment)})`}
                   </span>
                 </button>
               </div>
