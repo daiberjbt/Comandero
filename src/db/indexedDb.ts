@@ -426,6 +426,7 @@ export async function ensureSeededAndLoad(
 }
 
 export interface AtomicMutationParams {
+  remoteAcknowledgement?: boolean;
   restaurant?: RestaurantConfig;
   tables?: TableNode[];
   products?: MenuProduct[];
@@ -454,9 +455,16 @@ export async function commitLocalMutation(params: AtomicMutationParams): Promise
   // Check within the same transaction as the financial mutation; a separate
   // preflight alone leaves a race with a promotion journal reserved in another tab.
   for(const order of params.orders??[]){
-    if((await tx.objectStore('meta').get(promotionJournalKey(order.restaurantId,order.id)))?.value){
+    if((await tx.objectStore('meta').get(promotionJournalKey(order.restaurantId,order.id)))?.value&&!params.remoteAcknowledgement){
       await tx.done;
       throw new Error('Hay una promoción sin confirmar. Recupera la cuenta antes de modificarla.');
+    }
+  }
+  // Queue-only operations must not bypass the order journal guard.
+  for(const op of params.outboxOps??[]){
+    const ids=[...(op.entityType==='order'?[op.entityId]:[]),...(op.meta?.relatedOrderId?[op.meta.relatedOrderId]:[])];
+    for(const id of ids)if((await tx.objectStore('meta').get(promotionJournalKey(op.restaurantId,id)))?.value){
+      await tx.done;throw new Error('Hay una promoción pendiente de confirmar.');
     }
   }
   if (params.restaurant) {

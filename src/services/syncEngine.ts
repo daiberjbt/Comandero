@@ -1282,7 +1282,7 @@ export async function fetchHistoricalOrdersFromCloud(
     const mapped = snap.docs.map((d) => mapFirestoreOrder(d.data()));
     const page = buildHistoricalPageResult(mapped, pageSize);
     if (page.orders.length > 0) {
-      await commitLocalMutation({ orders: page.orders });
+      await commitLocalMutation({ remoteAcknowledgement:true, orders: page.orders });
     }
     return page;
   } catch (err) {
@@ -1598,7 +1598,7 @@ async function syncSingleOutboxOp(
       // Acknowledge the restored version only if a newer local edit has not superseded it.
       const idb=await getDb();const latest=await idb.get('products',local.id);
       if(latest&&latest.version===local.version&&latest.updatedAtMs===local.updatedAtMs){
-        await commitLocalMutation({products:[restored]});return {outcome:'ok',delta:{products:[restored]}};
+        await commitLocalMutation({ remoteAcknowledgement:true,products:[restored]});return {outcome:'ok',delta:{products:[restored]}};
       }
       return {outcome:'ok'};
     }
@@ -1835,7 +1835,7 @@ async function syncSingleOutboxOp(
       });
 
       if (transferOutcome.status === 'conflict') {
-        await commitLocalMutation({
+        await commitLocalMutation({ remoteAcknowledgement:true,
           ...(transferOutcome.remoteOrder ? { orders: [transferOutcome.remoteOrder] } : {}),
           conflicts: [transferOutcome.conflict],
         });
@@ -1849,7 +1849,7 @@ async function syncSingleOutboxOp(
       }
       recordWriteExecuted(3);
       if (transferOutcome.fromTable.id && transferOutcome.toTable.id) {
-        await commitLocalMutation({
+        await commitLocalMutation({ remoteAcknowledgement:true,
           orders: [transferOutcome.order],
           tables: [transferOutcome.fromTable, transferOutcome.toTable],
         });
@@ -1983,7 +1983,7 @@ async function syncSingleOutboxOp(
       });
 
       if (mergeOutcome.status === 'conflict') {
-        await commitLocalMutation({
+        await commitLocalMutation({ remoteAcknowledgement:true,
           orders: mergeOutcome.remoteOrders,
           conflicts: [mergeOutcome.conflict],
         });
@@ -1997,7 +1997,7 @@ async function syncSingleOutboxOp(
       }
       recordWriteExecuted(3);
       if (mergeOutcome.srcOrder.id && mergeOutcome.srcTable.id) {
-        await commitLocalMutation({
+        await commitLocalMutation({ remoteAcknowledgement:true,
           orders: [mergeOutcome.dstOrder, mergeOutcome.srcOrder],
           tables: [mergeOutcome.srcTable],
         });
@@ -2218,7 +2218,7 @@ async function syncSingleOutboxOp(
     });
 
     if (txResult.status === 'conflict') {
-      await commitLocalMutation({
+      await commitLocalMutation({ remoteAcknowledgement:true,
         orders: [txResult.remoteOrder],
         conflicts: [txResult.conflict],
       });
@@ -2232,7 +2232,7 @@ async function syncSingleOutboxOp(
     }
 
     recordWriteExecuted(txResult.writes);
-    await commitLocalMutation({
+    await commitLocalMutation({ remoteAcknowledgement:true,
       orders: [txResult.order],
       ...(txResult.cashSession ? { cashSessions: [txResult.cashSession] } : {}),
       ...(txResult.table ? { tables: [txResult.table] } : {}),
@@ -2285,7 +2285,7 @@ async function syncSingleOutboxOp(
           remoteSnapshot: remoteOpen,
           createdAtMs: Date.now(),
         };
-        await commitLocalMutation({
+        await commitLocalMutation({ remoteAcknowledgement:true,
           cashSessions: [remoteOpen],
           conflicts: [conflict],
         });
@@ -2347,7 +2347,7 @@ async function syncSingleOutboxOp(
     });
 
     if (cashTxResult.status === 'conflict') {
-      await commitLocalMutation({
+      await commitLocalMutation({ remoteAcknowledgement:true,
         cashSessions: [cashTxResult.session],
         conflicts: [cashTxResult.conflict],
       });
@@ -2360,7 +2360,7 @@ async function syncSingleOutboxOp(
       };
     }
     recordWriteExecuted(1);
-    await commitLocalMutation({ cashSessions: [cashTxResult.session] });
+    await commitLocalMutation({ remoteAcknowledgement:true, cashSessions: [cashTxResult.session] });
     return {
       outcome: 'ok',
       delta: { cashSessions: [cashTxResult.session] },
@@ -2511,7 +2511,7 @@ export function attachActiveRestaurantListeners(params: {
 
           recordQueryExecuted(1, 0);
           if(disposed||auth.currentUser?.uid!==uid)return;
-          await commitLocalMutation({ restaurant: merged });
+          await commitLocalMutation({ remoteAcknowledgement:true, restaurant: merged });
           if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ restaurant: merged });
         },
         (err) => {
@@ -2533,7 +2533,7 @@ export function attachActiveRestaurantListeners(params: {
           recordQueryExecuted(snap.exists() ? 1 : 0);
           if (!disposed&&auth.currentUser?.uid===uid&&snap.exists()) {
             const merged = mapFirestoreRestaurant(snap.data(), existingLocal?.logoDataUrl);
-            await commitLocalMutation({ restaurant: merged });
+            await commitLocalMutation({ remoteAcknowledgement:true, restaurant: merged });
             if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ restaurant: merged });
           }
         }
@@ -2591,7 +2591,7 @@ export function attachActiveRestaurantListeners(params: {
 
           recordQueryExecuted(changes.length, skippedCount);
           if (!disposed && auth.currentUser?.uid===uid && changedTables.length > 0) {
-            await commitLocalMutation({ tables: changedTables });
+            await commitLocalMutation({ remoteAcknowledgement:true, tables: changedTables });
             if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ tables: changedTables });
           }
         },
@@ -2672,7 +2672,7 @@ export function attachActiveRestaurantListeners(params: {
 
           recordQueryExecuted(changes.length, skippedCount);
           if (!disposed && auth.currentUser?.uid===uid && productsBatch.length > 0) {
-            await commitLocalMutation({ products: productsBatch });
+            await commitLocalMutation({ remoteAcknowledgement:true, products: productsBatch });
             if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ products: productsBatch });
           }
         },
@@ -2787,7 +2787,7 @@ export function attachActiveRestaurantListeners(params: {
         recordQueryExecuted(changes.length, skippedCount);
 
         if (!disposed&&auth.currentUser?.uid===uid&&(ordersToSave.length > 0 || tablesToRelease.length > 0)) {
-          await commitLocalMutation({
+          await commitLocalMutation({ remoteAcknowledgement:true,
             ...(ordersToSave.length > 0 ? { orders: ordersToSave } : {}),
             ...(tablesToRelease.length > 0 ? { tables: tablesToRelease } : {}),
           });
@@ -2879,7 +2879,7 @@ export function attachActiveRestaurantListeners(params: {
           recordQueryExecuted(changes.length, skippedCount);
 
           if (!disposed&&auth.currentUser?.uid===uid&&sessionsToSave.length > 0) {
-            await commitLocalMutation({ cashSessions: sessionsToSave });
+            await commitLocalMutation({ remoteAcknowledgement:true, cashSessions: sessionsToSave });
             if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ cashSessions: sessionsToSave });
           }
         },
