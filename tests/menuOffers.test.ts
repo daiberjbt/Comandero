@@ -163,13 +163,13 @@ test('promotional checkout rejects missing/closed cash, moved or freed tables be
 
 test('checkout reservation is scoped, idempotent and never expires automatically',async()=>{
  const {planPromotionalCheckoutClaim:plan}=await import('../server/menuOfferRepository');
- const input={restaurantId:'rest1',orderId:'order1',uid:'cashier1',attemptId:'attempt1',cashSessionId:'cash1',orderVersion:3};
+ const input={restaurantId:'rest1',orderId:'order1',uid:'cashier1',attemptId:'attempt1',cashSessionId:'cash1',orderVersion:3,deviceId:'device1',generation:1,authTimeSec:123};
  const order={id:'order1',restaurantId:'rest1',version:3,status:'delivered' as const,appliedMenuOffer:{offerId:'lunch',offerRevision:1,name:'Combo',discountCop:4000,appliedAtMs:nowMs,basketKey:'qa'},paidAmount:0,total:36000};
  const first=plan(null,input,order,nowMs);assert.equal(first.status,'acquire');
  if(first.status!=='acquire')throw new Error('Expected claim');
  const claim=first.claim;
  assert.deepEqual(plan(claim,input,order,nowMs+86400000),{status:'same',claim});
- for(const patch of [{uid:'cashier2'},{attemptId:'other'},{cashSessionId:'cash2'}]){
+ for(const patch of [{uid:'cashier2'},{attemptId:'other'},{cashSessionId:'cash2'},{deviceId:'device2'},{generation:2},{authTimeSec:124}]){
   assert.equal(plan(claim,{...input,...patch},order,nowMs+86400000).status,'conflict');
  }
  assert.equal(plan(claim,{...input,restaurantId:'rest2'},order,nowMs).status,'invalid');
