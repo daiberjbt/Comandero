@@ -89,6 +89,42 @@ async function run(){
  assert(wrongEpoch,'authorization from different authentication epoch accepted');
  assert((await authorizeCheckoutAttempt(requestInput,'qa',()=>true,mock,123)).authTimeSec===123,'matching authentication epoch rejected');
 
+
+ const {reserveCheckoutSettlement,readCheckoutSettlement}=await import('../src/db/indexedDb');
+ const {submitCheckoutSettlement}=await import('../src/services/checkoutClaimClient');
+ const authorized={...winner,authTimeSec:123,createdAtMs:1};
+ const settlement={tip:100,payments:[{paymentId:'pay1',methodId:'cash',amount:1100,receivedAmount:2000}]};
+ const journal={attempt:winner,authTimeSec:123,...settlement};
+ assert(!await reserveCheckoutSettlement({...journal,payments:[settlement.payments[0],settlement.payments[0]]}),'duplicate payment ID accepted');
+ assert(!await reserveCheckoutSettlement({...journal,attempt:{...winner,attemptId:'wrong'}}),'unreserved settlement accepted');
+ let lost=false;
+ try{await submitCheckoutSettlement(authorized,settlement,'qa',()=>true,123,async()=>{throw new Error('lost response');});}catch{lost=true;}
+ assert(lost,'lost settlement response accepted');
+ const persisted=await readCheckoutSettlement(uid,restaurantId,orderId);
+ assert(!!persisted&&persisted.tip===100&&persisted.payments[0].paymentId==='pay1','settlement not durable after network loss');
+ assert(await readCheckoutSettlement('foreign',restaurantId,orderId)===null,'settlement crossed account');
+ assert(await readCheckoutSettlement(uid,'other',orderId)===null,'settlement crossed restaurant');
+ assert(!await reserveCheckoutSettlement({...journal,tip:200}),'settlement mutation accepted');
+ assert(!await reserveCheckoutSettlement({...journal,authTimeSec:124}),'settlement epoch mutation accepted');
+ const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(settlement)))),b=>b.toString(16).padStart(2,'0')).join('');
+ const receipt={...winner,authTimeSec:123,digest,settledAtMs:1,paidAmount:1100,settledVersion:7,paymentIds:['pay1']};
+ let settleRequests=0;
+ const sendReceipt=(patch:Record<string,unknown>={}):typeof fetch=>async(url,init)=>{
+  settleRequests++;
+  assert(String(url).endsWith('/checkout-settle'),'wrong settlement endpoint');
+  assert(JSON.stringify(JSON.parse(String(init?.body)).payment)===JSON.stringify(settlement),'settlement payload changed');
+  assert(!!await readCheckoutSettlement(uid,restaurantId,orderId),'settlement not persisted before send');
+  return new Response(JSON.stringify({ok:true,receipt:{...receipt,...patch}}),{status:200});
+ };
+ for(const patch of [{digest:'wrong'},{paymentIds:['wrong']},{authTimeSec:124},{settledVersion:8},{paidAmount:1}]){
+  let failed=false;try{await submitCheckoutSettlement(authorized,settlement,'qa',()=>true,123,sendReceipt(patch));}catch{failed=true;}
+  assert(failed,'inconsistent receipt accepted');
+ }
+ let changed=false;try{await submitCheckoutSettlement(authorized,{...settlement,tip:200},'qa',()=>true,123,sendReceipt());}catch{changed=true;}
+ assert(changed&&settleRequests===5,'changed settlement transmitted');
+ assert((await submitCheckoutSettlement(authorized,settlement,'qa',()=>true,123,sendReceipt())).digest===digest,'valid receipt rejected');
+ assert(!!await readCheckoutSettlement(uid,restaurantId,orderId)&&!!await readCheckoutAttempt(uid,restaurantId,orderId),'receipt alone cleared journal');
+
  local.close();document.body.textContent='PASS';
 }
 run().catch(e=>{document.body.textContent='FAIL: '+String(e);});
