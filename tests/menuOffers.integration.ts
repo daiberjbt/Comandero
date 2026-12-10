@@ -27,4 +27,21 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  await billing(Date.now()+3600000);
  calls.length=0;const records=await a.list(r);assert.equal(calls.length,1);
  calls.length=0;assert.equal((await a.mutate(r,{kind:'save',expectedRevision:2,offer:{...records[0].offer,enabled:false}})).status,'ok');assert.equal(calls.length,3);
+
+ // Canonical quote reads only, with frozen order prices and live product availability.
+ const now=new Date(),bogota=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Bogota',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
+ const live={...offer,startDate:bogota,endDate:bogota,weekdays:[0,1,2,3,4,5,6],startMinute:0,endMinute:1440,enabled:true};
+ assert.equal((await a.mutate(r,{kind:'save',expectedRevision:3,offer:live})).status,'ok');
+ const encode=(v:unknown):any=>typeof v==='string'?{stringValue:v}:typeof v==='number'?{integerValue:String(v)}:typeof v==='boolean'?{booleanValue:v}:Array.isArray(v)?{arrayValue:{values:v.map(encode)}}:{mapValue:{fields:Object.fromEntries(Object.entries(v as object).map(([k,x])=>[k,encode(x)]))}};
+ const put=async(p:string,data:Record<string,unknown>)=>{const response=await fetch(root+'/'+p,{method:'PATCH',headers:{Authorization:'Bearer owner','Content-Type':'application/json'},body:JSON.stringify({fields:Object.fromEntries(Object.entries(data).map(([k,v])=>[k,encode(v)]))})});assert.ok(response.ok,await response.text());};
+ const order={id:'ord1',restaurantId:r,status:'open',version:1,discount:0,paidAmount:0,payments:[],items:[{itemId:'i1',productId:'p1',unitPrice:10000,quantity:2,kitchenStatus:'draft'}]};
+ await put('restaurants/'+r+'/orders/ord1',order);
+ await put('restaurants/'+r+'/products/p1',{id:'p1',restaurantId:r,available:true,deleted:false,price:99999});
+ calls.length=0;const quote=await a.quote(r,'ord1','lunch');assert.equal(quote.status,'ok');if(quote.status==='ok'){assert.equal(quote.quote.discountCop,2000);assert.equal(quote.quote.matchedBaseCop,20000);}assert.equal(calls.length,4);
+ await put('restaurants/'+r+'/products/p1',{id:'p1',restaurantId:r,available:false,deleted:false});
+ assert.equal((await a.quote(r,'ord1','lunch')).status,'invalid');
+ await put('restaurants/'+r+'/products/p1',{id:'p1',restaurantId:r,available:true,deleted:false});
+ await put('restaurants/'+r+'/orders/ord1',{...order,paidAmount:1});
+ assert.equal((await a.quote(r,'ord1','lunch')).status,'invalid');
+ await billing(Date.now()-1000);assert.equal((await a.quote(r,'ord1','lunch')).status,'expired');
 });

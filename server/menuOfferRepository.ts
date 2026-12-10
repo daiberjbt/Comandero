@@ -1,6 +1,20 @@
-import {applyMenuOfferAction,validateMenuOffer,type MenuOfferRecord} from '../src/utils/menuOffers.ts';
+import {applyMenuOfferAction,validateMenuOffer,quoteOrderMenuOffer,type MenuOfferRecord} from '../src/utils/menuOffers.ts';
 import {CommercialUnavailable} from './commercialRepository.ts';
-type Doc={name:string;updateTime:string;fields?:Record<string,{stringValue?:string;integerValue?:string;booleanValue?:boolean}>};
+import type {OrderRecord} from '../src/types/models';
+type Field={stringValue?:string;integerValue?:string;booleanValue?:boolean;doubleValue?:number;arrayValue?:{values?:Field[]};mapValue?:{fields?:Record<string,Field>};nullValue?:null};
+type Doc={name:string;updateTime:string;fields?:Record<string,Field>};
+function fieldValue(f:Field):unknown{
+ if(typeof f.stringValue==='string')return f.stringValue;
+ if(typeof f.booleanValue==='boolean')return f.booleanValue;
+ if(f.integerValue!==undefined)return Number(f.integerValue);
+ if(f.doubleValue!==undefined)return f.doubleValue;
+ if(f.arrayValue)return (f.arrayValue.values??[]).map(fieldValue);
+ if(f.mapValue)return unpack(f.mapValue.fields);
+ return null;
+}
+const unpack=(fields:Record<string,Field>={})=>Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,fieldValue(v)]));
+const validId=(v:unknown):v is string=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(v);
+
 export function createMenuOfferRepository(project:string,database:string,token:()=>Promise<string>,request:typeof fetch=fetch){
  if(!/^[a-z][a-z0-9-]+$/.test(project)||! /^(\(default\)|[a-zA-Z0-9_-]+)$/.test(database))throw new Error('Invalid Firestore destination');
  const root='projects/'+project+'/databases/'+database+'/documents',url='https://firestore.googleapis.com/v1/'+root;
@@ -18,6 +32,22 @@ export function createMenuOfferRepository(project:string,database:string,token:(
  };
  return {
   async list(r:string){return decode(await read(path(r)));},
+  // Advisory quote only. Reads canonical Firestore data, never client-supplied prices.
+  async quote(r:string,orderId:string,offerId:string){
+   if(!validId(orderId)||!validId(offerId))return {status:'invalid' as const};
+   const [offerDoc,orderDoc,billing]=await Promise.all([read(path(r)),read('restaurants/'+r+'/orders/'+orderId),read('_platformCommercialV2/config/restaurants/'+r)]);
+   const expiry=Number(billing?.fields?.proExpiresAtMs?.integerValue);
+   if(!billing||billing.fields?.proRevoked?.booleanValue!==false||!Number.isSafeInteger(expiry)||expiry<=Date.now())return {status:'expired' as const};
+   const record=decode(offerDoc).find(x=>x.offer.id===offerId);
+   if(!record||!orderDoc)return {status:'invalid' as const};
+   const order=unpack(orderDoc.fields) as unknown as OrderRecord;
+   if(order.id!==orderId||order.restaurantId!==r||!Array.isArray(order.items))return {status:'invalid' as const};
+   const products=await Promise.all(record.offer.requirements.map(req=>read('restaurants/'+r+'/products/'+req.productId)));
+   const available=new Set<string>();
+   products.forEach((doc,i)=>{if(!doc)return;const product=unpack(doc.fields),expected=record.offer.requirements[i].productId;if(product.id===expected&&product.restaurantId===r&&product.deleted===false&&product.available===true)available.add(expected);});
+   const quote=quoteOrderMenuOffer({record,order,restaurantId:r,nowMs:Date.now(),proExpiresAtMs:expiry,proVerified:true,availableProductIds:available});
+   return quote?{status:'ok' as const,quote}:{status:'invalid' as const};
+  },
   async mutate(r:string,raw:unknown){
    const p=path(r);
    for(let i=0;i<3;i++){
