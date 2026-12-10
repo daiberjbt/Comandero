@@ -904,3 +904,40 @@ export async function readCheckoutSettlement(uid:string,restaurantId:string,orde
 }
 // No deletion on timeout, HTTP error, or receipt alone. A subsequent atomic
 // reconciliation must confirm order, cash and table before clearing both journals.
+
+
+/** Reconcile verified server records and remove both journals in one transaction.
+ * Caller must obtain snapshots directly from the server after validating receipt.
+ * Never replace a newer local version or discard unresolved local operations. */
+export async function completeCheckoutSettlement(params:{
+ journal:CheckoutSettlementJournal;
+ receipt:import('../services/checkoutClaimClient').CheckoutSettlementReceipt;
+ order:OrderRecord;cash:CashSession;table:TableNode|null;
+}):Promise<boolean>{
+ const journal=canonicalSettlement(params.journal);
+ if(!journal)return false;
+ const a=journal.attempt,{receipt,order,cash,table}=params;
+ if(boundAccountScope()!==a.uid)return false;
+ // Digest verification uses WebCrypto, outside the IndexedDB transaction.
+ const {matchesCheckoutSettlement}=await import('../services/checkoutClaimClient');
+ if(!await matchesCheckoutSettlement(journal,receipt)||boundAccountScope()!==a.uid)return false;
+ if(order.id!==a.orderId||order.restaurantId!==a.restaurantId||order.status!=='paid'||order.version!==receipt.settledVersion||order.paidAmount!==receipt.paidAmount||order.total!==receipt.paidAmount||order.tip!==journal.tip||!order.appliedMenuOffer||!Array.isArray(order.payments)||order.payments.reduce((sum,p)=>sum+p.amount,0)!==order.paidAmount)return false;
+ if(!journal.payments.every(p=>{const matches=order.payments.filter(x=>x.paymentId===p.paymentId);return matches.length===1&&matches[0].methodId===p.methodId&&matches[0].amount===p.amount&&matches[0].receivedAmount===p.receivedAmount&&matches[0].cashierId===a.uid;}))return false;
+ if(cash.id!==a.cashSessionId||cash.restaurantId!==a.restaurantId||!Number.isSafeInteger(cash.version)||cash.version<1||!settlementMoney(cash.totalSales,Number.MAX_SAFE_INTEGER)||!settlementMoney(cash.expectedCash,Number.MAX_SAFE_INTEGER)||!Array.isArray(cash.appliedPaymentIds)||!journal.payments.every(p=>cash.appliedPaymentIds!.includes(p.paymentId))||cash.totalSales<journal.payments.reduce((sum,p)=>sum+p.amount,0))return false;
+ if(order.tableId?(!table||table.id!==order.tableId||table.restaurantId!==a.restaurantId||table.currentOrderId===order.id||!Number.isSafeInteger(table.version)||table.version<1):table!==null)return false;
+ const db=await getDb();if(boundAccountScope()!==a.uid)return false;
+ const tx=db.transaction(['orders','cashSessions','tables','meta','outbox','conflicts'],'readwrite');
+ const meta=tx.objectStore('meta'),attemptKey=checkoutAttemptKey(a.restaurantId,a.orderId),settlementKey=checkoutSettlementKey(a.restaurantId,a.orderId),tenant=makeTenantKey(a.restaurantId,a.uid);
+ const [reservation,saved,localOrder,localCash,localTable,promotion,ops,issues]=await Promise.all([
+  meta.get(attemptKey),meta.get(settlementKey),tx.objectStore('orders').get(a.orderId),tx.objectStore('cashSessions').get(a.cashSessionId),table?tx.objectStore('tables').get(table.id):Promise.resolve(undefined),meta.get(promotionJournalKey(a.restaurantId,a.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenant),tx.objectStore('conflicts').index('by-tenant').getAll(tenant)]);
+ const prior=saved?canonicalSettlement(saved.value as CheckoutSettlementJournal):null;
+ const ids=new Set([a.orderId,a.cashSessionId,order.tableId].filter(Boolean));
+ if(boundAccountScope()!==a.uid||!reservation?.value||!sameCheckoutAttempt(reservation.value as CheckoutAttempt,a)||!prior||JSON.stringify(prior)!==JSON.stringify(journal)||promotion||
+ !localOrder||localOrder.restaurantId!==a.restaurantId||localOrder.tableId!==order.tableId||localOrder.version>order.version||!localCash||localCash.restaurantId!==a.restaurantId||localCash.version>cash.version||
+ (table&&(!localTable||localTable.restaurantId!==a.restaurantId||localTable.version>table.version))||
+ ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId)||ids.has(o.meta?.tableId)||ids.has(o.meta?.targetTableId)||ids.has(o.meta?.cashSessionId))||issues.some(c=>ids.has(c.entityId))){await tx.done;return false;}
+ if(localOrder.version===a.orderVersion&&JSON.stringify(localOrder.appliedMenuOffer)!==JSON.stringify(order.appliedMenuOffer)){await tx.done;return false;}
+ await tx.objectStore('orders').put(order);await tx.objectStore('cashSessions').put(cash);
+ if(table)await tx.objectStore('tables').put(table);
+ await meta.delete(attemptKey);await meta.delete(settlementKey);await tx.done;return true;
+}
