@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {Download,Package,RefreshCw,Truck} from 'lucide-react';
 import {useComandero} from '../context/ComanderoContext';
-import {getOrCreateDeviceId} from '../db/indexedDb';
+import {getOrCreateDeviceId,getDb} from '../db/indexedDb';
 import {formatCOP} from '../utils/currency';
 import {purchaseCategories,summarizePurchases,validateSupplier,validatePurchase,type LedgerState,type LedgerAction,type PurchaseCategory} from '../utils/purchaseLedger';
 
@@ -24,25 +24,41 @@ export function PurchaseLedgerView(){
  const [month,setMonth]=useState(()=>localDate().slice(0,7));
  const [pending,setPending]=useState<LedgerAction|null>(null);
  const epoch=useRef(0),running=useRef(false);
+ const [recovered,setRecovered]=useState(false);
+ const pendingKey='purchasePending::'+firebaseUser?.uid+'::'+cloudRestaurantId;
+ // Recover only inside the currently authenticated account database.
+ useEffect(()=>{
+  let cancelled=false;setRecovered(false);
+  if(role!=='admin'||!firebaseUser||!cloudRestaurantId)return;
+  void (async()=>{try{const db=await getDb();const row=await db.get('meta',pendingKey);if(!cancelled){setPending((row?.value as LedgerAction|undefined)??null);setRecovered(true);}}catch{if(!cancelled)setMessage('No se pudo recuperar el registro local. No se habilitarán nuevos guardados.');}})();
+  return()=>{cancelled=true;};
+ },[pendingKey,role,accountSession.generation]);
  useEffect(()=>{epoch.current++;running.current=false;setState(null);setReadOnly(true);setMessage('');setBusy(false);setPending(null);setForm(null);setSupplierName('');setContact('');setSupplierId('');setDescription('');setCategory('food');setDate(localDate());setAmount('');setPaid('0');setReference('');setNotes('');setPurchaseId('');return()=>{epoch.current++;running.current=false;};},[firebaseUser?.uid,cloudRestaurantId,accountSession.generation,role]);
  async function request(action?:LedgerAction){
-  if(!ready||!firebaseUser||running.current||(action&&!writable))return;
+  if(!ready||!firebaseUser||running.current||(action&&(!writable||!recovered)))return;
   const stamp=epoch.current;running.current=true;setBusy(true);setMessage('');
-  if(action)setPending(action);
+  let journalDb:Awaited<ReturnType<typeof getDb>>|undefined;
   try{
+   if(action){
+    if(!recovered)return;
+    journalDb=await getDb();if(stamp!==epoch.current)return;
+    const tx=journalDb.transaction('meta','readwrite');const previous=await tx.store.get(pendingKey);
+    if(previous?.value&&JSON.stringify(previous.value)!==JSON.stringify(action)){await tx.done;setPending(previous.value as LedgerAction);throw new Error('Existe un guardado pendiente. Confírmalo primero.');}
+    await tx.store.put({key:pendingKey,value:action});await tx.done;if(stamp!==epoch.current)return;setPending(action);
+   }
    const deviceId=await getOrCreateDeviceId(),token=await firebaseUser.getIdToken();
    if(stamp!==epoch.current)return;
    const response=await fetch('/api/pro/purchases',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:accountSession.generation,action}),signal:AbortSignal.timeout(20000)});
    const data=await response.json();if(stamp!==epoch.current)return;
-   if(!response.ok||!data.ok){if([400,403,409].includes(response.status))setPending(null);if(response.status===403){setState(null);setReadOnly(true);}throw new Error(data.error||'No se pudo completar la solicitud.');}
+   if(!response.ok||!data.ok){if(response.status===400&&action&&journalDb){await journalDb.delete('meta',pendingKey);if(stamp===epoch.current)setPending(null);}if(response.status===403){setState(null);setReadOnly(true);}throw new Error(data.error||'No se pudo completar la solicitud.');}
    if(!Array.isArray(data.state?.suppliers)||!Array.isArray(data.state?.purchases)||!Array.isArray(data.state?.payments))throw new Error('Respuesta inválida.');
    setState(data.state);setReadOnly(data.readOnly===true);
-   if(action){setPending(null);setForm(null);setMessage('Registro guardado correctamente.');}
+   if(action&&journalDb){await journalDb.delete('meta',pendingKey);if(stamp===epoch.current){setPending(null);setForm(null);setMessage('Registro guardado correctamente.');}}
   }catch(e){if(stamp===epoch.current)setMessage(e instanceof Error?e.message:'No se pudo confirmar la operación.');}
   finally{if(stamp===epoch.current){running.current=false;setBusy(false);}}
  }
  useEffect(()=>{if(ready)void request();},[ready,cloudRestaurantId,firebaseUser?.uid,accountSession.generation,role]);
- const canEdit=writable&&!readOnly&&!!state&&!busy&&!pending;
+ const canEdit=recovered&&writable&&!readOnly&&!!state&&!busy&&!pending;
  function open(next:'supplier'|'purchase'|'payment',id=''){
   if(!canEdit)return;
   setForm(next);setSupplierName('');setContact('');setSupplierId(state?.suppliers.find(s=>!s.archived)?.id||'');setDescription('');setCategory('food');setDate(localDate());setAmount('');setPaid('0');setReference('');setNotes('');setPurchaseId(id);setMessage('');
@@ -75,7 +91,7 @@ export function PurchaseLedgerView(){
   {!eligible&&<p className="text-sm">Necesitas Plan Pro vigente para registrar nuevas compras. El propietario puede descargar los datos existentes.</p>}
   {!ready&&<p className="text-sm">Conéctate y valida tu sesión para consultar este módulo. Los pedidos y la caja siguen funcionando sin conexión.</p>}
   {message&&<p role="status" className="text-sm rounded-xl bg-[#F3EDE2] dark:bg-[#292521] p-3">{message}</p>}
-  {pending&&<div className="space-y-2"><p className="text-xs">No se confirmó el guardado. Reintenta la misma operación para evitar duplicados.</p><button className={primary} disabled={busy||!writable} onClick={()=>void request(pending)}>Reintentar guardado</button></div>}
+  {pending&&<div className="space-y-2"><p className="text-xs">No se confirmó el guardado. Reintenta la misma operación para evitar duplicados.</p><button className={primary} disabled={busy||!writable||!recovered} onClick={()=>void request(pending)}>Reintentar guardado</button></div>}
   {ready&&state&&<>
    <label className="block text-xs font-semibold">Mes de compras<input type="month" className={field} value={month} onChange={e=>{if(/^\d{4}-\d{2}$/.test(e.target.value))setMonth(e.target.value);}}/></label>
    {summary&&<div className="grid grid-cols-2 lg:grid-cols-4 gap-2">{[['Compras del mes',formatCOP(summary.totalCop)],['Pagado de estas compras',formatCOP(summary.paidCop)],['Deuda total con proveedores',formatCOP(summary.allPendingCop)],['Compras del mes',String(summary.count)]].map(([label,value],i)=><div key={i} className="rounded-xl bg-[#F6F2EA] dark:bg-[#292521] p-3"><p className="text-xs opacity-80">{label}</p><p className="text-lg font-bold tabular-nums">{value}</p></div>)}</div>}
