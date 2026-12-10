@@ -5,6 +5,17 @@ let menu=null,selected='',loading=false,cart=[],requestId=null,sending=false;
 const newRequest=()=>crypto.randomUUID();
 const node=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
 const currency=value=>{try{return new Intl.NumberFormat('es-CO',{style:'currency',currency:menu.currency||'COP',maximumFractionDigits:0}).format(value);}catch{return String(value);}};
+function renderOffers(){
+ const target=el('offerList');target.replaceChildren();
+ const offers=Array.isArray(menu?.offers)?menu.offers:[];
+ for(const offer of offers){
+  if(!offer||typeof offer.name!=='string'||!Array.isArray(offer.requirements)||!Number.isSafeInteger(offer.priceCop)||!Number.isSafeInteger(offer.savingsCop)||!Number.isSafeInteger(offer.baseCop)||offer.savingsCop<=0)continue;
+  const card=node('article');card.className='offer-card';
+  card.append(node('h3',offer.name),node('p',offer.requirements.map(r=>r.quantity+' × '+r.name).join(' · ')));
+  const prices=node('div');prices.className='offer-prices';prices.append(node('del',currency(offer.baseCop)),node('strong',currency(offer.priceCop)),node('span','Ahorra '+currency(offer.savingsCop)));card.append(prices);target.append(card);
+ }
+ el('offers').hidden=!target.childElementCount;
+}
 function render(){
  if(!menu)return;
  const query=el('search').value.trim().toLocaleLowerCase('es');
@@ -91,7 +102,7 @@ async function load(){
   if(!response.ok)throw new Error();
   const data=await response.json();if(!data.ok||!data.menu||!Array.isArray(data.menu.products)||!Array.isArray(data.menu.categories))throw new Error();
   menu=data.menu;selected='';if(!requestId)cart=[];el('restaurant').textContent=menu.restaurantName;el('table').textContent=menu.tableName;
-  el('status').textContent='';el('catalog').hidden=false;render();renderCart();
+  el('status').textContent='';el('catalog').hidden=false;renderOffers();render();renderCart();
  }catch{el('status').textContent='No pudimos consultar el menú. Comprueba tu conexión e intenta nuevamente.';el('retry').hidden=false;}
  finally{loading=false;}
 }

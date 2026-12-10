@@ -1,3 +1,4 @@
+import type { AppliedMenuOffer } from '../utils/menuOffers';
 export type UserRole = 'admin' | 'mesero' | 'cocina' | 'cajero';
 
 export type TableStatus =
@@ -421,6 +422,7 @@ export interface OrderRecord {
   items: OrderItem[];
   subtotal: number;
   discount: number;
+  appliedMenuOffer?: AppliedMenuOffer; // server-owned, optional for legacy orders
   ivaTax?: number;
   incTax?: number;
   tax: number;

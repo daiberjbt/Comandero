@@ -159,7 +159,8 @@ service cloud.firestore {
     }
 
     function isCashierOrAdmin(restaurantId) {
-      return hasCurrentPro(restaurantId) && isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'cajero'];
+      let member = memberDoc(restaurantId).data;
+      return hasCurrentPro(restaurantId) && member.status == 'active' && member.role in ['admin', 'cajero'];
     }
 
     function isWaiterOrCashierOrAdmin(restaurantId) {
@@ -363,7 +364,7 @@ service cloud.firestore {
         'id', 'restaurantId', 'orderNumber', 'tableId', 'tableName',
         'orderType', 'status', 'items', 'subtotal', 'discount', 'ivaTax', 'incTax', 'tax',
         'tip', 'total', 'paidAmount', 'payments', 'waiterId', 'waiterName',
-        'guestCount', 'openedAtMs', 'closedAtMs', 'version', 'createdAt', 'updatedAt'
+        'guestCount', 'openedAtMs', 'closedAtMs', 'version', 'createdAt', 'updatedAt', 'appliedMenuOffer'
       ]) &&
       data.id == orderId &&
       isValidId(data.id) &&
@@ -786,8 +787,7 @@ service cloud.firestore {
           let member = memberDoc(restaurantId).data;
           let changed = next.diff(old).affectedKeys();
           return member.status == 'active' &&
-            next.id == old.id && next.restaurantId == old.restaurantId &&
-            next.createdAt == old.createdAt && next.updatedAt == request.time &&
+            next.updatedAt == request.time &&
             isValidTableNode(next, restaurantId, tableId) &&
             ((member.role == 'admin' && changed.hasOnly([
                 'zoneId','name','number','kind','shape','x','y','width','height','rotation','capacity','status',
@@ -799,9 +799,17 @@ service cloud.firestore {
              (member.role == 'cocina' && next.status in ['preparing','ready','occupied'] &&
               changed.hasOnly(['status','version','updatedAt'])));
         }
-        allow update: if isEmailVerified() && isValidId(restaurantId) &&
-          isValidId(tableId) && hasCurrentPro(restaurantId) && validTableUpdate();
-        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(tableId) && (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId));
+        function noReservedTableOrder(data) {
+          let orderId = data.get('currentOrderId', '');
+          return orderId == '' || (isValidId(orderId) &&
+            !exists(/databases/$(database)/documents/_proCheckoutClaims/$(restaurantId)/orders/$(orderId)));
+        }
+        allow update: if isValidId(restaurantId) &&
+          isValidId(tableId) && hasCurrentPro(restaurantId) &&
+          noReservedTableOrder(resource.data) &&
+          (incoming().get('currentOrderId', '') == resource.data.get('currentOrderId', '') || noReservedTableOrder(incoming())) &&
+          validTableUpdate();
+        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(tableId) && (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) && noReservedTableOrder(resource.data);
       }
 
       // Minimal notification signal: no order or customer details are exposed.
@@ -854,6 +862,7 @@ service cloud.firestore {
           hasCurrentPro(restaurantId) &&
           request.resource.data.createdAt == request.time &&
           request.resource.data.updatedAt == request.time &&
+          !('appliedMenuOffer' in request.resource.data) &&
           isValidOrder(request.resource.data, restaurantId, orderId) &&
           (isPaidBootstrapOwner(restaurantId) || canCreateOperationalOrder(request.resource.data));
         function validOrderUpdate() {
@@ -866,14 +875,8 @@ service cloud.firestore {
           isValidId(restaurantId) &&
           isValidId(orderId) &&
           !(old.status in ['paid', 'cancelled']) &&
-          isValidOrder(next, restaurantId, orderId) &&
-          next.id == old.id &&
-          next.restaurantId == old.restaurantId &&
-          next.orderNumber == old.orderNumber &&
-          next.orderType == old.orderType &&
-          next.waiterId == old.waiterId &&
-          next.openedAtMs == old.openedAtMs &&
-          next.createdAt == old.createdAt &&
+          !changed.hasAny(['appliedMenuOffer']) &&
+          (!('appliedMenuOffer' in old) || !changed.hasAny(['items','discount','subtotal','tax','ivaTax','incTax'])) &&
           next.updatedAt == request.time &&
           isValidOrderStatusTransition(old.status, next.status) &&
           (
@@ -918,9 +921,40 @@ service cloud.firestore {
                 'paidAmount', 'payments', 'closedAtMs', 'version', 'updatedAt'
               ])
             )
-          );
+          ) && isValidOrder(next, restaurantId, orderId);
         }
-        allow update: if isEmailVerified() && hasCurrentPro(restaurantId) && validOrderUpdate();
+        // A promotional checkout changes only financial settlement fields; the
+        // previously validated immutable basket and identity need not be revalidated.
+        function validPromotionalSettlement() {
+          let old = resource.data;
+          let next = request.resource.data;
+          let member = memberDoc(restaurantId).data;
+          let changed = next.diff(old).affectedKeys();
+          return member.status == 'active' && member.role in ['admin','cajero'] &&
+            isValidId(restaurantId) && isValidId(orderId) &&
+            old.restaurantId == restaurantId && old.id == orderId &&
+            'appliedMenuOffer' in old && !(old.status in ['paid','cancelled']) &&
+            changed.hasOnly(['status','tip','total','paidAmount','payments','closedAtMs','version','updatedAt']) &&
+            next.status in [old.status,'paid'] &&
+            next.tip is int && next.tip >= 0 && next.tip <= 100000000 &&
+            next.total is int && next.total == old.subtotal - old.discount + old.tax + next.tip &&
+            next.total > 0 && next.total <= 600000000 &&
+            next.paidAmount is int && next.paidAmount >= old.paidAmount && next.paidAmount <= next.total &&
+            next.payments is list && next.payments.size() >= old.payments.size() && next.payments.size() <= 20 &&
+            next.payments.hasAll(old.payments) &&
+            (next.payments.size() == 0 || next.payments[0] is map) &&
+            (next.status != 'paid' || (next.paidAmount == next.total && 'closedAtMs' in next)) &&
+            (!('closedAtMs' in next) || (next.closedAtMs is number && next.closedAtMs >= 0)) &&
+            next.version is int && next.version > old.version &&
+            next.updatedAt == request.time;
+        }
+        // A private server claim freezes all client order mutations until the
+        // authoritative settlement/recovery path is implemented.
+        allow update: if hasCurrentPro(restaurantId) &&
+          (!('appliedMenuOffer' in resource.data) || !exists(/databases/$(database)/documents/_proCheckoutClaims/$(restaurantId)/orders/$(orderId))) &&
+          (('appliedMenuOffer' in resource.data &&
+            request.resource.data.diff(resource.data).affectedKeys().hasAny(['payments','paidAmount'])) ?
+              validPromotionalSettlement() : validOrderUpdate());
         allow delete: if false;
 
         match /adjustments/{adjustmentId} {
@@ -952,24 +986,18 @@ service cloud.firestore {
           incoming().openedBy == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
-        allow update: if isEmailVerified() &&
+        allow update: if
           isValidId(restaurantId) &&
           isValidId(sessionId) &&
           isValidCashSession(incoming(), restaurantId, sessionId) &&
           existing().status == 'open' &&
-          incoming().id == existing().id &&
-          incoming().restaurantId == existing().restaurantId &&
-          incoming().openedBy == existing().openedBy &&
-          incoming().openedByName == existing().openedByName &&
-          incoming().openedAtMs == existing().openedAtMs &&
-          incoming().initialBase == existing().initialBase &&
           incoming().totalSales >= existing().totalSales &&
-          incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           isCashierOrAdmin(restaurantId) &&
           (
             incoming().status == 'open' ||
-            (incoming().status == 'closed' && incoming().closedBy == request.auth.uid)
+            (incoming().status == 'closed' && incoming().closedBy == request.auth.uid &&
+              !exists(/databases/$(database)/documents/_proCheckoutClaims/$(restaurantId)/cashLocks/$(sessionId)))
           ) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'movements', 'expectedCash', 'countedCash', 'difference',

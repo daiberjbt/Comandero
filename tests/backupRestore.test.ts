@@ -1,3 +1,7 @@
+import {parseAndSanitizeBackup} from '../src/utils/backupSanitizer';
+import {createDefaultRestaurant} from '../src/db/seedData';
+import {offerBasketKey} from '../src/utils/menuOffers';
+import type {OrderRecord,OrderItem} from '../src/types/models';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {restoreCatalog,restoreTableLayout} from '../src/utils/backupRestore';
@@ -18,4 +22,17 @@ test('restoring layout preserves an active table and does not reopen stale order
  assert.equal(restored.currentOrderId,'live');assert.equal(restored.status,'pending_payment');assert.equal(restored.version,9);
  const recovered=restoreTableLayout([table],[{...table,deleted:true,version:3}],'rest_1',100)[0];
  assert.equal(recovered.currentOrderId,undefined);assert.equal(recovered.status,'available');assert.equal(recovered.deleted,false);
+});
+
+test('historical promotional order preserves attribution and original totals; rejects corrupt basket',()=>{
+ const restaurant=createDefaultRestaurant('rest_1','owner','QA');
+ const items:OrderItem[]=[{itemId:'i1',productId:'p1',productName:'Plato',quantity:2,unitPrice:10000,variantPrice:0,addons:[],batchNumber:1,kitchenStatus:'delivered'}];
+ const appliedMenuOffer={offerId:'promo1',offerRevision:2,name:'Combo',discountCop:2000,appliedAtMs:1000,basketKey:offerBasketKey(items)!};
+ const order:OrderRecord={id:'o1',restaurantId:restaurant.id,orderNumber:1,orderType:'direct',status:'paid',items,subtotal:20000,discount:2000,tax:1440,incTax:1440,ivaTax:0,tip:0,total:19440,paidAmount:19440,payments:[],waiterId:'owner',waiterName:'QA',openedAtMs:1,closedAtMs:2000,version:3,updatedAtMs:2000,appliedMenuOffer};
+ const backup=(o:OrderRecord)=>JSON.stringify({schemaVersion:1,restaurant:{...restaurant,taxRate:19,incRate:0},orders:[o]});
+ const restored=parseAndSanitizeBackup(backup(order),restaurant).orders[0];
+ assert.deepEqual(restored.appliedMenuOffer,appliedMenuOffer);assert.equal(restored.total,19440);assert.equal(restored.tax,1440);
+ assert.throws(()=>parseAndSanitizeBackup(backup({...order,appliedMenuOffer:{...appliedMenuOffer,discountCop:3000}}),restaurant));
+ assert.throws(()=>parseAndSanitizeBackup(backup({...order,items:[{...items[0],quantity:3}]}),restaurant));
+ const ordinary=parseAndSanitizeBackup(backup({...order,appliedMenuOffer:undefined}),restaurant).orders[0];assert.equal(ordinary.appliedMenuOffer,undefined);assert.equal(ordinary.total,19440);
 });

@@ -1,3 +1,6 @@
+import {authorizeCheckoutAttempt,submitCheckoutSettlement,inspectCheckoutRecovery,releaseCheckoutRecovery,submitCheckoutRecovery,fetchOwnerRecoverySnapshots,matchesCheckoutRecovery,type CheckoutRecoveryInspection,type CheckoutClaim} from '../services/checkoutClaimClient';
+import {clearPurchaseOperation,type PurchaseJournalDb} from '../db/purchaseJournal';
+import { canKeepAppliedMenuOffer,promotionalPaymentTotals,canApplyPromotionAtCheckout,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
 import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -18,6 +21,21 @@ import {
   cloudKnownUnlinkedMetaKey,
   cloudSyncPausedMetaKey,
   commitLocalMutation,
+  reconcileLocalOrderOffer,
+  completePromotionRecovery,
+  completeCheckoutSettlement,
+  completeCheckoutRelease,
+  completeCheckoutRecovery,
+  completeOriginCheckout,
+  readCheckoutAttempt,
+  readCheckoutRecovery,
+  reserveCheckoutRelease,
+  readCheckoutRelease,
+  readCheckoutSettlement,
+  type CheckoutSettlementPayment,
+  reserveOrderPromotion,
+  promotionJournalKey,
+  assertNoPendingPromotion,
   ensureSeededAndLoad,
   exportFullBackupJson,
   getDb,
@@ -68,6 +86,11 @@ import {
   createOrderAdjustment,
   fetchCashSessionAdjustments,
   fetchHistoricalOrdersFromCloud,
+  fetchPromotionRecoveryOrder,
+  fetchCheckoutReconciliation,
+  mapFirestoreOrder,
+  mapFirestoreTable,
+  mapFirestoreCashSession,
   fetchIsPlatformAdmin,
   fetchOrderAdjustments,
   fetchRestaurantDevices,
@@ -216,6 +239,14 @@ interface ComanderoContextValue {
   openOrGetTableOrder: (tableId: string, guestCount?: number) => Promise<OrderRecord>;
   createDirectOrder: (orderType: Extract<OrderType, 'takeaway' | 'direct'>, label?: string) => Promise<OrderRecord>;
   updateOrderDraft: (orderId: string, items: OrderItem[], discount?: number, tip?: number) => Promise<void>;
+  authorizePromotionalCheckout: (orderId:string)=>Promise<CheckoutClaim>;
+  inspectPromotionalCheckout: (orderId:string)=>Promise<CheckoutRecoveryInspection>;
+  releasePromotionalCheckout: (orderId:string,inspection:Extract<CheckoutRecoveryInspection,{outcome:'pending_review'}>,reason:string,noMoneyReceived:true)=>Promise<OrderRecord>;
+  reconcileOriginCheckout: (orderId:string)=>Promise<OrderRecord>;
+  reconcilePromotionalCheckout: (orderId:string,inspection:Extract<CheckoutRecoveryInspection,{outcome:'pending_review'}>,reason:string,payment:{tip:number;payments:CheckoutSettlementPayment[]},moneyReceived:true)=>Promise<OrderRecord>;
+  settlePromotionalCheckout: (claim:CheckoutClaim,payment:{tip:number;payments:CheckoutSettlementPayment[]})=>Promise<OrderRecord>;
+  recoverOrderPromotion: (orderId:string)=>Promise<string>;
+  changeOrderPromotion: (orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>Promise<void>;
   sendOrderToKitchen: (orderId: string) => Promise<void>;
   cancelOrderItem: (orderId: string, itemId: string, reason: string) => Promise<void>;
   cancelDraftOrder: (orderId: string) => Promise<void>;
@@ -451,8 +482,14 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     if (delta.orders && delta.orders.length > 0) {
       const incoming = delta.orders;
+      // Use the persisted order when a delayed remote delta was rejected by IndexedDB.
+      const idb=await getDb();
+      const accepted=await Promise.all(incoming.map(async o=>{
+        const current=await idb.get('orders',o.id);
+        return current&&current.restaurantId===o.restaurantId&&current.version>o.version?current:o;
+      }));
       setOrders((prev) => {
-        const next = upsertById(prev, incoming).sort((a, b) => b.openedAtMs - a.openedAtMs);
+        const next = upsertById(prev, accepted).sort((a, b) => b.openedAtMs - a.openedAtMs);
         ordersRef.current = next;
         return next;
       });
@@ -1439,6 +1476,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const srcOrder = ordersRef.current.find((o) => o.id === srcTable.currentOrderId);
         const dstOrder = ordersRef.current.find((o) => o.id === dstTable.currentOrderId);
         if (!srcOrder || !dstOrder) return;
+        if(srcOrder.appliedMenuOffer||dstOrder.appliedMenuOffer)throw new Error('Retira la promoción antes de unir cuentas.');
+        await assertNoPendingPromotion(srcOrder.restaurantId,srcOrder.id);await assertNoPendingPromotion(dstOrder.restaurantId,dstOrder.id);
         if (isTerminalOrderStatus(srcOrder.status) || isTerminalOrderStatus(dstOrder.status)) {
           throw new Error('No se pueden fusionar pedidos ya pagados o cancelados.');
         }
@@ -1865,6 +1904,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       const existing = ordersRef.current.find((o) => o.id === orderId);
       if (!existing) return;
+      await assertNoPendingPromotion(existing.restaurantId,existing.id);
       if (isTerminalOrderStatus(existing.status)) {
         throw new Error('Los pedidos pagados o cancelados son inmutables.');
       }
@@ -1883,6 +1923,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const canDiscountOrTip = canRoleApplyDiscountOrTip(role);
       const requestedDiscount = canDiscountOrTip ? discount ?? existing.discount : existing.discount;
       const requestedTip = canDiscountOrTip ? tip ?? existing.tip : existing.tip;
+      if(!canKeepAppliedMenuOffer(existing.appliedMenuOffer,sanitizedItems,requestedDiscount))throw new Error('Retira la promoción antes de modificar los productos o el descuento.');
 
       const totals = calculateOrderTotals({
         items: sanitizedItems,
@@ -1924,6 +1965,157 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ]
   );
 
+  // Staged context action. Not exposed by checkout UI until settlement and recovery are ready.
+  const authorizePromotionalCheckout=useCallback(async(orderId:string):Promise<CheckoutClaim>=>{
+    const order=ordersRef.current.find(o=>o.id===orderId),user=firebaseUser,session=accountSessionRef.current;
+    const cash=activeCashSession,scope=activeSyncScopeRef.current,epoch=sessionEpochRef.current;
+    const generation=session.generation;
+    if(!user||!order?.appliedMenuOffer||!cloudRestaurantId||order.restaurantId!==cloudRestaurantId||!cash||cash.restaurantId!==cloudRestaurantId||cash.status!=='open'||!scope||!isOnline||!effectiveCloudSyncEnabled||syncingRef.current||!entitlement.proSyncActive||!entitlement.verified||entitlement.proExpired||entitlement.clockTampered||entitlement.offlineExpired||!['admin','cajero'].includes(role)||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1)throw new Error('Conecta y sincroniza la cuenta y caja antes de solicitar autorización.');
+    const current=()=>!!scope&&activeSyncScopeRef.current===scope&&sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now()&&ordersRef.current.find(o=>o.id===orderId)?.version===order.version;
+    if(!current())throw new Error('La sesión o cuenta cambió.');
+    const tokenResult=await user.getIdTokenResult(),deviceId=await getOrCreateDeviceId();
+    const authTimeSec=tokenResult.claims.auth_time;
+    if(!current()||typeof authTimeSec!=='number'||!Number.isSafeInteger(authTimeSec)||authTimeSec<1)throw new Error('Valida nuevamente la sesión.');
+    return authorizeCheckoutAttempt({uid:user.uid,restaurantId:cloudRestaurantId,orderId,orderVersion:order.version,cashSessionId:cash.id,deviceId,generation},tokenResult.token,current,fetch,authTimeSec);
+  },[firebaseUser,cloudRestaurantId,activeCashSession,isOnline,effectiveCloudSyncEnabled,entitlement,role]);
+
+  // Staged action: a verified claim must be obtained before money is received.
+  const settlePromotionalCheckout=useCallback(async(claim:CheckoutClaim,payment:{tip:number;payments:CheckoutSettlementPayment[]}):Promise<OrderRecord>=>{
+    const user=firebaseUser,session=accountSessionRef.current,scope=activeSyncScopeRef.current,epoch=sessionEpochRef.current;
+    if(!user||!scope||!isOnline||!effectiveCloudSyncEnabled||!entitlement.proSyncActive||!entitlement.verified||entitlement.proExpired||entitlement.clockTampered||entitlement.offlineExpired||!['admin','cajero'].includes(role)||claim.uid!==user.uid||claim.restaurantId!==cloudRestaurantId||session.mode!=='active'||session.generation!==claim.generation)throw new Error('No se puede confirmar el cobro. Conserva el intento y solicita revisión.');
+    const current=()=>activeSyncScopeRef.current===scope&&sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===claim.generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
+    const token=await user.getIdTokenResult(),deviceId=await getOrCreateDeviceId();
+    const authTimeSec:unknown=token.claims.auth_time;
+    if(!current()||typeof authTimeSec!=='number'||authTimeSec!==claim.authTimeSec||deviceId!==claim.deviceId)throw new Error('La sesión cambió. No repitas el cobro.');
+    const receipt=await submitCheckoutSettlement(claim,payment,token.token,current,claim.authTimeSec);
+    const journal=await readCheckoutSettlement(user.uid,claim.restaurantId,claim.orderId);
+    if(!journal||!current())throw new Error('El cobro requiere conciliación. No recibas dinero nuevamente.');
+    const snapshots=await fetchCheckoutReconciliation(claim.restaurantId,claim.orderId,claim.cashSessionId);
+    if(!current()||!await completeCheckoutSettlement({journal,receipt,...snapshots})||!current())throw new Error('El cobro fue enviado, pero requiere conciliación. No lo repitas.');
+    await applyLocalDelta({orders:[snapshots.order],cashSessions:[snapshots.cash],...(snapshots.table?{tables:[snapshots.table]}:{})});
+    return snapshots.order;
+  },[firebaseUser,cloudRestaurantId,isOnline,effectiveCloudSyncEnabled,entitlement,role,applyLocalDelta]);
+
+  // Read-only owner recovery must remain available after Pro expiry.
+  const inspectPromotionalCheckout=useCallback(async(orderId:string):Promise<CheckoutRecoveryInspection>=>{
+    const user=firebaseUser,session=accountSessionRef.current,epoch=sessionEpochRef.current,generation=session.generation;
+    if(!user||!cloudRestaurantId||restaurant.id!==cloudRestaurantId||restaurant.ownerId!==user.uid||role!=='admin'||!isOnline||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1)throw new Error('Solo el propietario con sesión vigente puede revisar este cobro.');
+    const current=()=>sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&restaurantIdRef.current===cloudRestaurantId&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
+    const token=await user.getIdToken(),deviceId=await getOrCreateDeviceId();
+    if(!current())throw new Error('La sesión cambió.');
+    return inspectCheckoutRecovery({restaurantId:cloudRestaurantId,orderId,deviceId,generation},token,current);
+  },[firebaseUser,cloudRestaurantId,restaurant.id,restaurant.ownerId,role,isOnline]);
+
+  const releasePromotionalCheckout=useCallback(async(orderId:string,inspection:Extract<CheckoutRecoveryInspection,{outcome:'pending_review'}>,reason:string,noMoneyReceived:true):Promise<OrderRecord>=>{
+    const user=firebaseUser,session=accountSessionRef.current,epoch=sessionEpochRef.current,generation=session.generation;
+    if(!user||!cloudRestaurantId||restaurant.id!==cloudRestaurantId||restaurant.ownerId!==user.uid||role!=='admin'||!isOnline||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1||noMoneyReceived!==true)throw new Error('Solo el propietario con sesión vigente puede liberar la reserva.');
+    const current=()=>sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&restaurantIdRef.current===cloudRestaurantId&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
+    const [token,deviceId,pending]=await Promise.all([user.getIdToken(),getOrCreateDeviceId(),readCheckoutSettlement(user.uid,cloudRestaurantId,orderId)]);
+    if(!current()||pending)throw new Error('Existe un registro financiero pendiente o la sesión cambió. Revisa los pagos antes de liberar.');
+    if(!await reserveCheckoutRelease({uid:user.uid,restaurantId:cloudRestaurantId,orderId,inspection,reason,noMoneyReceived})||!current())throw new Error('No se pudo conservar la solicitud exacta de liberación. Revisa la reserva.');
+    const journal=await readCheckoutRelease(user.uid,cloudRestaurantId,orderId);
+    if(!journal||!current())throw new Error('La liberación requiere revisión.');
+    const audit=await releaseCheckoutRecovery({restaurantId:cloudRestaurantId,orderId,deviceId,generation,ownerUid:user.uid,inspection:journal.inspection,reason:journal.reason,noMoneyReceived:journal.noMoneyReceived},token,current);
+    const remote=await fetchOwnerRecoverySnapshots({restaurantId:cloudRestaurantId,orderId,deviceId,generation,attemptId:audit.attemptId,kind:'released'},token,current);
+    if(remote.kind!=='released'||remote.audit.attemptId!==audit.attemptId||remote.audit.originalVersion!==audit.originalVersion||remote.audit.resolvedVersion!==audit.resolvedVersion||remote.audit.ownerUid!==audit.ownerUid||remote.audit.reason!==audit.reason||remote.audit.resolvedAtMs!==audit.resolvedAtMs||remote.audit.previousPaidAmount!==audit.previousPaidAmount||remote.audit.cashSessionId!==audit.cashSessionId||remote.audit.claimedBy!==audit.claimedBy)throw new Error('La auditoría remota no coincide.');
+    const order=mapFirestoreOrder(remote.order);
+    if(!current()||!await completeCheckoutRelease({uid:user.uid,audit,order})||!current())throw new Error('La liberación requiere conciliación local. No recibas dinero hasta verificar el estado.');
+    await applyLocalDelta({orders:[order]});
+    return order;
+  },[firebaseUser,cloudRestaurantId,restaurant.id,restaurant.ownerId,role,isOnline,applyLocalDelta]);
+
+  const reconcilePromotionalCheckout=useCallback(async(orderId:string,inspection:Extract<CheckoutRecoveryInspection,{outcome:'pending_review'}>,reason:string,payment:{tip:number;payments:CheckoutSettlementPayment[]},moneyReceived:true):Promise<OrderRecord>=>{
+    const user=firebaseUser,session=accountSessionRef.current,epoch=sessionEpochRef.current,generation=session.generation;
+    if(!user||!cloudRestaurantId||restaurant.id!==cloudRestaurantId||restaurant.ownerId!==user.uid||role!=='admin'||!isOnline||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1||moneyReceived!==true)throw new Error('Solo el propietario con sesión vigente puede conciliar el dinero recibido.');
+    const current=()=>sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&restaurantIdRef.current===cloudRestaurantId&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
+    const [token,deviceId]=await Promise.all([user.getIdTokenResult(),getOrCreateDeviceId()]);
+    const authTimeSec:unknown=token.claims.auth_time;
+    if(!current()||typeof authTimeSec!=='number'||!Number.isSafeInteger(authTimeSec)||authTimeSec<1)throw new Error('La sesión cambió. No repitas el cobro.');
+    const receipt=await submitCheckoutRecovery({uid:user.uid,restaurantId:cloudRestaurantId,orderId,inspection,reason,moneyReceived,tip:payment.tip,payments:payment.payments},{deviceId,generation,authTimeSec},token.token,current);
+    const journal=await readCheckoutRecovery(user.uid,cloudRestaurantId,orderId);
+    if(!journal||!current())throw new Error('El cobro requiere conciliación. No recibas dinero nuevamente.');
+    const remote=await fetchOwnerRecoverySnapshots({restaurantId:cloudRestaurantId,orderId,deviceId,generation,attemptId:receipt.attemptId,kind:'settled'},token.token,current);
+    if(remote.kind!=='settled'||!await matchesCheckoutRecovery(journal,remote.receipt)||remote.receipt.digest!==receipt.digest||remote.receipt.settledAtMs!==receipt.settledAtMs||remote.receipt.authTimeSec!==receipt.authTimeSec||remote.receipt.deviceId!==receipt.deviceId||remote.receipt.generation!==receipt.generation)throw new Error('El comprobante remoto no coincide.');
+    const snapshots={order:mapFirestoreOrder(remote.order),cash:mapFirestoreCashSession(remote.cash),table:remote.table?mapFirestoreTable(remote.table):null};
+    if(!current()||!await completeCheckoutRecovery({journal,receipt,...snapshots})||!current())throw new Error('La recuperación requiere conciliación local. No repitas el cobro.');
+    await applyLocalDelta({orders:[snapshots.order],cashSessions:[snapshots.cash],...(snapshots.table?{tables:[snapshots.table]}:{})});
+    return snapshots.order;
+  },[firebaseUser,cloudRestaurantId,restaurant.id,restaurant.ownerId,role,isOnline,applyLocalDelta]);
+
+  const reconcileOriginCheckout=useCallback(async(orderId:string):Promise<OrderRecord>=>{
+    const user=firebaseUser,session=accountSessionRef.current,epoch=sessionEpochRef.current,generation=session.generation;
+    if(!user||!cloudRestaurantId||restaurant.id!==cloudRestaurantId||!isOnline||!effectiveCloudSyncEnabled||!entitlement.proSyncActive||!entitlement.verified||entitlement.proExpired||entitlement.clockTampered||entitlement.offlineExpired||!['admin','cajero'].includes(role)||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1)throw new Error('Valida la conexión y autorización de este dispositivo antes de consultar la resolución.');
+    const current=()=>sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&restaurantIdRef.current===cloudRestaurantId&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
+    const [token,deviceId,attempt]=await Promise.all([user.getIdToken(),getOrCreateDeviceId(),readCheckoutAttempt(user.uid,cloudRestaurantId,orderId)]);
+    if(!current()||!attempt||attempt.deviceId!==deviceId)throw new Error('No existe un intento verificable de este dispositivo.');
+    const remote=await fetchOwnerRecoverySnapshots({restaurantId:cloudRestaurantId,orderId,deviceId,generation,attemptId:attempt.attemptId,kind:'resolved',origin:true},token,current);
+    const order=mapFirestoreOrder(remote.order);
+    const resolution=remote.kind==='released'?{kind:'released' as const,audit:remote.audit,order}:{kind:'settled' as const,receipt:remote.receipt,order,cash:mapFirestoreCashSession(remote.cash),table:remote.table?mapFirestoreTable(remote.table):null};
+    if(!current()||!await completeOriginCheckout({attempt,resolution})||!current())throw new Error('La resolución no coincide con el registro local. No recibas dinero; solicita revisión.');
+    await applyLocalDelta({orders:[order],...(resolution.kind==='settled'?{cashSessions:[resolution.cash],...(resolution.table?{tables:[resolution.table]}:{})}:{})});
+    return order;
+  },[firebaseUser,cloudRestaurantId,restaurant.id,isOnline,effectiveCloudSyncEnabled,entitlement,role,applyLocalDelta]);
+
+  const changeOrderPromotion=useCallback(async(orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>
+    runWithOpLock('promotion:'+orderId,async()=>{
+      const order=ordersRef.current.find(o=>o.id===orderId),user=firebaseUser,session=accountSessionRef.current;
+      const eligible=entitlement.verified&&entitlement.proConfigured&&!entitlement.proExpired&&!entitlement.clockTampered&&!entitlement.offlineExpired&&typeof entitlement.proExpiresAtMs==='number'&&entitlement.proExpiresAtMs>Date.now();
+      if(!order||!user||!cloudRestaurantId||!canRequestOrderOfferChange({order,restaurantId:cloudRestaurantId,online:isOnline,syncEnabled:effectiveCloudSyncEnabled,syncing:syncingRef.current,sessionActive:session.mode==='active',eligible,role,pendingEntityIds,conflicts}))throw new Error('Sincroniza la cuenta y valida la sesión antes de cambiar la promoción.');
+      if(operation.kind==='apply'&&!canApplyPromotionAtCheckout(order))throw new Error('Entrega el pedido y finaliza la comanda antes de aplicar la promoción.');
+      const expectedVersion=operation.kind==='apply'?operation.quote.orderVersion:operation.expectedVersion;
+      if(expectedVersion!==order.version)throw new Error('La cuenta cambió. Consulta nuevamente.');
+      const scope=activeSyncScopeRef.current,epoch=sessionEpochRef.current;
+      const stillCurrent=()=>!!scope&&activeSyncScopeRef.current===scope&&sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&accountSessionRef.current.generation===session.generation;
+      const db=await getDb(),tenantKey=makeTenantKey(cloudRestaurantId,user.uid);
+      const [stored,ops,issues]=await Promise.all([db.get('orders',orderId),db.getAllFromIndex('outbox','by-tenant',tenantKey),db.getAllFromIndex('conflicts','by-tenant',tenantKey)]);
+      if(!stillCurrent()||!stored||stored.restaurantId!==cloudRestaurantId||stored.version!==expectedVersion||ops.some(op=>op.entityId===orderId||op.meta?.relatedOrderId===orderId||!!order.tableId&&(op.entityId===order.tableId||op.meta?.tableId===order.tableId||op.meta?.targetTableId===order.tableId))||issues.some(c=>c.entityId===orderId||c.entityId===order.tableId))throw new Error('La cuenta tiene cambios pendientes. Sincroniza antes de continuar.');
+      const token=await user.getIdToken(),deviceId=await getOrCreateDeviceId();
+      if(!stillCurrent())throw new Error('La sesión cambió.');
+      const journalKey=promotionJournalKey(cloudRestaurantId,orderId),journalDb=db as unknown as PurchaseJournalDb;
+      const permission=await fetch('/api/pro/menu-offers/permit',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:session.generation,orderId,operation}),signal:AbortSignal.timeout(20000)});
+      const authorization=await permission.json();
+      if(!stillCurrent())return;
+      if(!permission.ok||!authorization.ok||typeof authorization.permit!=='string')throw new Error(authorization.error||'No se autorizó la promoción.');
+      const pending={orderId,expectedVersion,operation,permit:authorization.permit};
+      const reservation=await reserveOrderPromotion({uid:user.uid,restaurantId:cloudRestaurantId,orderId,expectedVersion,pending});
+      if(!reservation)throw new Error('La cuenta cambió o tiene una operación pendiente. Actualiza antes de continuar.');
+      if(!stillCurrent())return;
+      let response:Response;
+      try{response=await fetch('/api/pro/menu-offers/change',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:session.generation,orderId,operation,permit:pending.permit}),signal:AbortSignal.timeout(20000)});}catch{throw new Error('No se confirmó la operación. No repitas el cobro: actualiza la cuenta desde la nube.');}
+      let data;
+      try{data=await response.json();}catch{throw new Error('No se confirmó la respuesta. Actualiza la cuenta desde la nube antes de cobrar.');}
+      if(!stillCurrent())return;
+      if(!response.ok||!data.ok)throw new Error((data.error||'No se confirmó la promoción.')+' Recupera la cuenta antes de modificarla.');
+      const updated=await reconcileLocalOrderOffer({uid:user.uid,restaurantId:cloudRestaurantId,orderId,expectedVersion,response:data});
+      if(!stillCurrent())return;
+      if(!updated)throw new Error('El servidor confirmó la promoción, pero la cuenta local cambió. Revisa la sincronización antes de cobrar.');
+      await clearPurchaseOperation(journalDb,journalKey,pending);
+      if(!stillCurrent())return;
+      // Listener may already have advanced the local snapshot; never regress the visible version.
+      setOrders(prev=>{const current=prev.find(o=>o.id===orderId);if(!current||current.version>updated.version)return prev;const next=upsertById(prev,[updated]);ordersRef.current=next;return next;});
+    }),[runWithOpLock,firebaseUser,cloudRestaurantId,entitlement,isOnline,effectiveCloudSyncEnabled,role,pendingEntityIds,conflicts]);
+
+  const recoverOrderPromotion=useCallback(async(orderId:string)=>
+    runWithOpLock('promotion:'+orderId,async()=>{
+      const user=firebaseUser,session=accountSessionRef.current,epoch=sessionEpochRef.current;
+      if(!user||!cloudRestaurantId||!isOnline||restaurantIdRef.current!==cloudRestaurantId||(!effectiveCloudSyncEnabled&&restaurant.ownerId!==user.uid)||session.mode!=='active'||!['admin','cajero'].includes(role))throw new Error('Conecta y valida tu sesión para recuperar la promoción.');
+      const current=()=>restaurantIdRef.current===cloudRestaurantId&&accountSessionRef.current.mode==='active'&&epoch===sessionEpochRef.current&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&accountSessionRef.current.generation===session.generation;
+      const db=await getDb(),key=promotionJournalKey(cloudRestaurantId,orderId);
+      const pending=(await db.get('meta',key))?.value as {orderId:string;expectedVersion:number;operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number};permit:string}|undefined;
+      if(!pending||pending.orderId!==orderId||!Number.isSafeInteger(pending.expectedVersion)||!pending.operation||typeof pending.permit!=='string')throw new Error('No se encontró una operación válida para recuperar.');
+      const token=await user.getIdToken(),deviceId=await getOrCreateDeviceId();if(!current())throw new Error('La sesión cambió.');
+      const response=await fetch('/api/pro/menu-offers/recover',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:session.generation,orderId,operation:pending.operation,permit:pending.permit}),signal:AbortSignal.timeout(20000)});
+      const data=await response.json();
+      if(!current())throw new Error('La sesión cambió.');
+      if(!response.ok||!data.ok||!Number.isSafeInteger(data.version)||data.version<=pending.expectedVersion||!['applied','removed','fenced','superseded'].includes(data.outcome))throw new Error(data.error||'No se pudo confirmar la operación.');
+      const remote=effectiveCloudSyncEnabled?await fetchPromotionRecoveryOrder(cloudRestaurantId,orderId):mapFirestoreOrder({...data.order,updatedAt:data.order?.updatedAtMs});if(!current())throw new Error('La sesión cambió.');
+      if(remote.id!==orderId||remote.restaurantId!==cloudRestaurantId||!Number.isSafeInteger(remote.version)||!Array.isArray(remote.items)||!Array.isArray(remote.payments))throw new Error('Respuesta de recuperación inválida.');
+      const updated=await completePromotionRecovery({uid:user.uid,restaurantId:cloudRestaurantId,order:remote,minimumVersion:data.version,pending});
+      if(!updated||!current())throw new Error('La cuenta, mesa o pagos requieren conciliación. Se conserva el registro pendiente; sincroniza antes de volver a recuperar.');
+      setOrders(prev=>{const existing=prev.find(o=>o.id===orderId);if(!existing||existing.version>updated.version)return prev;const next=upsertById(prev,[updated]);ordersRef.current=next;return next;});
+      return 'Cuenta actualizada desde el servidor. Revisa el total antes de cobrar.';
+    }),[runWithOpLock,firebaseUser,cloudRestaurantId,isOnline,effectiveCloudSyncEnabled,role,restaurant.ownerId]);
+
   const sendOrderToKitchen = useCallback(
     async (orderId: string) =>
       runWithOpLock(`sendKitchen:${orderId}`, async () => {
@@ -1933,6 +2125,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const existing = ordersRef.current.find((o) => o.id === orderId);
         if (!existing || isTerminalOrderStatus(existing.status)) return;
 
+        await assertNoPendingPromotion(existing.restaurantId,existing.id);
+        if(existing.appliedMenuOffer)throw new Error('Retira la promoción antes de enviar nuevos productos a cocina.');
         const baseVer = draftBaseVersionRef.current.get(orderId) ?? existing.version;
         cancelPendingDraftTimer(orderId);
 
@@ -2044,6 +2238,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       const baseVer = draftBaseVersionRef.current.get(orderId) ?? existing.version;
+      await assertNoPendingPromotion(existing.restaurantId,existing.id);
       cancelPendingDraftTimer(orderId);
 
       const now = Date.now();
@@ -2061,6 +2256,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         })
         .filter((x): x is OrderItem => x !== null);
 
+      if(existing.appliedMenuOffer)throw new Error('Retira la promoción antes de cancelar productos.');
       const totals = calculateOrderTotals({
         items: nextItems,
         discount: existing.discount,
@@ -2156,6 +2352,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         const src = ordersRef.current.find((o) => o.id === sourceOrderId);
         if (!src || isTerminalOrderStatus(src.status) || itemIds.length === 0) return null;
+        if(src.appliedMenuOffer)throw new Error('Retira la promoción antes de dividir la cuenta.');
+        await assertNoPendingPromotion(src.restaurantId,src.id);
 
         if (src.paidAmount > 0 || src.payments.length > 0) {
           throw new Error(
@@ -2281,10 +2479,21 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         const existing = ordersRef.current.find((o) => o.id === orderId);
         if (!existing) throw new Error('Pedido no encontrado');
+        await assertNoPendingPromotion(existing.restaurantId,existing.id);
         if (isTerminalOrderStatus(existing.status)) {
           throw new Error('Este pedido ya está cerrado y no admite nuevos pagos directos.');
         }
 
+        if(existing.appliedMenuOffer&&(pendingEntityIds.has(existing.id)||conflicts.some(c=>c.entityId===existing.id||c.entityId===existing.tableId||c.entityId===activeCashSession?.id)))throw new Error('Hay un cobro promocional pendiente de conciliación. No registres el dinero nuevamente.');
+        const confirmedPromotionPayment=!!existing.appliedMenuOffer&&effectiveCloudSyncEnabled;
+        const paymentScope=activeSyncScopeRef.current,paymentEpoch=sessionEpochRef.current;
+        const paymentStillCurrent=()=>!!paymentScope&&paymentScope===activeSyncScopeRef.current&&paymentEpoch===sessionEpochRef.current&&auth.currentUser?.uid===activeUid&&boundAccountScope()===activeUid;
+        if(confirmedPromotionPayment){
+          if(!isOnline||syncingRef.current||pendingEntityIds.has(existing.id)||conflicts.some(c=>c.entityId===existing.id||c.entityId===existing.tableId))throw new Error('La cuenta promocional requiere conexión y sincronización antes de cobrar.');
+          const remote=await fetchPromotionRecoveryOrder(existing.restaurantId,existing.id);
+          if(!paymentStillCurrent()||ordersRef.current.find(o=>o.id===orderId)?.version!==existing.version||remote.version!==existing.version||remote.paidAmount!==existing.paidAmount||remote.status!==existing.status||JSON.stringify(remote.appliedMenuOffer)!==JSON.stringify(existing.appliedMenuOffer)||remote.total!==existing.total)throw new Error('La cuenta promocional cambió. Actualiza el pedido y verifica los pagos antes de cobrar.');
+        }
+        if(existing.appliedMenuOffer&&entitlement.proSyncActive&&!effectiveCloudSyncEnabled)throw new Error('Restablece la sincronización antes de cobrar esta cuenta promocional.');
         const baseVer = draftBaseVersionRef.current.get(orderId) ?? existing.version;
         cancelPendingDraftTimer(orderId);
 
@@ -2335,7 +2544,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const allPayments = [...existing.payments, ...stamped];
         const paidAmount = allPayments.reduce((s, p) => s + roundCOP(p.amount), 0);
 
-        const totals = calculateOrderTotals({
+        if(!canKeepAppliedMenuOffer(existing.appliedMenuOffer,existing.items,discountAmount))throw new Error('El descuento promocional no coincide con la cuenta. Actualiza el pedido.');
+        const totals = existing.appliedMenuOffer?promotionalPaymentTotals(existing,roundCOP(tipAmount)):calculateOrderTotals({
           items: existing.items,
           discount: discountAmount,
           taxRate: restaurant.taxRate,
@@ -2395,10 +2605,12 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         }
 
+        if(confirmedPromotionPayment&&!paymentStillCurrent())throw new Error('La sesión cambió. Verifica la cuenta antes de cobrar.');
         const res = await commitLocalMutation({
+          ...(existing.appliedMenuOffer?{expectedPromotionPaymentVersion:existing.version}:{}),
           orders: [updatedOrder],
-          ...(updatedSession ? { cashSessions: [updatedSession] } : {}),
-          ...(freedTable ? { tables: [freedTable] } : {}),
+          ...(!confirmedPromotionPayment&&updatedSession ? { cashSessions: [updatedSession] } : {}),
+          ...(!confirmedPromotionPayment&&freedTable ? { tables: [freedTable] } : {}),
           ...(isCloudLinked
             ? {
                 outboxOps: [
@@ -2425,12 +2637,22 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             : {}),
         });
 
+        if(confirmedPromotionPayment&&!paymentStillCurrent())throw new Error('El pago quedó pendiente. Verifica la cuenta sin repetir el cobro.');
         await applyLocalDelta({
           orders: [updatedOrder],
-          ...(updatedSession ? { cashSessions: [updatedSession] } : {}),
-          ...(freedTable ? { tables: [freedTable] } : {}),
+          ...(!confirmedPromotionPayment&&updatedSession ? { cashSessions: [updatedSession] } : {}),
+          ...(!confirmedPromotionPayment&&freedTable ? { tables: [freedTable] } : {}),
           ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
         });
+        if(confirmedPromotionPayment){
+          await syncNow();
+          if(!paymentStillCurrent())throw new Error('La sesión cambió durante el cobro. No repitas el pago; verifica su estado.');
+          const persisted=await (await getDb()).get('orders',orderId);
+          const pending=await getOutboxForTenant(existing.restaurantId,activeUid);
+          const issues=await (await getDb()).getAllFromIndex('conflicts','by-tenant',activeTenantKey);
+          if(!paymentStillCurrent()||!persisted||persisted.restaurantId!==existing.restaurantId||pending.some(op=>op.entityId===orderId||op.meta?.relatedOrderId===orderId)||issues.some(issue=>issue.entityId===orderId||issue.entityId===existing.tableId||issue.entityId===activeCashSession?.id)||!stamped.every(p=>persisted.payments.some(saved=>saved.paymentId===p.paymentId)))throw new Error('El pago quedó pendiente de confirmación. No recibas ni registres el dinero nuevamente; revisa la cuenta y los conflictos de sincronización.');
+          return persisted;
+        }
         return updatedOrder;
       }),
     [
@@ -2450,6 +2672,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       activeUid,
       activeTenantKey,
       applyLocalDelta,
+      effectiveCloudSyncEnabled,isOnline,pendingEntityIds,conflicts,entitlement.proSyncActive,syncNow,
     ]
   );
 
@@ -3707,6 +3930,14 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       openOrGetTableOrder,
       createDirectOrder,
       updateOrderDraft,
+      changeOrderPromotion,
+      authorizePromotionalCheckout,
+      inspectPromotionalCheckout,
+      releasePromotionalCheckout,
+      reconcilePromotionalCheckout,
+      reconcileOriginCheckout,
+      settlePromotionalCheckout,
+      recoverOrderPromotion,
       sendOrderToKitchen,
       cancelOrderItem,
       cancelDraftOrder,
@@ -3812,6 +4043,14 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       openOrGetTableOrder,
       createDirectOrder,
       updateOrderDraft,
+      changeOrderPromotion,
+      authorizePromotionalCheckout,
+      inspectPromotionalCheckout,
+      releasePromotionalCheckout,
+      reconcilePromotionalCheckout,
+      reconcileOriginCheckout,
+      settlePromotionalCheckout,
+      recoverOrderPromotion,
       sendOrderToKitchen,
       cancelOrderItem,
       cancelDraftOrder,

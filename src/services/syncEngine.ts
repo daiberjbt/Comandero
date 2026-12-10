@@ -1,8 +1,10 @@
+import { parseAppliedMenuOffer,promotionalCheckoutConflict } from '../utils/menuOffers';
 import {
   collection,
   deleteField,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -183,6 +185,7 @@ export function mapFirestoreOrder(data: Record<string, unknown>): OrderRecord {
     items: (data.items || []) as OrderItem[],
     subtotal: Number(data.subtotal || 0),
     discount: Number(data.discount || 0),
+    ...(data.appliedMenuOffer!==undefined?{appliedMenuOffer:parseAppliedMenuOffer(data.appliedMenuOffer)}:{}),
     ...(typeof data.ivaTax === 'number' ? { ivaTax: Number(data.ivaTax) } : {}),
     ...(typeof data.incTax === 'number' ? { incTax: Number(data.incTax) } : {}),
     tax: Number(data.tax || 0),
@@ -1279,7 +1282,7 @@ export async function fetchHistoricalOrdersFromCloud(
     const mapped = snap.docs.map((d) => mapFirestoreOrder(d.data()));
     const page = buildHistoricalPageResult(mapped, pageSize);
     if (page.orders.length > 0) {
-      await commitLocalMutation({ orders: page.orders });
+      await commitLocalMutation({ remoteAcknowledgement:true, orders: page.orders });
     }
     return page;
   } catch (err) {
@@ -1595,7 +1598,7 @@ async function syncSingleOutboxOp(
       // Acknowledge the restored version only if a newer local edit has not superseded it.
       const idb=await getDb();const latest=await idb.get('products',local.id);
       if(latest&&latest.version===local.version&&latest.updatedAtMs===local.updatedAtMs){
-        await commitLocalMutation({products:[restored]});return {outcome:'ok',delta:{products:[restored]}};
+        await commitLocalMutation({ remoteAcknowledgement:true,products:[restored]});return {outcome:'ok',delta:{products:[restored]}};
       }
       return {outcome:'ok'};
     }
@@ -1832,7 +1835,7 @@ async function syncSingleOutboxOp(
       });
 
       if (transferOutcome.status === 'conflict') {
-        await commitLocalMutation({
+        await commitLocalMutation({ remoteAcknowledgement:true,
           ...(transferOutcome.remoteOrder ? { orders: [transferOutcome.remoteOrder] } : {}),
           conflicts: [transferOutcome.conflict],
         });
@@ -1846,7 +1849,7 @@ async function syncSingleOutboxOp(
       }
       recordWriteExecuted(3);
       if (transferOutcome.fromTable.id && transferOutcome.toTable.id) {
-        await commitLocalMutation({
+        await commitLocalMutation({ remoteAcknowledgement:true,
           orders: [transferOutcome.order],
           tables: [transferOutcome.fromTable, transferOutcome.toTable],
         });
@@ -1898,6 +1901,7 @@ async function syncSingleOutboxOp(
         const remoteSrcTable = mapFirestoreTable(srcTableSnap.data());
 
         if (
+          !!remoteDst.appliedMenuOffer || !!remoteSrc.appliedMenuOffer ||
           remoteDst.status === 'paid' ||
           remoteDst.status === 'cancelled' ||
           remoteSrc.status === 'paid' ||
@@ -1915,7 +1919,7 @@ async function syncSingleOutboxOp(
               entityId: local.id,
               title: `Conflicto al unir Pedido #${remoteSrc.orderNumber} con #${remoteDst.orderNumber}`,
               description:
-                'Uno de los pedidos involucrados ya fue pagado o cancelado en otro dispositivo.',
+                'Uno de los pedidos ya fue cerrado o tiene una promoción aplicada en otro dispositivo.',
               localSnapshot: local,
               remoteSnapshot: remoteDst,
               createdAtMs: Date.now(),
@@ -1979,7 +1983,7 @@ async function syncSingleOutboxOp(
       });
 
       if (mergeOutcome.status === 'conflict') {
-        await commitLocalMutation({
+        await commitLocalMutation({ remoteAcknowledgement:true,
           orders: mergeOutcome.remoteOrders,
           conflicts: [mergeOutcome.conflict],
         });
@@ -1993,7 +1997,7 @@ async function syncSingleOutboxOp(
       }
       recordWriteExecuted(3);
       if (mergeOutcome.srcOrder.id && mergeOutcome.srcTable.id) {
-        await commitLocalMutation({
+        await commitLocalMutation({ remoteAcknowledgement:true,
           orders: [mergeOutcome.dstOrder, mergeOutcome.srcOrder],
           tables: [mergeOutcome.srcTable],
         });
@@ -2050,6 +2054,7 @@ async function syncSingleOutboxOp(
       const orderData = orderSnap.exists() ? orderSnap.data() : undefined;
       const orderExisted = Boolean(orderData);
       const remoteOrderSnapshot = orderData ? mapFirestoreOrder(orderData) : undefined;
+      if(!remoteOrderSnapshot&&local.appliedMenuOffer)throw new Error('No se puede recrear un pedido promocional ausente en el servidor.');
 
       if (remoteOrderSnapshot) {
         const mergeOutcome = mergeOrderRecords(
@@ -2083,6 +2088,12 @@ async function syncSingleOutboxOp(
         finalOrder = mergeOutcome.resolved;
       }
 
+      // A promotional payment must not silently close an order while losing its
+      // associated cash shift or releasing a table moved to another order.
+      if(local.appliedMenuOffer&&op.meta?.kind==='payment_atomic'){
+        const problem=promotionalCheckoutConflict({orderId:local.id,localTableId:local.tableId,remoteTableId:remoteOrderSnapshot?.tableId,cashSessionId,cashExists:!!cashSnap?.exists(),cashOpen:cashSnap?.data()?.status==='open',releaseTableId,tableExists:!!tableSnap?.exists(),tableOrderId:tableSnap?.data()?.currentOrderId});
+        if(problem)return {status:'conflict',remoteOrder:remoteOrderSnapshot??local,conflict:{id:generateLocalId('conf'),restaurantId,uid,tenantKey,entityType:'order',entityId:local.id,title:'Cobro promocional pendiente de conciliación',description:problem+' Verifica el dinero recibido antes de volver a cobrar.',localSnapshot:local,remoteSnapshot:remoteOrderSnapshot??local,createdAtMs:Date.now()}};
+      }
       let updatedCashSession: CashSession | undefined;
       if (cashSessionRef && cashSnap && cashSnap.exists()) {
         const remoteSession = mapFirestoreCashSession(cashSnap.data());
@@ -2112,7 +2123,7 @@ async function syncSingleOutboxOp(
         }
         const appliedResult = applyPaymentsToCashSessionIdempotent(
           remoteSession,
-          finalOrder.payments,
+          local.appliedMenuOffer?finalOrder.payments.filter(p=>op.meta?.paymentIds?.includes(p.paymentId)):finalOrder.payments,
           cashMethodIds
         );
         if (appliedResult.appliedCount > 0) {
@@ -2214,7 +2225,7 @@ async function syncSingleOutboxOp(
     });
 
     if (txResult.status === 'conflict') {
-      await commitLocalMutation({
+      await commitLocalMutation({ remoteAcknowledgement:true,
         orders: [txResult.remoteOrder],
         conflicts: [txResult.conflict],
       });
@@ -2228,7 +2239,7 @@ async function syncSingleOutboxOp(
     }
 
     recordWriteExecuted(txResult.writes);
-    await commitLocalMutation({
+    await commitLocalMutation({ remoteAcknowledgement:true,
       orders: [txResult.order],
       ...(txResult.cashSession ? { cashSessions: [txResult.cashSession] } : {}),
       ...(txResult.table ? { tables: [txResult.table] } : {}),
@@ -2281,7 +2292,7 @@ async function syncSingleOutboxOp(
           remoteSnapshot: remoteOpen,
           createdAtMs: Date.now(),
         };
-        await commitLocalMutation({
+        await commitLocalMutation({ remoteAcknowledgement:true,
           cashSessions: [remoteOpen],
           conflicts: [conflict],
         });
@@ -2343,7 +2354,7 @@ async function syncSingleOutboxOp(
     });
 
     if (cashTxResult.status === 'conflict') {
-      await commitLocalMutation({
+      await commitLocalMutation({ remoteAcknowledgement:true,
         cashSessions: [cashTxResult.session],
         conflicts: [cashTxResult.conflict],
       });
@@ -2356,7 +2367,7 @@ async function syncSingleOutboxOp(
       };
     }
     recordWriteExecuted(1);
-    await commitLocalMutation({ cashSessions: [cashTxResult.session] });
+    await commitLocalMutation({ remoteAcknowledgement:true, cashSessions: [cashTxResult.session] });
     return {
       outcome: 'ok',
       delta: { cashSessions: [cashTxResult.session] },
@@ -2507,7 +2518,7 @@ export function attachActiveRestaurantListeners(params: {
 
           recordQueryExecuted(1, 0);
           if(disposed||auth.currentUser?.uid!==uid)return;
-          await commitLocalMutation({ restaurant: merged });
+          await commitLocalMutation({ remoteAcknowledgement:true, restaurant: merged });
           if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ restaurant: merged });
         },
         (err) => {
@@ -2529,7 +2540,7 @@ export function attachActiveRestaurantListeners(params: {
           recordQueryExecuted(snap.exists() ? 1 : 0);
           if (!disposed&&auth.currentUser?.uid===uid&&snap.exists()) {
             const merged = mapFirestoreRestaurant(snap.data(), existingLocal?.logoDataUrl);
-            await commitLocalMutation({ restaurant: merged });
+            await commitLocalMutation({ remoteAcknowledgement:true, restaurant: merged });
             if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ restaurant: merged });
           }
         }
@@ -2587,7 +2598,7 @@ export function attachActiveRestaurantListeners(params: {
 
           recordQueryExecuted(changes.length, skippedCount);
           if (!disposed && auth.currentUser?.uid===uid && changedTables.length > 0) {
-            await commitLocalMutation({ tables: changedTables });
+            await commitLocalMutation({ remoteAcknowledgement:true, tables: changedTables });
             if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ tables: changedTables });
           }
         },
@@ -2668,7 +2679,7 @@ export function attachActiveRestaurantListeners(params: {
 
           recordQueryExecuted(changes.length, skippedCount);
           if (!disposed && auth.currentUser?.uid===uid && productsBatch.length > 0) {
-            await commitLocalMutation({ products: productsBatch });
+            await commitLocalMutation({ remoteAcknowledgement:true, products: productsBatch });
             if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ products: productsBatch });
           }
         },
@@ -2783,7 +2794,7 @@ export function attachActiveRestaurantListeners(params: {
         recordQueryExecuted(changes.length, skippedCount);
 
         if (!disposed&&auth.currentUser?.uid===uid&&(ordersToSave.length > 0 || tablesToRelease.length > 0)) {
-          await commitLocalMutation({
+          await commitLocalMutation({ remoteAcknowledgement:true,
             ...(ordersToSave.length > 0 ? { orders: ordersToSave } : {}),
             ...(tablesToRelease.length > 0 ? { tables: tablesToRelease } : {}),
           });
@@ -2875,7 +2886,7 @@ export function attachActiveRestaurantListeners(params: {
           recordQueryExecuted(changes.length, skippedCount);
 
           if (!disposed&&auth.currentUser?.uid===uid&&sessionsToSave.length > 0) {
-            await commitLocalMutation({ cashSessions: sessionsToSave });
+            await commitLocalMutation({ remoteAcknowledgement:true, cashSessions: sessionsToSave });
             if(!disposed&&auth.currentUser?.uid===uid)await onLocalDelta({ cashSessions: sessionsToSave });
           }
         },
@@ -2900,4 +2911,29 @@ export async function queueSyncOp(
   op: Omit<OutboxOp, 'id' | 'retryCount' | 'nextRetryAt' | 'createdAtMs'>
 ) {
   await commitLocalMutation({ outboxOps: [op] });
+}
+
+/** Explicit server-only read after recovery fencing, never a cached order. */
+export async function fetchPromotionRecoveryOrder(restaurantId:string,orderId:string):Promise<OrderRecord>{
+ if(!VALID_ID_REGEX.test(restaurantId)||!VALID_ID_REGEX.test(orderId))throw new Error('Pedido inválido.');
+ const snapshot=await getDocFromServer(doc(db,'restaurants',restaurantId,'orders',orderId));
+ recordQueryExecuted(snapshot.exists()?1:0);
+ if(!snapshot.exists())throw new Error('No se encontró el pedido remoto.');
+ const order=mapFirestoreOrder(snapshot.data());
+ if(order.id!==orderId||order.restaurantId!==restaurantId)throw new Error('Pedido remoto inválido.');
+ return order;
+}
+
+
+/** Explicit server reads after a verified checkout receipt; no permanent listeners. */
+export async function fetchCheckoutReconciliation(restaurantId:string,orderId:string,cashSessionId:string):Promise<{order:OrderRecord;cash:CashSession;table:TableNode|null}>{
+ if(![restaurantId,orderId,cashSessionId].every(id=>VALID_ID_REGEX.test(id)))throw new Error('Liquidación inválida.');
+ const order=await fetchPromotionRecoveryOrder(restaurantId,orderId);
+ if(order.tableId&&!VALID_ID_REGEX.test(order.tableId))throw new Error('Mesa inválida.');
+ const [cashSnap,tableSnap]=await Promise.all([getDocFromServer(doc(db,'restaurants',restaurantId,'cashSessions',cashSessionId)),order.tableId?getDocFromServer(doc(db,'restaurants',restaurantId,'tables',order.tableId)):Promise.resolve(null)]);
+ recordQueryExecuted((cashSnap.exists()?1:0)+(tableSnap?.exists()?1:0));
+ if(!cashSnap.exists()||(order.tableId&&!tableSnap?.exists()))throw new Error('No se pudo verificar caja o mesa.');
+ const cash=mapFirestoreCashSession(cashSnap.data()),table=tableSnap?.exists()?mapFirestoreTable(tableSnap.data()):null;
+ if(cash.id!==cashSessionId||cash.restaurantId!==restaurantId||(table&&(table.id!==order.tableId||table.restaurantId!==restaurantId)))throw new Error('Registros remotos inconsistentes.');
+ return {order,cash,table};
 }

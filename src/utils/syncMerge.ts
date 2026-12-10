@@ -1,3 +1,5 @@
+import {promotionalPaymentTotals} from './menuOffers';
+import { canKeepAppliedMenuOffer } from './menuOffers';
 import type {
   CashMovement,
   CashSession,
@@ -206,7 +208,12 @@ export function mergeOrderRecords(
         : remoteOrder.tip
       : remoteOrder.tip;
 
-  const totals = calculateOrderTotals({
+  if(JSON.stringify(localOrder.appliedMenuOffer??null)!==JSON.stringify(remoteOrder.appliedMenuOffer??null)||!canKeepAppliedMenuOffer(remoteOrder.appliedMenuOffer,mergedItems,resolvedDiscount))return {resolved:remoteOrder,conflictReason:'La promoción cambió o los productos no coinciden. Actualiza la cuenta antes de continuar.'};
+  // A confirmed discount fixes the financial basket. Do not merge independent
+  // payments across stale versions: both cashiers could have collected the same balance.
+  if(remoteOrder.appliedMenuOffer&&remoteDiverged&&localOrder.payments.some(p=>!remoteOrder.payments.some(r=>r.paymentId===p.paymentId)))return {resolved:remoteOrder,conflictReason:'La cuenta promocional cambió antes de sincronizar el cobro. Concilia el pago recibido; no vuelvas a cobrar.'};
+
+  const totals = remoteOrder.appliedMenuOffer?promotionalPaymentTotals(remoteOrder,resolvedTip):calculateOrderTotals({
     items: mergedItems,
     discount: resolvedDiscount,
     taxRate,
@@ -279,6 +286,7 @@ export function mergeDraftItemsIntoRemoteOrder(
   incRate: number
 ): OrderRecord {
   if (!localDraftOrder.items.length) return remoteOrder;
+  if(localDraftOrder.appliedMenuOffer||remoteOrder.appliedMenuOffer)throw new Error('No se pueden unir borradores con una promoción aplicada.');
   const mergedItems = mergeOrderItemsConcurrent(localDraftOrder.items, remoteOrder.items);
   const totals = calculateOrderTotals({
     items: mergedItems,

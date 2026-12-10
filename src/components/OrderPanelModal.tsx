@@ -1,3 +1,4 @@
+import {promotionalPaymentTotals} from '../utils/menuOffers';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -24,6 +25,7 @@ import {
   generateLocalId,
   roundCOP,
 } from '../utils/currency';
+import { OrderOfferPreview } from './order/OrderOfferPreview';
 import { CancelOrderItemModal, OrderCustomizationModal } from './order/OrderCustomizationModal';
 
 const OrderProductCard = React.memo<{
@@ -316,7 +318,7 @@ export const OrderPanelModal: React.FC<OrderPanelModalProps> = ({
     }
   };
 
-  const liveTotals = calculateOrderTotals({
+  const liveTotals = order.appliedMenuOffer?promotionalPaymentTotals(order,order.tip):calculateOrderTotals({
     items: order.items,
     discount: order.discount,
     taxRate: restaurant.taxRate,
@@ -595,7 +597,7 @@ export const OrderPanelModal: React.FC<OrderPanelModalProps> = ({
               <div className="lg:hidden px-4 py-2 grid grid-cols-2 gap-2 bg-white dark:bg-[#201D1A]">
                 <button
                   type="button"
-                  disabled={submittingAction || draftItems.length === 0}
+                  disabled={submittingAction || draftItems.length === 0 || !!order.appliedMenuOffer}
                   onClick={handleSendToKitchen}
                   className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-[#1C1917] dark:bg-[#332E29] text-white font-semibold text-xs disabled:opacity-40"
                 >
@@ -862,7 +864,8 @@ export const OrderPanelModal: React.FC<OrderPanelModalProps> = ({
                     </div>
                   </div>
 
-                  {showDiscountBox && (
+                  <OrderOfferPreview key={order.id} order={order} disabled={submittingAction}/>
+                  {showDiscountBox && !order.appliedMenuOffer && (
                     <div className="flex items-center gap-2">
                       <input
                         type="number"

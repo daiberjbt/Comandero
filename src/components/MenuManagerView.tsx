@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Image as ImageIcon, Plus, Search, Star, Tag, Trash2, X } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
 import type { CategoryDefinition, MenuProduct, ProductOption } from '../types/models';
 import { formatCOP, generateLocalId, isSafeHttpUrl, roundCOP } from '../utils/currency';
 import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
+
+const MenuOffersView=lazy(()=>import('./MenuOffersView').then(m=>({default:m.MenuOffersView})));
 
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -146,6 +148,7 @@ export const MenuManagerView: React.FC<{
 }> = ({ onNavigate, onOpenConflicts }) => {
   const { restaurant, products, role, saveProduct, deleteProduct, saveCategories } = useComandero();
 
+  const [showOffers,setShowOffers]=useState(false);
   const [selectedCat, setSelectedCat] = useState('all');
   const [search, setSearch] = useState('');
   const [editingProduct, setEditingProduct] = useState<MenuProduct | null>(null);
@@ -234,6 +237,9 @@ export const MenuManagerView: React.FC<{
         onOpenConflicts={onOpenConflicts}
       />
 
+      {role==='admin'&&<div className="flex flex-wrap gap-2"><button className={`rounded-xl px-4 py-2 text-sm font-semibold ${!showOffers?'bg-[#FFD768] text-[#1C1917]':'border border-[#E7DFD1] dark:border-[#35302A]'}`} aria-pressed={!showOffers} onClick={()=>setShowOffers(false)}>Mis platos</button><button className={`rounded-xl px-4 py-2 text-sm font-semibold ${showOffers?'bg-[#FFD768] text-[#1C1917]':'border border-[#E7DFD1] dark:border-[#35302A]'}`} aria-pressed={showOffers} onClick={()=>{setEditingProduct(null);setShowOffers(true);}}>Promociones y combos · Pro</button></div>}
+      {role==='admin'&&showOffers?<Suspense fallback={<p>Cargando promociones…</p>}><MenuOffersView/></Suspense>:null}
+      <div hidden={role==='admin'&&showOffers}>
       {/* Main White Card matching MagicPath Screenshot 2 */}
       <div className="rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] p-4 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -764,6 +770,7 @@ export const MenuManagerView: React.FC<{
           </form>
         </div>
       )}
+      </div>
     </div>
   );
 };

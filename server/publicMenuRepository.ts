@@ -175,6 +175,8 @@ export function createPublicMenuRepository(project:string,database:string,token:
     const billing=await read('_platformCommercialV2/config/restaurants/'+r);
     const t=fields(table?.fields),o=fields(order?.fields) as unknown as OrderRecord,config=fields(restaurant?.fields),b=fields(billing?.fields);
     if(!table||!order||!restaurant||!billing||t.restaurantId!==r||t.deleted!==false||t.kind!=='table'||t.currentOrderId!==orderId||!['occupied','preparing','ready'].includes(String(t.status))||o.restaurantId!==r||o.id!==orderId||o.tableId!==record.tableId||!['open','pending','preparing','ready','delivered'].includes(o.status)||o.paidAmount!==0||!Array.isArray(o.payments)||o.payments.length||!Array.isArray(o.items)||!Number.isSafeInteger(o.version)||b.proRevoked!==false||typeof b.proExpiresAtMs!=='number'||b.proExpiresAtMs<=Date.now())return null;
+    // Never append lines to a frozen promotional basket through the QR bypass.
+    if(o.appliedMenuOffer)return null;
     if(!record.orderId&&(!Number.isFinite(o.openedAtMs)||o.openedAtMs<record.createdAtMs-120000))return null;
     const additions:OrderItem[]=record.lines.map((l,i)=>({itemId:'qr_'+record.id+'_'+i,productId:l.productId,productName:l.productName,quantity:l.quantity,unitPrice:l.unitPrice,variantPrice:l.variantPrice,...(l.variantName?{variantName:l.variantName}:{}),addons:l.addons,notes:l.notes,batchNumber:0,kitchenStatus:'draft'}));
     const existing=new Set(o.items.map(i=>i.itemId));
