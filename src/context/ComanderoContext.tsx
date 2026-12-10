@@ -1,3 +1,4 @@
+import {authorizeCheckoutAttempt,type CheckoutClaim} from '../services/checkoutClaimClient';
 import {clearPurchaseOperation,type PurchaseJournalDb} from '../db/purchaseJournal';
 import { canKeepAppliedMenuOffer,promotionalPaymentTotals,canApplyPromotionAtCheckout,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
 import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
@@ -225,6 +226,7 @@ interface ComanderoContextValue {
   openOrGetTableOrder: (tableId: string, guestCount?: number) => Promise<OrderRecord>;
   createDirectOrder: (orderType: Extract<OrderType, 'takeaway' | 'direct'>, label?: string) => Promise<OrderRecord>;
   updateOrderDraft: (orderId: string, items: OrderItem[], discount?: number, tip?: number) => Promise<void>;
+  authorizePromotionalCheckout: (orderId:string)=>Promise<CheckoutClaim>;
   recoverOrderPromotion: (orderId:string)=>Promise<string>;
   changeOrderPromotion: (orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>Promise<void>;
   sendOrderToKitchen: (orderId: string) => Promise<void>;
@@ -1944,6 +1946,20 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       applyLocalDelta,
     ]
   );
+
+  // Staged context action. Not exposed by checkout UI until settlement and recovery are ready.
+  const authorizePromotionalCheckout=useCallback(async(orderId:string):Promise<CheckoutClaim>=>{
+    const order=ordersRef.current.find(o=>o.id===orderId),user=firebaseUser,session=accountSessionRef.current;
+    const cash=activeCashSession,scope=activeSyncScopeRef.current,epoch=sessionEpochRef.current;
+    const generation=session.generation;
+    if(!user||!order?.appliedMenuOffer||!cloudRestaurantId||order.restaurantId!==cloudRestaurantId||!cash||cash.restaurantId!==cloudRestaurantId||cash.status!=='open'||!scope||!isOnline||!effectiveCloudSyncEnabled||syncingRef.current||!entitlement.proSyncActive||!entitlement.verified||entitlement.proExpired||entitlement.clockTampered||entitlement.offlineExpired||!['admin','cajero'].includes(role)||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1)throw new Error('Conecta y sincroniza la cuenta y caja antes de solicitar autorización.');
+    const current=()=>!!scope&&activeSyncScopeRef.current===scope&&sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now()&&ordersRef.current.find(o=>o.id===orderId)?.version===order.version;
+    if(!current())throw new Error('La sesión o cuenta cambió.');
+    const tokenResult=await user.getIdTokenResult(),deviceId=await getOrCreateDeviceId();
+    const authTimeSec=tokenResult.claims.auth_time;
+    if(!current()||typeof authTimeSec!=='number'||!Number.isSafeInteger(authTimeSec)||authTimeSec<1)throw new Error('Valida nuevamente la sesión.');
+    return authorizeCheckoutAttempt({uid:user.uid,restaurantId:cloudRestaurantId,orderId,orderVersion:order.version,cashSessionId:cash.id,deviceId,generation},tokenResult.token,current,fetch,authTimeSec);
+  },[firebaseUser,cloudRestaurantId,activeCashSession,isOnline,effectiveCloudSyncEnabled,entitlement,role]);
 
   const changeOrderPromotion=useCallback(async(orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>
     runWithOpLock('promotion:'+orderId,async()=>{
@@ -3820,6 +3836,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       createDirectOrder,
       updateOrderDraft,
       changeOrderPromotion,
+      authorizePromotionalCheckout,
       recoverOrderPromotion,
       sendOrderToKitchen,
       cancelOrderItem,
@@ -3927,6 +3944,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       createDirectOrder,
       updateOrderDraft,
       changeOrderPromotion,
+      authorizePromotionalCheckout,
       recoverOrderPromotion,
       sendOrderToKitchen,
       cancelOrderItem,
