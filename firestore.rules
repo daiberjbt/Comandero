@@ -799,9 +799,17 @@ service cloud.firestore {
              (member.role == 'cocina' && next.status in ['preparing','ready','occupied'] &&
               changed.hasOnly(['status','version','updatedAt'])));
         }
+        function noReservedTableOrder(data) {
+          let orderId = data.get('currentOrderId', '');
+          return orderId == '' || (isValidId(orderId) &&
+            !exists(/databases/$(database)/documents/_proCheckoutClaims/$(restaurantId)/orders/$(orderId)));
+        }
         allow update: if isValidId(restaurantId) &&
-          isValidId(tableId) && hasCurrentPro(restaurantId) && validTableUpdate();
-        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(tableId) && (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId));
+          isValidId(tableId) && hasCurrentPro(restaurantId) &&
+          noReservedTableOrder(resource.data) &&
+          (incoming().get('currentOrderId', '') == resource.data.get('currentOrderId', '') || noReservedTableOrder(incoming())) &&
+          validTableUpdate();
+        allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(tableId) && (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId)) && noReservedTableOrder(resource.data);
       }
 
       // Minimal notification signal: no order or customer details are exposed.
@@ -988,7 +996,8 @@ service cloud.firestore {
           isCashierOrAdmin(restaurantId) &&
           (
             incoming().status == 'open' ||
-            (incoming().status == 'closed' && incoming().closedBy == request.auth.uid)
+            (incoming().status == 'closed' && incoming().closedBy == request.auth.uid &&
+              !exists(/databases/$(database)/documents/_proCheckoutClaims/$(restaurantId)/cashLocks/$(sessionId)))
           ) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'movements', 'expectedCash', 'countedCash', 'difference',
