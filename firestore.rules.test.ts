@@ -926,3 +926,25 @@ test('Shared membership cap: fifth allowed, sixth and count tampering rejected, 
  const next=writeBatch(db);next.update(quota,{count:5,changedUid:'u_extra'});next.set(extra,data);await assertSucceeds(next.commit());
  await assertFails(deleteDoc(extra));
 });
+
+test('QR notification is readable only by eligible staff; private QR documents remain server-only',{skip:SKIP_MSG},async()=>{
+ await testEnv!.withSecurityRulesDisabled(async ctx=>{
+  const db=ctx.firestore();
+  await setDoc(doc(db,'restaurants','rest_1','qrSignals','inbox'),{eventId:'a'.repeat(64),updatedAt:Timestamp.now()});
+  await setDoc(doc(db,'restaurants','rest_1','qrRequests','req1'),{restaurantId:'rest_1',payload:'private'});
+  await setDoc(doc(db,'_publicMenuConfig','rest_1'),{enabled:true});
+ });
+ for(const uid of ['u_admin','u_waiter','u_cashier']){
+  const db=verifiedCtx(uid).firestore();
+  await assertSucceeds(getDoc(doc(db,'restaurants','rest_1','qrSignals','inbox')));
+  await assertFails(setDoc(doc(db,'restaurants','rest_1','qrSignals','inbox'),{eventId:'fake'}));
+  await assertFails(getDoc(doc(db,'restaurants','rest_1','qrRequests','req1')));
+  await assertFails(getDoc(doc(db,'_publicMenuConfig','rest_1')));
+ }
+ for(const uid of ['u_kitchen','u_revoked','u_r2_admin']){
+  await assertFails(getDoc(doc(verifiedCtx(uid).firestore(),'restaurants','rest_1','qrSignals','inbox')));
+ }
+ await assertFails(getDoc(doc(testEnv!.unauthenticatedContext().firestore(),'restaurants','rest_1','qrSignals','inbox')));
+ await testEnv!.withSecurityRulesDisabled(async ctx=>{await updateDoc(doc(ctx.firestore(),'_platformCommercialV2','config','restaurants','rest_1'),{proExpiresAtMs:Date.now()-1000});});
+ await assertFails(getDoc(doc(verifiedCtx('u_admin').firestore(),'restaurants','rest_1','qrSignals','inbox')));
+});
