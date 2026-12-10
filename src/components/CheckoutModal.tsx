@@ -26,6 +26,7 @@ export const CheckoutModal: React.FC<{
     isCloudLinked,
     effectiveCloudSyncEnabled,entitlement,
     pendingEntityIds,
+    conflicts,
     recordOrderPayment,
   } = useComandero();
   const order = orders.find((o) => o.id === orderId);
@@ -161,7 +162,7 @@ export const CheckoutModal: React.FC<{
   const isPendingSync =
     isCloudLinked && (!isOnline || pendingEntityIds.has(currentOrder.id));
 
-  const promotionNeedsSync=!!order.appliedMenuOffer&&entitlement.proSyncActive&&(!effectiveCloudSyncEnabled||!isOnline||pendingEntityIds.has(order.id));
+  const promotionNeedsSync=!!order.appliedMenuOffer&&(conflicts.some(c=>c.entityId===order.id||c.entityId===order.tableId||c.entityId===activeCashSession?.id)||pendingEntityIds.has(order.id)||entitlement.proSyncActive&&(!effectiveCloudSyncEnabled||!isOnline));
   const totalDraftPayment = rows.reduce((s, r) => s + Math.max(0, roundCOP(r.amount)), 0);
   const perPersonAmount = splitPeople > 1 ? Math.ceil(remainingToPay / splitPeople) : remainingToPay;
 

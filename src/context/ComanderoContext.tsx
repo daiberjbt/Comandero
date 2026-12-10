@@ -2373,6 +2373,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           throw new Error('Este pedido ya está cerrado y no admite nuevos pagos directos.');
         }
 
+        if(existing.appliedMenuOffer&&(pendingEntityIds.has(existing.id)||conflicts.some(c=>c.entityId===existing.id||c.entityId===existing.tableId||c.entityId===activeCashSession?.id)))throw new Error('Hay un cobro promocional pendiente de conciliación. No registres el dinero nuevamente.');
         const confirmedPromotionPayment=!!existing.appliedMenuOffer&&effectiveCloudSyncEnabled;
         const paymentScope=activeSyncScopeRef.current,paymentEpoch=sessionEpochRef.current;
         const paymentStillCurrent=()=>!!paymentScope&&paymentScope===activeSyncScopeRef.current&&paymentEpoch===sessionEpochRef.current&&auth.currentUser?.uid===activeUid&&boundAccountScope()===activeUid;

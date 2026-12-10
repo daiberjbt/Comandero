@@ -2088,6 +2088,14 @@ async function syncSingleOutboxOp(
         finalOrder = mergeOutcome.resolved;
       }
 
+      // A promotional payment must not silently close an order while losing its
+      // associated cash shift or releasing a table moved to another order.
+      if(local.appliedMenuOffer&&op.meta?.kind==='payment_atomic'){
+        const problem=cashSessionId&&!cashSnap?.exists()?'La caja asociada ya no existe.':
+          releaseTableId&&(!tableSnap?.exists()||!!tableSnap.data()?.currentOrderId&&tableSnap.data()?.currentOrderId!==local.id)?'La mesa cambió o ya no existe.':
+          remoteOrderSnapshot&&remoteOrderSnapshot.tableId!==local.tableId?'El pedido fue transferido a otra mesa.':'';
+        if(problem)return {status:'conflict',remoteOrder:remoteOrderSnapshot??local,conflict:{id:generateLocalId('conf'),restaurantId,uid,tenantKey,entityType:'order',entityId:local.id,title:'Cobro promocional pendiente de conciliación',description:problem+' Verifica el dinero recibido antes de volver a cobrar.',localSnapshot:local,remoteSnapshot:remoteOrderSnapshot??local,createdAtMs:Date.now()}};
+      }
       let updatedCashSession: CashSession | undefined;
       if (cashSessionRef && cashSnap && cashSnap.exists()) {
         const remoteSession = mapFirestoreCashSession(cashSnap.data());
