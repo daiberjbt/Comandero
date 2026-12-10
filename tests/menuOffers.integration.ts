@@ -89,4 +89,36 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
  const removedAgain=await a.changeOrderOffer(r,'ord1',{kind:'remove',expectedVersion:fresh.quote.orderVersion+1});
  assert.equal(removedAgain.status,'ok');
  assert.equal(await a.canAuthorizeRemoval(r,'ord1',fresh.quote.orderVersion+2),false);
+
+ // Exclusive claim: two independent server instances, same order, distinct cashiers.
+ const claimQuote=await a.quote(r,'ord1','lunch');if(claimQuote.status!=='ok')throw new Error('Missing quote');
+ const claimApplied=await a.changeOrderOffer(r,'ord1',{kind:'apply',quote:claimQuote.quote});if(claimApplied.status!=='ok')throw new Error('Missing applied offer');
+ const expiry=Date.now()+3600000;
+ await put('_platformCommercialV2/config/restaurants/'+r,{proExpiresAtMs:expiry,proRevoked:false,authorizedDevices:{dev1:'cashier1',dev2:'cashier2'}});
+ for(const [uid,deviceId] of [['cashier1','dev1'],['cashier2','dev2']]){
+  await put('restaurants/'+r+'/members/'+uid,{status:'active',role:'cajero'});
+  await put('_platformCommercialV2/config/restaurants/acct_'+uid,{payload:JSON.stringify({accountSession:{uid,deviceId,restaurantId:r,generation:1,authTimeSec:123,expiresAtMs:expiry}})});
+ }
+ await put('restaurants/'+r+'/cashSessions/cash1',{id:'cash1',restaurantId:r,status:'open'});
+ const input={restaurantId:r,orderId:'ord1',uid:'cashier1',attemptId:'attempt1',cashSessionId:'cash1',orderVersion:claimApplied.version};
+ const otherInput={...input,uid:'cashier2',attemptId:'attempt2'};
+ const session={deviceId:'dev1',generation:1,authTimeSec:123},otherSession={...session,deviceId:'dev2'};
+ assert.equal((await a.acquireCheckoutClaim(input,{...session,generation:2})).status,'forbidden');
+ assert.equal((await a.acquireCheckoutClaim(input,otherSession)).status,'forbidden');
+ assert.equal((await a.acquireCheckoutClaim({...input,orderVersion:1},session)).status,'invalid');
+ await put('restaurants/'+r+'/cashSessions/cash1',{id:'cash1',restaurantId:r,status:'closed'});
+ assert.equal((await a.acquireCheckoutClaim(input,session)).status,'invalid');
+ await put('restaurants/'+r+'/cashSessions/cash1',{id:'cash1',restaurantId:r,status:'open'});
+ const claims=await Promise.all([a.acquireCheckoutClaim(input,session),b.acquireCheckoutClaim(otherInput,otherSession)]);
+ assert.equal(claims.filter(x=>x.status==='ok').length,1);
+ assert.equal(claims.filter(x=>x.status==='conflict').length,1);
+ const winner=claims[0].status==='ok'?input:otherInput, winnerSession=winner.uid===input.uid?session:otherSession;
+ const retry=await b.acquireCheckoutClaim(winner,winnerSession);
+ assert.equal(retry.status,'ok');
+ if(retry.status==='ok')assert.deepEqual(retry.claim,claims.find(x=>x.status==='ok')?.claim);
+ await put('restaurants/'+r+'/members/'+winner.uid,{status:'revoked',role:'cajero'});
+ assert.equal((await a.acquireCheckoutClaim(winner,winnerSession)).status,'forbidden');
+ await billing(Date.now()-1000);
+ assert.equal((await a.acquireCheckoutClaim(winner,winnerSession)).status,'expired');
+
 });
