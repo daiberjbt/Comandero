@@ -30,3 +30,22 @@ test('append-only purchase and payment actions, duplicate retry and overpayment 
  assert.equal(applyLedgerAction(paid.state,{kind:'supplier',supplier:{...supplier,name:'Changed'}}),null);
  assert.equal(empty.purchases.length,0);
 });
+
+import {mergePurchaseBackup} from '../src/utils/purchaseLedger';
+
+test('backup merge is tenant-bound, non-destructive and rejects inconsistent or duplicate records',()=>{
+ const empty:LedgerState={suppliers:[],purchases:[],payments:[]};
+ const s=applyLedgerAction(empty,{kind:'supplier',supplier})!.state;
+ const p=applyLedgerAction(s,{kind:'purchase',purchase:raw})!.state;
+ const payment={id:'pay1',purchaseId:'p1',amountCop:30000,date:'2026-12-11',reference:''};
+ const live=applyLedgerAction(p,{kind:'payment',payment})!.state;
+ const backup={schemaVersion:1,restaurantId:'r1',...p};
+ assert.deepEqual(mergePurchaseBackup(live,backup,'r1'),live);
+ assert.deepEqual(mergePurchaseBackup(empty,{...backup,...live},'r1'),live);
+ assert.equal(mergePurchaseBackup(empty,backup,'r2'),null);
+ assert.equal(mergePurchaseBackup(empty,{...backup,purchases:[...p.purchases,...p.purchases]},'r1'),null);
+ assert.equal(mergePurchaseBackup(empty,{...backup,payments:[{...payment,amountCop:50000}]},'r1'),null);
+ assert.equal(mergePurchaseBackup(empty,{...backup,payments:[{...payment,purchaseId:'missing'}]},'r1'),null);
+ assert.equal(mergePurchaseBackup(live,{...backup,purchases:[{...p.purchases[0],amountCop:999999}]},'r1'),null);
+ assert.equal(live.purchases[0].paidCop,70000);
+});

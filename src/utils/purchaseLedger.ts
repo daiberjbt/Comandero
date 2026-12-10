@@ -67,3 +67,31 @@ export function applyLedgerAction(state:LedgerState,raw:unknown):{state:LedgerSt
  }
  return null;
 }
+
+/** Validate exported snapshot and merge append-only history without replacing live records. */
+export function mergePurchaseBackup(current:LedgerState,raw:unknown,restaurantId:string):LedgerState|null{
+ if(!raw||typeof raw!=='object')return null;
+ const x=raw as Record<string,unknown>;
+ if(x.schemaVersion!==1||x.restaurantId!==restaurantId||!Array.isArray(x.suppliers)||!Array.isArray(x.purchases)||!Array.isArray(x.payments)||x.suppliers.length>200||x.purchases.length>1000||x.payments.length>2000)return null;
+ let snapshot:LedgerState={suppliers:[],purchases:[],payments:[]};
+ const apply=(action:unknown)=>{const next=applyLedgerAction(snapshot,action);if(!next||next.duplicate)return false;snapshot=next.state;return true;};
+ for(const supplier of x.suppliers)if(!apply({kind:'supplier',supplier}))return null;
+ const totals=new Map<string,number>();
+ for(const p of x.payments){
+  if(!p||typeof p!=='object'||typeof p.purchaseId!=='string'||!money(p.amountCop)||p.amountCop===0)return null;
+  const total=(totals.get(p.purchaseId)||0)+p.amountCop;if(!money(total))return null;totals.set(p.purchaseId,total);
+ }
+ for(const p of x.purchases){
+  if(!p||typeof p!=='object'||!money(p.paidCop))return null;
+  const initial=p.paidCop-(totals.get(p.id)||0);
+  if(initial<0||!apply({kind:'purchase',purchase:{...p,paidCop:initial}}))return null;
+  if(snapshot.purchases.at(-1)?.supplierName!==p.supplierName)return null;
+ }
+ for(const payment of x.payments)if(!apply({kind:'payment',payment}))return null;
+ let merged=current;
+ const add=(action:unknown)=>{const next=applyLedgerAction(merged,action);if(!next)return false;merged=next.state;return true;};
+ for(const supplier of snapshot.suppliers)if(!add({kind:'supplier',supplier}))return null;
+ for(const p of snapshot.purchases)if(!add({kind:'purchase',purchase:{...p,paidCop:p.paidCop-(totals.get(p.id)||0)}}))return null;
+ for(const payment of snapshot.payments)if(!add({kind:'payment',payment}))return null;
+ return merged;
+}
