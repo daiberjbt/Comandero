@@ -482,6 +482,10 @@ export async function commitLocalMutation(params: AtomicMutationParams): Promise
   }
   if (params.orders) {
     for (const o of params.orders) {
+      if(params.remoteAcknowledgement&&(await tx.objectStore('meta').get(promotionJournalKey(o.restaurantId,o.id)))?.value){
+        const current=await tx.objectStore('orders').get(o.id);
+        if(current&&current.version>o.version)continue;
+      }
       await tx.objectStore('orders').put(o);
     }
   }
