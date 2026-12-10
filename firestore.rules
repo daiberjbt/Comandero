@@ -159,7 +159,8 @@ service cloud.firestore {
     }
 
     function isCashierOrAdmin(restaurantId) {
-      return hasCurrentPro(restaurantId) && isActiveMember(restaurantId) && memberRole(restaurantId) in ['admin', 'cajero'];
+      let member = memberDoc(restaurantId).data;
+      return hasCurrentPro(restaurantId) && member.status == 'active' && member.role in ['admin', 'cajero'];
     }
 
     function isWaiterOrCashierOrAdmin(restaurantId) {
@@ -786,8 +787,7 @@ service cloud.firestore {
           let member = memberDoc(restaurantId).data;
           let changed = next.diff(old).affectedKeys();
           return member.status == 'active' &&
-            next.id == old.id && next.restaurantId == old.restaurantId &&
-            next.createdAt == old.createdAt && next.updatedAt == request.time &&
+            next.updatedAt == request.time &&
             isValidTableNode(next, restaurantId, tableId) &&
             ((member.role == 'admin' && changed.hasOnly([
                 'zoneId','name','number','kind','shape','x','y','width','height','rotation','capacity','status',
@@ -799,7 +799,7 @@ service cloud.firestore {
              (member.role == 'cocina' && next.status in ['preparing','ready','occupied'] &&
               changed.hasOnly(['status','version','updatedAt'])));
         }
-        allow update: if isEmailVerified() && isValidId(restaurantId) &&
+        allow update: if isValidId(restaurantId) &&
           isValidId(tableId) && hasCurrentPro(restaurantId) && validTableUpdate();
         allow delete: if isEmailVerified() && isValidId(restaurantId) && isValidId(tableId) && (hasCurrentPro(restaurantId) && isRestaurantAdmin(restaurantId));
       }
@@ -975,19 +975,12 @@ service cloud.firestore {
           incoming().openedBy == request.auth.uid &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
-        allow update: if isEmailVerified() &&
+        allow update: if
           isValidId(restaurantId) &&
           isValidId(sessionId) &&
           isValidCashSession(incoming(), restaurantId, sessionId) &&
           existing().status == 'open' &&
-          incoming().id == existing().id &&
-          incoming().restaurantId == existing().restaurantId &&
-          incoming().openedBy == existing().openedBy &&
-          incoming().openedByName == existing().openedByName &&
-          incoming().openedAtMs == existing().openedAtMs &&
-          incoming().initialBase == existing().initialBase &&
           incoming().totalSales >= existing().totalSales &&
-          incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           isCashierOrAdmin(restaurantId) &&
           (

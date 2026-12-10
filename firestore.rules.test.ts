@@ -1027,6 +1027,12 @@ test('promotional checkout: concurrent authenticated transactions preserve one p
  await assertFails(updateDoc(doc(db,'restaurants','rest_1','orders','ord_promo'),{paidAmount:1,total:1,version:2,updatedAt:serverTimestamp()}));
  await assertFails(pay('u_waiter','unauthorized'));
  await verify(false);
+ // Diagnose authorization independently before exercising the combined transaction.
+ const od=doc(db,'restaurants','rest_1','orders','ord_promo'),cd=doc(db,'restaurants','rest_1','cashSessions','cs_open'),td=doc(db,'restaurants','rest_1','tables','tbl_1');
+ await assertSucceeds(updateDoc(od,{status:'paid',paidAmount:29160,payments:[{paymentId:'diag',amount:29160}],closedAtMs:Date.now(),version:2,updatedAt:serverTimestamp()}));
+ await assertSucceeds(updateDoc(cd,{expectedCash:129160,totalSales:29160,appliedPaymentIds:['diag'],salesByMethod:{Efectivo:29160},version:2,updatedAt:serverTimestamp()}));
+ await assertSucceeds(updateDoc(td,{status:'available',currentOrderId:deleteField(),version:2,updatedAt:serverTimestamp()}));
+ await seed();
  const results=await Promise.all([pay('u_admin','p1'),pay('u_cashier','p2')]);
  assert.equal(results.filter(Boolean).length,1);await verify(true);
 });
