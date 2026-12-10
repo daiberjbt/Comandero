@@ -1,4 +1,4 @@
-import {authorizeCheckoutAttempt,submitCheckoutSettlement,type CheckoutClaim} from '../services/checkoutClaimClient';
+import {authorizeCheckoutAttempt,submitCheckoutSettlement,inspectCheckoutRecovery,type CheckoutRecoveryInspection,type CheckoutClaim} from '../services/checkoutClaimClient';
 import {clearPurchaseOperation,type PurchaseJournalDb} from '../db/purchaseJournal';
 import { canKeepAppliedMenuOffer,promotionalPaymentTotals,canApplyPromotionAtCheckout,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
 import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
@@ -231,6 +231,7 @@ interface ComanderoContextValue {
   createDirectOrder: (orderType: Extract<OrderType, 'takeaway' | 'direct'>, label?: string) => Promise<OrderRecord>;
   updateOrderDraft: (orderId: string, items: OrderItem[], discount?: number, tip?: number) => Promise<void>;
   authorizePromotionalCheckout: (orderId:string)=>Promise<CheckoutClaim>;
+  inspectPromotionalCheckout: (orderId:string)=>Promise<CheckoutRecoveryInspection>;
   settlePromotionalCheckout: (claim:CheckoutClaim,payment:{tip:number;payments:CheckoutSettlementPayment[]})=>Promise<OrderRecord>;
   recoverOrderPromotion: (orderId:string)=>Promise<string>;
   changeOrderPromotion: (orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>Promise<void>;
@@ -1982,6 +1983,16 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     await applyLocalDelta({orders:[snapshots.order],cashSessions:[snapshots.cash],...(snapshots.table?{tables:[snapshots.table]}:{})});
     return snapshots.order;
   },[firebaseUser,cloudRestaurantId,isOnline,effectiveCloudSyncEnabled,entitlement,role,applyLocalDelta]);
+
+  // Read-only owner recovery must remain available after Pro expiry.
+  const inspectPromotionalCheckout=useCallback(async(orderId:string):Promise<CheckoutRecoveryInspection>=>{
+    const user=firebaseUser,session=accountSessionRef.current,epoch=sessionEpochRef.current,generation=session.generation;
+    if(!user||!cloudRestaurantId||restaurant.id!==cloudRestaurantId||restaurant.ownerId!==user.uid||role!=='admin'||!isOnline||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1)throw new Error('Solo el propietario con sesión vigente puede revisar este cobro.');
+    const current=()=>sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&restaurantIdRef.current===cloudRestaurantId&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
+    const token=await user.getIdToken(),deviceId=await getOrCreateDeviceId();
+    if(!current())throw new Error('La sesión cambió.');
+    return inspectCheckoutRecovery({restaurantId:cloudRestaurantId,orderId,deviceId,generation},token,current);
+  },[firebaseUser,cloudRestaurantId,restaurant.id,restaurant.ownerId,role,isOnline]);
 
   const changeOrderPromotion=useCallback(async(orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>
     runWithOpLock('promotion:'+orderId,async()=>{
@@ -3859,6 +3870,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updateOrderDraft,
       changeOrderPromotion,
       authorizePromotionalCheckout,
+      inspectPromotionalCheckout,
       settlePromotionalCheckout,
       recoverOrderPromotion,
       sendOrderToKitchen,
@@ -3968,6 +3980,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       updateOrderDraft,
       changeOrderPromotion,
       authorizePromotionalCheckout,
+      inspectPromotionalCheckout,
       settlePromotionalCheckout,
       recoverOrderPromotion,
       sendOrderToKitchen,
