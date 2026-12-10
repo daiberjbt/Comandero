@@ -940,7 +940,10 @@ service cloud.firestore {
             next.version is int && next.version > old.version &&
             next.updatedAt == request.time;
         }
+        // A private server claim freezes all client order mutations until the
+        // authoritative settlement/recovery path is implemented.
         allow update: if hasCurrentPro(restaurantId) &&
+          (!('appliedMenuOffer' in resource.data) || !exists(/databases/$(database)/documents/_proCheckoutClaims/$(restaurantId)/orders/$(orderId))) &&
           (('appliedMenuOffer' in resource.data &&
             request.resource.data.diff(resource.data).affectedKeys().hasAny(['payments','paidAmount'])) ?
               validPromotionalSettlement() : validOrderUpdate());
