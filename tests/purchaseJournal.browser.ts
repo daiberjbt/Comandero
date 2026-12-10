@@ -180,6 +180,33 @@ async function run(){
  assert(!await completeCheckoutRelease({uid,audit:{...releaseAudit,attemptId:'financialqa',originalVersion:9,resolvedVersion:10},order:{...releasedOrder,version:10}}),'release erased financial journal');
  assert(!!await readCheckoutSettlement(uid,restaurantId,orderId),'financial journal not retained');
 
+
+ const {reserveCheckoutRecovery,readCheckoutRecovery,completeCheckoutRecovery}=await import('../src/db/indexedDb');
+ const {submitCheckoutRecovery}=await import('../src/services/checkoutClaimClient');
+ const recoverJournal={uid,restaurantId,orderId,inspection:{...releaseJournal.inspection,attemptId:protectedAttempt.attemptId,orderVersion:9},reason:'Dinero verificado por propietario',moneyReceived:true as const,...settlement};
+ assert(!await reserveCheckoutRecovery({...recoverJournal,tip:200}),'recovery changed original payment');
+ assert(await reserveCheckoutRecovery(recoverJournal),'owner recovery not persisted');
+ assert(!await reserveCheckoutRelease({...releaseJournal,inspection:recoverJournal.inspection}),'release bypassed recovery lock');
+ assert(!await reserveCheckoutAttempt(protectedAttempt),'new checkout bypassed recovery lock');
+ assert(await readCheckoutRecovery('foreign',restaurantId,orderId)===null,'recovery crossed accounts');
+ const recoveryReceipt={...protectedAttempt,authTimeSec:123,digest,settledAtMs:1,paidAmount:1100,settledVersion:10,paymentIds:['pay1'],recoveredBy:uid,recoveryDeviceId:'ownerdev',recoveryGeneration:2,recoveryAuthTimeSec:124,recoveryReason:recoverJournal.reason,recoveryOutcome:'received_payment_reconciled' as const};
+ const ownerSession={deviceId:'ownerdev',generation:2,authTimeSec:124};
+ let recoveryLost=false;try{await submitCheckoutRecovery(recoverJournal,ownerSession,'qa',()=>true,async()=>{throw new Error('lost');});}catch{recoveryLost=true;}
+ assert(recoveryLost&&!!await readCheckoutRecovery(uid,restaurantId,orderId),'lost recovery erased journal');
+ const recoveryResponse:typeof fetch=async(_url,init)=>{
+  const body=JSON.parse(String(init?.body));
+  assert(body.action==='reconcile'&&body.moneyReceived===true&&body.attemptId===protectedAttempt.attemptId&&JSON.stringify(body.payment)===JSON.stringify(settlement),'recovery request changed');
+  return new Response(JSON.stringify({ok:true,status:'ok',receipt:recoveryReceipt}),{status:200});
+ };
+ assert((await submitCheckoutRecovery(recoverJournal,ownerSession,'qa',()=>true,recoveryResponse)).digest===digest,'valid recovery receipt rejected');
+ const recoverySnapshots={journal:recoverJournal,receipt:recoveryReceipt,order:{...paidOrder,version:10},cash:{...cash,version:3},table:null};
+ assert(!await completeCheckoutRecovery({...recoverySnapshots,receipt:{...recoveryReceipt,recoveredBy:'other'}}),'foreign owner receipt accepted');
+ assert(!await completeCheckoutRecovery({...recoverySnapshots,cash:{...cash,appliedPaymentIds:[]}}),'missing recovery cash payment accepted');
+ assert(!!await readCheckoutSettlement(uid,restaurantId,orderId),'failed recovery erased original payment');
+ const recovered=await Promise.all([completeCheckoutRecovery(recoverySnapshots),completeCheckoutRecovery(recoverySnapshots)]);
+ assert(recovered.filter(Boolean).length===1,'recovery did not commit exactly once');
+ assert(!await readCheckoutRecovery(uid,restaurantId,orderId)&&!await readCheckoutSettlement(uid,restaurantId,orderId)&&!await readCheckoutAttempt(uid,restaurantId,orderId),'recovery journals not cleared atomically');
+
  local.close();document.body.textContent='PASS';
 }
 run().catch(e=>{document.body.textContent='FAIL: '+String(e);});
