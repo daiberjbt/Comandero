@@ -45,7 +45,7 @@ export function createMenuOfferRepository(project:string,database:string,token:(
   async list(r:string){return decode(await read(path(r)));},
 
   // Trusted server only. Identity comes from verified authentication, never the request body.
-  async acquireCheckoutClaim(input:Omit<PromotionalCheckoutClaim,'createdAtMs'>,session:{deviceId:string;generation:number;authTimeSec:number}){
+  async acquireCheckoutClaim(input:Omit<PromotionalCheckoutClaim,'createdAtMs'|'deviceId'|'generation'|'authTimeSec'>,session:{deviceId:string;generation:number;authTimeSec:number}){
    const {restaurantId:r,orderId,uid,cashSessionId}=input;
    if(![r,orderId,uid,cashSessionId,input.attemptId,session.deviceId].every(validId)||!Number.isSafeInteger(input.orderVersion)||input.orderVersion<1||!Number.isSafeInteger(session.generation)||session.generation<1||!Number.isSafeInteger(session.authTimeSec)||session.authTimeSec<1)return {status:'invalid' as const};
    const p='_proCheckoutClaims/'+r+'/orders/'+orderId;
@@ -64,7 +64,7 @@ export function createMenuOfferRepository(project:string,database:string,token:(
     const order=unpack(orderDoc.fields) as unknown as OrderRecord;
     const existing=old?unpack(old.fields) as unknown as PromotionalCheckoutClaim:null;
     if(existing&&(!Number.isSafeInteger(existing.createdAtMs)||existing.createdAtMs<0))throw new CommercialUnavailable();
-    const plan=planPromotionalCheckoutClaim(existing,input,order,now);
+    const plan=planPromotionalCheckoutClaim(existing,{...input,deviceId:session.deviceId,generation:session.generation,authTimeSec:session.authTimeSec},order,now);
     if(plan.status!=='acquire'&&plan.status!=='same')return {status:plan.status};
     // Verify even on retry; never return a stale authorization after a concurrent change.
     const checks=[...new Map([orderDoc,cash,billing,member,account].map(d=>[d.name,d])).values()];
@@ -215,6 +215,7 @@ export function verifyPromotionRecoveryPermit(secret:string,permit:unknown,uid:s
 export type PromotionalCheckoutClaim = {
  restaurantId:string; orderId:string; uid:string; attemptId:string;
  orderVersion:number; cashSessionId:string; createdAtMs:number;
+ deviceId:string; generation:number; authTimeSec:number;
 };
 export function planPromotionalCheckoutClaim(
  current:PromotionalCheckoutClaim|null,
@@ -222,8 +223,10 @@ export function planPromotionalCheckoutClaim(
  order:Pick<OrderRecord,'id'|'restaurantId'|'version'|'status'|'appliedMenuOffer'|'paidAmount'|'total'>,
  nowMs:number
 ):{status:'acquire'|'same';claim:PromotionalCheckoutClaim}|{status:'conflict'|'invalid'}{
- if(![input.restaurantId,input.orderId,input.uid,input.attemptId,input.cashSessionId].every(validId)||
+ if(![input.restaurantId,input.orderId,input.uid,input.attemptId,input.cashSessionId,input.deviceId].every(validId)||
     !Number.isSafeInteger(input.orderVersion)||input.orderVersion<1||
+    !Number.isSafeInteger(input.generation)||input.generation<1||
+    !Number.isSafeInteger(input.authTimeSec)||input.authTimeSec<1||
     !Number.isSafeInteger(nowMs)||nowMs<0)return {status:'invalid'};
  if(order.id!==input.orderId||order.restaurantId!==input.restaurantId||
     order.version!==input.orderVersion||!order.appliedMenuOffer||
@@ -233,7 +236,8 @@ export function planPromotionalCheckoutClaim(
  if(current){
   const same=current.restaurantId===input.restaurantId&&current.orderId===input.orderId&&
    current.uid===input.uid&&current.attemptId===input.attemptId&&
-   current.orderVersion===input.orderVersion&&current.cashSessionId===input.cashSessionId;
+   current.orderVersion===input.orderVersion&&current.cashSessionId===input.cashSessionId&&
+   current.deviceId===input.deviceId&&current.generation===input.generation&&current.authTimeSec===input.authTimeSec;
   return same?{status:'same',claim:current}:{status:'conflict'};
  }
  return {status:'acquire',claim:{...input,createdAtMs:nowMs}};
