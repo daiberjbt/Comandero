@@ -159,7 +159,18 @@ async function run(){
  assert(!await completeCheckoutRelease(releaseParams),'release overwrote newer local order');
  await local.put('orders',releaseOrder);
  const cashBefore=JSON.stringify(await local.get('cashSessions','cash1'));
+ const {reserveCheckoutRelease,readCheckoutRelease}=await import('../src/db/indexedDb');
+ const releaseJournal={uid,restaurantId,orderId,inspection:{outcome:'pending_review' as const,attemptId:releaseAttempt.attemptId,orderVersion:8,cashSessionId:'cash1',claimedBy:uid,createdAtMs:1,paidAmount:releaseOrder.paidAmount,total:releaseOrder.total},reason:releaseAudit.reason,noMoneyReceived:true as const};
+ assert(await reserveCheckoutRelease(releaseJournal),'release attestation not persisted');
+ assert(await reserveCheckoutRelease(releaseJournal),'exact release retry rejected');
+ assert(!await reserveCheckoutRelease({...releaseJournal,reason:'Otro motivo de liberación'}),'changed release attestation accepted');
+ assert(!await reserveCheckoutAttempt(releaseAttempt),'checkout retry bypassed release lock');
+ assert(!await reserveCheckoutSettlement({attempt:releaseAttempt,authTimeSec:123,...settlement}),'settlement bypassed release lock');
+ assert((await readCheckoutRelease(uid,restaurantId,orderId))?.reason===releaseAudit.reason,'release request not retained');
+ assert(await readCheckoutRelease('foreign',restaurantId,orderId)===null,'release journal crossed accounts');
+ assert(!await completeCheckoutRelease({...releaseParams,audit:{...releaseAudit,reason:'Motivo alterado'}}),'different audit cleared release journal');
  assert(await completeCheckoutRelease(releaseParams),'valid release not reconciled');
+ assert(!await readCheckoutRelease(uid,restaurantId,orderId),'verified release journal not cleared');
  assert(!await readCheckoutAttempt(uid,restaurantId,orderId),'released reservation not cleared');
  assert((await local.get('orders',orderId))?.version===9,'released order version not applied');
  assert(JSON.stringify(await local.get('cashSessions','cash1'))===cashBefore,'release changed cash');
