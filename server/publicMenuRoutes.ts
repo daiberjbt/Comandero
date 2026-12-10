@@ -67,11 +67,16 @@ export function registerPublicMenuRoutes(app:Express,deps:Dependencies){
  }));
  app.post('/api/qr-menu/inbox',safe(async(req,res)=>{
   const {restaurantId,id,status}=req.body??{};
-  if(!validId(restaurantId)||(id!==undefined&&(!validId(id)||!['handled','rejected'].includes(status))))return res.status(400).json({ok:false});
+  if(!validId(restaurantId)||(id!==undefined&&(!validId(id)||!['accepted','rejected'].includes(status))))return res.status(400).json({ok:false});
   if(!await (deps.authorizeStaff??deps.authorizeOwner)(req,res,restaurantId))return;
   if(!hasPublicMenuPro(await deps.billing(restaurantId)))return res.status(403).json({ok:false});
   const repo=deps.repository();if(!repo.inbox||!repo.resolveRequest)return res.status(503).json({ok:false});
-  if(id!==undefined&&!await repo.resolveRequest(restaurantId,id,status))return res.status(409).json({ok:false,error:'La solicitud ya cambió.'});
-  return res.json({ok:true,requests:await repo.inbox(restaurantId)});
+  let orderId:string|null=null;
+  if(id!==undefined&&status==='accepted'){
+   if(!repo.acceptRequest)return res.status(503).json({ok:false});
+   orderId=await repo.acceptRequest(restaurantId,id);
+   if(!orderId)return res.status(409).json({ok:false,error:'La comanda cambió, se cerró o tiene pagos. Revisa la mesa antes de continuar.'});
+  }else if(id!==undefined&&!await repo.resolveRequest(restaurantId,id,'rejected'))return res.status(409).json({ok:false,error:'La solicitud ya cambió.'});
+  return res.json({ok:true,orderId,requests:await repo.inbox(restaurantId)});
  }));
 }

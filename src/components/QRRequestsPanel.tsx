@@ -15,16 +15,16 @@ export function QRRequestsPanel({onOpenOrder}:{onOpenOrder:(id:string)=>void}){
  const epoch=useRef(0);
  const running=useRef(false);
  useEffect(()=>{epoch.current++;running.current=false;setRequests([]);setBusy(false);setMessage('');setLoaded(false);return()=>{epoch.current++;running.current=false;};},[ready,cloudRestaurantId,firebaseUser?.uid,accountSession.generation,role]);
- async function refresh(id?:string,status?:'handled'|'rejected'){
+ async function refresh(id?:string,status?:'accepted'|'rejected'){
   if(!ready||!firebaseUser||running.current)return;
-  if(id&&!window.confirm(status==='handled'?'Confirma que ya registraste los platos en la comanda.':'¿Rechazar esta solicitud?'))return;
+  if(id&&!window.confirm(status==='accepted'?'¿Agregar los platos a la comanda como borrador?':'¿Rechazar esta solicitud?'))return;
   const stamp=epoch.current;running.current=true;setBusy(true);setMessage('');
   try{
    const deviceId=await getOrCreateDeviceId(),token=await firebaseUser.getIdToken();
    if(stamp!==epoch.current)return;
    const response=await fetch('/api/qr-menu/inbox',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:cloudRestaurantId,deviceId,generation:accountSession.generation,id,status}),signal:AbortSignal.timeout(20000)});
    const data=await response.json();if(!response.ok||!data.ok||!Array.isArray(data.requests))throw new Error(data.error||'No pudimos consultar las solicitudes.');
-   if(stamp===epoch.current){setRequests(data.requests);setLoaded(true);}
+   if(stamp===epoch.current){setRequests(data.requests);setLoaded(true);if(data.orderId)setMessage('Productos incorporados. Abre la comanda cuando se sincronice para enviarlos a cocina.');}
   }catch(e){if(stamp===epoch.current)setMessage(e instanceof Error?e.message:'Error de conexión.');}
   finally{if(stamp===epoch.current){running.current=false;setBusy(false);}}
  }
@@ -39,10 +39,10 @@ export function QRRequestsPanel({onOpenOrder}:{onOpenOrder:(id:string)=>void}){
  const button='px-3 py-2 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] text-xs font-semibold disabled:opacity-50';
  return <section className="rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] p-5 space-y-3">
   <div className="flex items-center justify-between gap-3"><h2 className="font-bold flex items-center gap-2"><QrCode className="w-5 h-5"/>Solicitudes de menú QR {loaded&&'('+requests.length+')'}</h2><button type="button" className={button} disabled={!ready||busy} onClick={()=>void refresh()}><RefreshCw className="inline w-3 h-3 mr-1"/>Actualizar</button></div>
-  <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">Revisa los platos, registra la solicitud en la comanda y márcala como atendida. No se envía automáticamente a cocina.</p>
+  <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">Revisa y acepta los platos para incorporarlos a la comanda. No se envía automáticamente a cocina.</p>
   {!ready&&<p className="text-xs">Conéctate para consultar solicitudes QR.</p>}
   {message&&<p role="status" className="text-xs">{message}</p>}
   {ready&&loaded&&!requests.length&&<p className="text-sm">No hay solicitudes pendientes.</p>}
-  {ready&&requests.map(r=><article key={r.id} className="p-3 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] space-y-2"><div className="flex justify-between gap-2"><strong>{r.tableName}</strong><span className="text-xs">{new Date(r.createdAtMs).toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit'})}</span></div>{r.lines.map((l,i)=><div className="text-sm" key={i}><span>{l.quantity} × {l.productName} {l.variantName&&'· '+l.variantName}</span><p className="text-xs">{l.addons.map(a=>a.name).join(', ')} {l.notes&&'· '+l.notes}</p></div>)}<p className="text-sm font-semibold">Subtotal: {formatCOP(r.lines.reduce((n,l)=>n+l.quantity*(l.unitPrice+l.variantPrice+l.addons.reduce((s,a)=>s+a.extraPrice,0)),0))}</p><div className="flex flex-wrap gap-2"><button type="button" className={button+' bg-[#FFD768] text-[#1E1B18]'} disabled={busy} onClick={()=>void open(r.tableId)}>Abrir comanda</button><button type="button" className={button} disabled={busy} onClick={()=>void refresh(r.id,'handled')}>Marcar atendida</button><button type="button" className={button} disabled={busy} onClick={()=>void refresh(r.id,'rejected')}>Rechazar</button></div></article>)}
+  {ready&&requests.map(r=><article key={r.id} className="p-3 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] space-y-2"><div className="flex justify-between gap-2"><strong>{r.tableName}</strong><span className="text-xs">{new Date(r.createdAtMs).toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit'})}</span></div>{r.lines.map((l,i)=><div className="text-sm" key={i}><span>{l.quantity} × {l.productName} {l.variantName&&'· '+l.variantName}</span><p className="text-xs">{l.addons.map(a=>a.name).join(', ')} {l.notes&&'· '+l.notes}</p></div>)}<p className="text-sm font-semibold">Subtotal: {formatCOP(r.lines.reduce((n,l)=>n+l.quantity*(l.unitPrice+l.variantPrice+l.addons.reduce((s,a)=>s+a.extraPrice,0)),0))}</p><div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={busy} onClick={()=>void refresh(r.id,'accepted')}>Aceptar y agregar</button><button type="button" className={button} disabled={busy} onClick={()=>void refresh(r.id,'rejected')}>Rechazar</button></div></article>)}
  </section>;
 }

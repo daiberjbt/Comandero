@@ -1,3 +1,5 @@
+import { calculateOrderTotals } from '../src/utils/currency.ts';
+import type { OrderItem, OrderRecord } from '../src/types/models';
 import { createHash } from 'node:crypto';
 import { CommercialUnavailable } from './commercialRepository.ts';
 import { generateMenuToken, hashMenuToken, qrTokenPattern, validateQRRequest, type QRRequestLine } from './publicMenuPolicy.ts';
@@ -16,9 +18,18 @@ const decode=(f:Field):unknown=>{
  if(f.mapValue)return fields(f.mapValue.fields);
  return null;
 };
+const encode=(v:unknown):Field=>{
+ if(v===null)return {nullValue:null};
+ if(typeof v==='string')return {stringValue:v};
+ if(typeof v==='boolean')return {booleanValue:v};
+ if(typeof v==='number'&&Number.isFinite(v))return Number.isSafeInteger(v)?{integerValue:String(v)}:{doubleValue:v};
+ if(Array.isArray(v))return {arrayValue:{values:v.map(encode)}};
+ if(v&&typeof v==='object')return {mapValue:{fields:Object.fromEntries(Object.entries(v).filter(([,x])=>x!==undefined).map(([k,x])=>[k,encode(x)]))}};
+ throw new CommercialUnavailable();
+};
 const fields=(f:Record<string,Field>={})=>Object.fromEntries(Object.entries(f).map(([k,v])=>[k,decode(v)]));
 const tableKey=(r:string,t:string)=>createHash('sha256').update(checked(r)+'/'+checked(t)).digest('hex');
-export type QRRequest={id:string;restaurantId:string;tableId:string;tableName:string;lines:QRRequestLine[];createdAtMs:number;status:'pending'|'handled'|'rejected'};
+export type QRRequest={id:string;restaurantId:string;tableId:string;tableName:string;lines:QRRequestLine[];createdAtMs:number;status:'pending'|'handled'|'rejected';orderId?:string};
 type QRRecord={restaurantId:string;tableId:string;token:string;enabled:boolean};
 export interface PublicMenuRepository {
  getLink(restaurantId:string,tableId:string):Promise<QRRecord|null>;
@@ -32,6 +43,7 @@ export interface PublicMenuRepository {
  submit?(link:QRRecord,requestId:string,raw:unknown):Promise<'created'|'duplicate'|'unavailable'|'invalid'>;
  inbox?(r:string):Promise<QRRequest[]>;
  resolveRequest?(r:string,id:string,status:'handled'|'rejected'):Promise<boolean>;
+ acceptRequest?(r:string,id:string):Promise<string|null>;
 }
 export function createPublicMenuRepository(project:string,database:string,token:()=>Promise<string>,request:typeof fetch=fetch):PublicMenuRepository{
  if(!/^[a-z][a-z0-9-]+$/.test(project)||! /^(\(default\)|[a-zA-Z0-9_-]+)$/.test(database))throw new Error('Invalid Firestore destination');
@@ -101,14 +113,14 @@ export function createPublicMenuRepository(project:string,database:string,token:
    // A verified billing document, QR, table and switch must stay unchanged until commit.
    const billing=await read('_platformCommercialV2/config/restaurants/'+checked(r));
    const b=fields(billing?.fields),tf=fields(table?.fields),current=parseLink(qr,r,t);
-   if(!config||fields(config.fields).enabled!==true||!current?.enabled||current.token!==link.token||!table||tf.restaurantId!==r||tf.id!==t||tf.kind!=='table'||tf.deleted!==false||!['occupied','preparing','ready'].includes(String(tf.status))||!billing||b.proRevoked!==false||typeof b.proExpiresAtMs!=='number'||b.proExpiresAtMs<=Date.now())return 'unavailable';
+   if(!config||fields(config.fields).enabled!==true||!current?.enabled||current.token!==link.token||!table||tf.restaurantId!==r||tf.id!==t||tf.kind!=='table'||tf.deleted!==false||typeof tf.currentOrderId!=='string'||!idPattern.test(tf.currentOrderId)||!['occupied','preparing','ready'].includes(String(tf.status))||!billing||b.proRevoked!==false||typeof b.proExpiresAtMs!=='number'||b.proExpiresAtMs<=Date.now())return 'unavailable';
    if(!Array.isArray(raw)||raw.length<1||raw.length>20)return 'invalid';
    const ids=[...new Set(raw.map(v=>v?.productId))];if(ids.some(id=>typeof id!=='string'||!idPattern.test(id)))return 'invalid';
    const docs=await Promise.all(ids.map(id=>read('restaurants/'+r+'/products/'+id)));
    if(docs.some(d=>!d))return 'invalid';
    const products=docs.map(d=>fields(d!.fields) as unknown as MenuProduct);
    const lines=validateQRRequest(raw,products,r);if(!lines)return 'invalid';
-   const record:QRRequest={id,restaurantId:r,tableId:t,tableName:String(tf.name),lines,createdAtMs:Date.now(),status:'pending'};
+   const record:QRRequest={id,restaurantId:r,tableId:t,tableName:String(tf.name),orderId:String(tf.currentOrderId),lines,createdAtMs:Date.now(),status:'pending'};
    const checks=[config,qr!,table,billing,...docs.map(d=>d!)].map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}}));
    // A short per-table lease limits abuse across server instances; no client can alter it.
    const leasePath='_publicMenuRequestLimits/'+tableKey(r,t),lease=await read(leasePath);
@@ -124,6 +136,34 @@ export function createPublicMenuRepository(project:string,database:string,token:
    if(!res.ok)throw new CommercialUnavailable();
    const rows=await res.json() as {document?:Doc}[];
    return rows.flatMap(row=>row.document?[parseRequest(row.document,r)]:[]).sort((a,b)=>a.createdAtMs-b.createdAtMs);
+  },
+  async acceptRequest(r,id){
+   const p=requestPath(r,id);
+   for(let retry=0;retry<3;retry++){
+    const old=await read(p);if(!old)return null;
+    const record=parseRequest(old,r);
+    if(record.status==='handled')return record.orderId??null;
+    if(record.status!=='pending'||!record.orderId||Date.now()-record.createdAtMs>2*3600000)return null;
+    const table=await read('restaurants/'+checked(r)+'/tables/'+checked(record.tableId));
+    const order=await read('restaurants/'+r+'/orders/'+checked(record.orderId));
+    const restaurant=await read('restaurants/'+r);
+    const billing=await read('_platformCommercialV2/config/restaurants/'+r);
+    const t=fields(table?.fields),o=fields(order?.fields) as unknown as OrderRecord,config=fields(restaurant?.fields),b=fields(billing?.fields);
+    if(!table||!order||!restaurant||!billing||t.restaurantId!==r||t.deleted!==false||t.kind!=='table'||t.currentOrderId!==record.orderId||!['occupied','preparing','ready'].includes(String(t.status))||o.restaurantId!==r||o.id!==record.orderId||o.tableId!==record.tableId||!['open','pending','preparing','ready','delivered'].includes(o.status)||o.paidAmount!==0||!Array.isArray(o.payments)||o.payments.length||!Array.isArray(o.items)||!Number.isSafeInteger(o.version)||b.proRevoked!==false||typeof b.proExpiresAtMs!=='number'||b.proExpiresAtMs<=Date.now())return null;
+    const additions:OrderItem[]=record.lines.map((l,i)=>({itemId:'qr_'+record.id+'_'+i,productId:l.productId,productName:l.productName,quantity:l.quantity,unitPrice:l.unitPrice,variantPrice:l.variantPrice,...(l.variantName?{variantName:l.variantName}:{}),addons:l.addons,notes:l.notes,batchNumber:0,kitchenStatus:'draft'}));
+    const existing=new Set(o.items.map(i=>i.itemId));
+    if(additions.some(i=>existing.has(i.itemId))||o.items.length+additions.length>100)return null;
+    const items=[...o.items,...additions];
+    const totals=calculateOrderTotals({items,discount:o.discount,taxRate:Number(config.taxRate),incRate:Number(config.incRate),tipAmount:o.tip});
+    if(totals.subtotal>500000000||totals.tax>totals.subtotal||totals.total>600000000)return null;
+    const patch={items,...totals,version:o.version+1};
+    const updatedFields=Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,encode(v)]));
+    const checks=[table,restaurant,billing].map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}}));
+    const writes=[...checks,{update:{name:order.name,fields:updatedFields},updateMask:{fieldPaths:Object.keys(updatedFields)},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}],currentDocument:{updateTime:order.updateTime}},update(p,{restaurantId:str(r),status:str('handled'),payload:str(JSON.stringify({...record,status:'handled'})),createdAtMs:{integerValue:String(record.createdAtMs)}},old)];
+    if(b.proExpiresAtMs<=Date.now())return null;
+    if(await commit(writes))return record.orderId;
+   }
+   return null;
   },
   async resolveRequest(r,id,status){
    const p=requestPath(r,id),old=await read(p);if(!old)return false;
