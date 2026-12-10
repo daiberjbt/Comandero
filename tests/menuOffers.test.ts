@@ -1,0 +1,36 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {validateMenuOffer,isMenuOfferActive,quoteMenuOffer,type MenuOffer} from '../src/utils/menuOffers';
+import {calculateOrderTotals} from '../src/utils/currency';
+import type {OrderItem} from '../src/types/models';
+const nowMs=Date.parse('2026-12-10T17:00:00Z');
+const offer:MenuOffer={id:'lunch',name:'Combo almuerzo',enabled:true,startDate:'2026-12-01',endDate:'2026-12-31',weekdays:[4],startMinute:720,endMinute:840,requirements:[{productId:'burger',quantity:1},{productId:'drink',quantity:1}],benefit:{kind:'combo',priceCop:18000}};
+const item=(itemId:string,productId:string,unitPrice:number,quantity:number):OrderItem=>({itemId,productId,productName:productId,unitPrice,quantity,variantPrice:0,addons:[],batchNumber:1,kitchenStatus:'draft'});
+const items=[item('a','burger',15000,2),item('b','drink',5000,2)];
+const input={offer,items,nowMs,proExpiresAtMs:nowMs+3600000,proVerified:true,existingDiscountCop:0,paidAmountCop:0};
+test('validates schedule and distinct combo requirements',()=>{
+ assert.ok(validateMenuOffer(offer));assert.equal(validateMenuOffer({...offer,requirements:[offer.requirements[0],offer.requirements[0]]}),null);
+ assert.equal(validateMenuOffer({...offer,endMinute:720}),null);
+ assert.equal(validateMenuOffer({...offer,benefit:{kind:'percent',basisPoints:10001}}),null);
+ assert.ok(isMenuOfferActive(offer,nowMs,nowMs+1,true));
+ assert.equal(isMenuOfferActive(offer,nowMs+7200000,nowMs+9000000,true),false);
+ assert.equal(isMenuOfferActive(offer,nowMs,nowMs,false),false);
+});
+test('combo quote repeats complete groups, excludes extras, and reuses tax calculation',()=>{
+ const q=quoteMenuOffer(input)!;assert.equal(q.groups,2);assert.equal(q.discountCop,4000);
+ const extra=[{...items[0],variantPrice:2000,addons:[{id:'x',name:'Extra',extraPrice:1000}]},items[1]];
+ assert.equal(quoteMenuOffer({...input,items:extra})?.discountCop,4000);
+ const total=calculateOrderTotals({items:extra,discount:q.discountCop,taxRate:0,incRate:8,tipAmount:0});
+ assert.equal(total.subtotal,46000);assert.equal(total.total,45360);
+ assert.equal(quoteMenuOffer({...input,items:[items[0]]}),null);
+ assert.equal(quoteMenuOffer({...input,existingDiscountCop:1}),null);
+ assert.equal(quoteMenuOffer({...input,paidAmountCop:1}),null);
+ assert.equal(quoteMenuOffer({...input,proVerified:false}),null);
+ assert.equal(quoteMenuOffer({...input,items:[items[0],{...items[1],kitchenStatus:'cancelled'}]}),null);
+ assert.equal(quoteMenuOffer({...input,items:[...items,items[0]]}),null);
+});
+test('percent and fixed discounts bounded by eligible base',()=>{
+ assert.equal(quoteMenuOffer({...input,offer:{...offer,benefit:{kind:'percent',basisPoints:1250}}})?.discountCop,5000);
+ assert.equal(quoteMenuOffer({...input,offer:{...offer,benefit:{kind:'fixed',amountCop:99999}}})?.discountCop,40000);
+ assert.equal(quoteMenuOffer({...input,offer:{...offer,benefit:{kind:'combo',priceCop:25000}}}),null);
+});

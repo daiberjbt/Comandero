@@ -1,0 +1,58 @@
+// Restaurant offers, distinct from platform subscription promotions.
+// Quotes only: no modification of orders, catalog prices, taxes, or historical sales.
+import type {OrderItem} from '../types/models';
+import {validPurchaseDate} from './purchaseLedger';
+export type OfferBenefit={kind:'percent';basisPoints:number}|{kind:'fixed';amountCop:number}|{kind:'combo';priceCop:number};
+export type MenuOffer={id:string;name:string;enabled:boolean;startDate:string;endDate:string;weekdays:number[];startMinute:number;endMinute:number;requirements:{productId:string;quantity:number}[];benefit:OfferBenefit};
+const id=(v:unknown):v is string=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(v);
+const integer=(v:unknown,min:number,max:number):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min&&v<=max;
+export function validateMenuOffer(raw:unknown):MenuOffer|null{
+ if(!raw||typeof raw!=='object')return null;
+ const x=raw as Record<string,unknown>;
+ if(!id(x.id)||typeof x.name!=='string'||!x.name.trim()||x.name.trim().length>100||typeof x.enabled!=='boolean'||!validPurchaseDate(x.startDate)||!validPurchaseDate(x.endDate)||x.startDate>x.endDate||!integer(x.startMinute,0,1439)||!integer(x.endMinute,1,1440)||x.startMinute>=x.endMinute||!Array.isArray(x.weekdays)||x.weekdays.length<1||x.weekdays.length>7||x.weekdays.some(d=>!integer(d,0,6))||new Set(x.weekdays).size!==x.weekdays.length||!Array.isArray(x.requirements)||x.requirements.length<1||x.requirements.length>20)return null;
+ const seen=new Set<string>(),requirements:MenuOffer['requirements']=[];
+ for(const r of x.requirements){if(!r||!id(r.productId)||!integer(r.quantity,1,20)||seen.has(r.productId))return null;seen.add(r.productId);requirements.push({productId:r.productId,quantity:r.quantity});}
+ const b=x.benefit as Record<string,unknown>|null;
+ let benefit:OfferBenefit;
+ if(b?.kind==='percent'&&integer(b.basisPoints,1,10000))benefit={kind:'percent',basisPoints:b.basisPoints};
+ else if(b?.kind==='fixed'&&integer(b.amountCop,1,500000000))benefit={kind:'fixed',amountCop:b.amountCop};
+ else if(b?.kind==='combo'&&integer(b.priceCop,1,500000000)&&requirements.reduce((s,r)=>s+r.quantity,0)>=2)benefit={kind:'combo',priceCop:b.priceCop};
+ else return null;
+ return {id:x.id,name:x.name.trim(),enabled:x.enabled,startDate:x.startDate,endDate:x.endDate,weekdays:[...x.weekdays].sort((a,b)=>a-b),startMinute:x.startMinute,endMinute:x.endMinute,requirements:requirements.sort((a,b)=>a.productId.localeCompare(b.productId)),benefit};
+}
+const clock=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Bogota',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+export function isMenuOfferActive(offer:MenuOffer,nowMs:number,proExpiresAtMs:number|null,proVerified:boolean){
+ if(!proVerified||!Number.isSafeInteger(nowMs)||!Number.isSafeInteger(proExpiresAtMs)||proExpiresAtMs!<=nowMs||!offer.enabled)return false;
+ const parts=Object.fromEntries(clock.formatToParts(new Date(nowMs)).map(p=>[p.type,p.value]));
+ const date=parts.year+'-'+parts.month+'-'+parts.day,minute=Number(parts.hour)*60+Number(parts.minute),weekday=new Date(date+'T12:00:00Z').getUTCDay();
+ return date>=offer.startDate&&date<=offer.endDate&&offer.weekdays.includes(weekday)&&minute>=offer.startMinute&&minute<offer.endMinute;
+}
+export type OfferQuote={offerId:string;name:string;discountCop:number;matchedBaseCop:number;groups:number};
+// One offer only, cheapest eligible base units first. Extras and variants are not discounted.
+// Existing discounts and partial payments make an order ineligible; cancelled lines never count.
+export function quoteMenuOffer(input:{offer:MenuOffer;items:readonly OrderItem[];nowMs:number;proExpiresAtMs:number|null;proVerified:boolean;existingDiscountCop:number;paidAmountCop:number}):OfferQuote|null{
+ const {items,nowMs,proExpiresAtMs,proVerified,existingDiscountCop,paidAmountCop}=input;
+ const offer=validateMenuOffer(input.offer);
+ if(!offer||!isMenuOfferActive(offer,nowMs,proExpiresAtMs,proVerified)||existingDiscountCop!==0||paidAmountCop!==0||items.length>1000)return null;
+ const byProduct=new Map<string,{price:number;qty:number}[]>(),seen=new Set<string>();
+ for(const item of items){
+  if(item.kitchenStatus==='cancelled')continue;
+  if(!id(item.itemId)||seen.has(item.itemId)||!id(item.productId)||!integer(item.unitPrice,0,500000000)||!integer(item.quantity,1,1000))return null;
+  seen.add(item.itemId);
+  const rows=byProduct.get(item.productId)??[];rows.push({price:item.unitPrice,qty:item.quantity});byProduct.set(item.productId,rows);
+ }
+ const groups=Math.min(1000,...offer.requirements.map(r=>Math.floor((byProduct.get(r.productId)??[]).reduce((s,i)=>s+i.qty,0)/r.quantity)));
+ if(groups<1)return null;
+ let matchedBaseCop=0;
+ for(const r of offer.requirements){
+  let remaining=groups*r.quantity;
+  for(const line of (byProduct.get(r.productId)??[]).sort((a,b)=>a.price-b.price)){
+   const used=Math.min(remaining,line.qty);matchedBaseCop+=used*line.price;remaining-=used;if(!remaining)break;
+  }
+ }
+ if(!Number.isSafeInteger(matchedBaseCop)||matchedBaseCop<=0||matchedBaseCop>500000000)return null;
+ const b=offer.benefit;
+ const discountCop=b.kind==='percent'?Math.floor(matchedBaseCop*b.basisPoints/10000):b.kind==='fixed'?Math.min(matchedBaseCop,b.amountCop*groups):Math.max(0,matchedBaseCop-b.priceCop*groups);
+ if(!discountCop)return null;
+ return {offerId:offer.id,name:offer.name,discountCop,matchedBaseCop,groups};
+}

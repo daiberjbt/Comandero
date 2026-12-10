@@ -2,7 +2,7 @@
 Actualizado: 2026-12-10.
 ## Producción
 - Render: https://comandero-7r25.onrender.com
-- Último despliegue verificado live: dep-dcddvul6e07s73f94qq0; main ec2076259487f970a95e0c6381290dddea9becfa (PR #6 fusionada; mismo árbol que 5dddb503 aprobado). Compras y proveedores publicado; pendiente validación funcional con restaurante real.
+- Último despliegue verificado live: dep-dcdefqafngtc73ehc4f0; main a658779a4890268fb00fbce92c548c9f18fa137d. PR #8 fusionada, QA 48609657431 y contenedor 48609657379 aprobados. Gastos y rentabilidad publicado; falta prueba funcional con restaurante real.
 - Sistema principal offline-first, administración de equipo/delegado, sincronización Pro, menú QR, pedidos del cliente, llamada al mesero: implementados. Usuario confirmó funcionamiento QR.
 - No repetir desarrollo de esas funciones. Pulido visual del QR pospuesto.
 ## Desarrollo activo
@@ -40,3 +40,7 @@ Funciones avanzadas Pro vigente, preservar diseño y offline principal, minimiza
 - aa1c5a2: QA 48607560731 y contenedor 48607560721 aprobados. Restauración mensual de gastos añadida: solo dueño Pro, ruta específica 1 MB, archivo máximo 900 KB, validación de restaurante/mes, incorporación solo de faltantes, anulación existente nunca revertida, conflicto rechaza lote entero, CAS. Diario reutilizado; confirmación de rentabilidad se reinicia al actualizar. Pruebas unitarias y emulator nuevas pendientes. Pendiente pruebas HTTP roles, cobertura de ventas/ajustes y verificación final. Producción sin cambios.
 
 - 2d63d424: contenedor aprobado, QA falló por endpoint Chrome DevTools no disponible (no fallo de dominio). Corregido inicio Chrome con puerto dinámico y diagnóstico de logs, mayor espera. Añadidas pruebas HTTP de dueño/delegado/mesero/otro restaurante/sesión revocada, restauración/anulación dueño y vencimiento. Ajustes netos de ventas manuales explícitos (devoluciones/descuentos posteriores sin impuestos/propina), exigidos para estimación de margen, sin lecturas por pedido. No automatizar ajustes sin índice mensual y auditoría; limitación visible. Pendiente nueva QA, comprobación de historial y publicación.
+
+- b10431b3 y rama release/pro-expenses-ledger 3a524057 aprobaron todas las pruebas; PR #8 sustituyó PR #7 por conflicto de ancestro tras squash de compras. Producción verificada live. Costo de ventas y ajustes manuales, confirmación de histórico por usuario; no certificación contable.
+## Promociones y combos
+- Rama feature/pro-menu-promotions basada en main a658779a. Dominio puro de ofertas de restaurante (no confundir con promociones de licencias existentes), validación de períodos y horario Colombia, requisitos de productos, porcentaje/pesos/combo, cotización sin acumular descuentos ni modificar pedidos parcialmente pagados, excluye extras y variantes del descuento. Decisiones iniciales: una promoción por pedido; grupos completos repetibles; usa precios congelados de líneas; horarios sin cruce de medianoche (dos franjas si necesario). Pendiente persistencia privada, autorización Pro real, aplicación atómica en pedidos, integración QR, UI, respaldo y pruebas. No publicado.
