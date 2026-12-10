@@ -26,6 +26,8 @@ import {
   completeCheckoutSettlement,
   completeCheckoutRelease,
   completeCheckoutRecovery,
+  completeOriginCheckout,
+  readCheckoutAttempt,
   readCheckoutRecovery,
   reserveCheckoutRelease,
   readCheckoutRelease,
@@ -240,6 +242,7 @@ interface ComanderoContextValue {
   authorizePromotionalCheckout: (orderId:string)=>Promise<CheckoutClaim>;
   inspectPromotionalCheckout: (orderId:string)=>Promise<CheckoutRecoveryInspection>;
   releasePromotionalCheckout: (orderId:string,inspection:Extract<CheckoutRecoveryInspection,{outcome:'pending_review'}>,reason:string,noMoneyReceived:true)=>Promise<OrderRecord>;
+  reconcileOriginCheckout: (orderId:string)=>Promise<OrderRecord>;
   reconcilePromotionalCheckout: (orderId:string,inspection:Extract<CheckoutRecoveryInspection,{outcome:'pending_review'}>,reason:string,payment:{tip:number;payments:CheckoutSettlementPayment[]},moneyReceived:true)=>Promise<OrderRecord>;
   settlePromotionalCheckout: (claim:CheckoutClaim,payment:{tip:number;payments:CheckoutSettlementPayment[]})=>Promise<OrderRecord>;
   recoverOrderPromotion: (orderId:string)=>Promise<string>;
@@ -2038,6 +2041,20 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     await applyLocalDelta({orders:[snapshots.order],cashSessions:[snapshots.cash],...(snapshots.table?{tables:[snapshots.table]}:{})});
     return snapshots.order;
   },[firebaseUser,cloudRestaurantId,restaurant.id,restaurant.ownerId,role,isOnline,applyLocalDelta]);
+
+  const reconcileOriginCheckout=useCallback(async(orderId:string):Promise<OrderRecord>=>{
+    const user=firebaseUser,session=accountSessionRef.current,epoch=sessionEpochRef.current,generation=session.generation;
+    if(!user||!cloudRestaurantId||restaurant.id!==cloudRestaurantId||!isOnline||!effectiveCloudSyncEnabled||!entitlement.proSyncActive||!entitlement.verified||entitlement.proExpired||entitlement.clockTampered||entitlement.offlineExpired||!['admin','cajero'].includes(role)||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1)throw new Error('Valida la conexión y autorización de este dispositivo antes de consultar la resolución.');
+    const current=()=>sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&restaurantIdRef.current===cloudRestaurantId&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
+    const [token,deviceId,attempt]=await Promise.all([user.getIdToken(),getOrCreateDeviceId(),readCheckoutAttempt(user.uid,cloudRestaurantId,orderId)]);
+    if(!current()||!attempt||attempt.deviceId!==deviceId)throw new Error('No existe un intento verificable de este dispositivo.');
+    const remote=await fetchOwnerRecoverySnapshots({restaurantId:cloudRestaurantId,orderId,deviceId,generation,attemptId:attempt.attemptId,kind:'resolved',origin:true},token,current);
+    const order=mapFirestoreOrder(remote.order);
+    const resolution=remote.kind==='released'?{kind:'released' as const,audit:remote.audit,order}:{kind:'settled' as const,receipt:remote.receipt,order,cash:mapFirestoreCashSession(remote.cash),table:remote.table?mapFirestoreTable(remote.table):null};
+    if(!current()||!await completeOriginCheckout({attempt,resolution})||!current())throw new Error('La resolución no coincide con el registro local. No recibas dinero; solicita revisión.');
+    await applyLocalDelta({orders:[order],...(resolution.kind==='settled'?{cashSessions:[resolution.cash],...(resolution.table?{tables:[resolution.table]}:{})}:{})});
+    return order;
+  },[firebaseUser,cloudRestaurantId,restaurant.id,isOnline,effectiveCloudSyncEnabled,entitlement,role,applyLocalDelta]);
 
   const changeOrderPromotion=useCallback(async(orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>
     runWithOpLock('promotion:'+orderId,async()=>{
@@ -3918,6 +3935,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       inspectPromotionalCheckout,
       releasePromotionalCheckout,
       reconcilePromotionalCheckout,
+      reconcileOriginCheckout,
       settlePromotionalCheckout,
       recoverOrderPromotion,
       sendOrderToKitchen,
@@ -4030,6 +4048,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       inspectPromotionalCheckout,
       releasePromotionalCheckout,
       reconcilePromotionalCheckout,
+      reconcileOriginCheckout,
       settlePromotionalCheckout,
       recoverOrderPromotion,
       sendOrderToKitchen,
