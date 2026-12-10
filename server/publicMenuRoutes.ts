@@ -1,10 +1,11 @@
 import type { Express, Request, Response, NextFunction } from 'express';
-import { hasPublicMenuPro, projectPublicMenu, qrTokenPattern } from './publicMenuPolicy.ts';
+import { hasPublicMenuPro, projectPublicMenu, projectPublicOffers, qrTokenPattern } from './publicMenuPolicy.ts';
 import { createSlidingWindowRateLimiter } from './requestLimits.ts';
 import type { PublicMenuRepository } from './publicMenuRepository.ts';
 
 type Dependencies={
  repository:()=>PublicMenuRepository;
+ offers?:(restaurantId:string)=>Promise<import('../src/utils/menuOffers').MenuOfferRecord[]>;
  authorizeOwner:(req:Request,res:Response,restaurantId:string)=>Promise<boolean>;
  authorizeStaff?:(req:Request,res:Response,restaurantId:string)=>Promise<boolean>;
  billing:(restaurantId:string)=>Promise<{proRevoked:boolean;proExpiresAtMs:number|null}|undefined>;
@@ -39,12 +40,18 @@ export function registerPublicMenuRoutes(app:Express,deps:Dependencies){
   if(typeof token!=='string'||!qrTokenPattern.test(token))return unavailable(res);
   if(limited(res,globalLimit('global'))||limited(res,perToken(token)))return;
   const repo=deps.repository(),link=await repo.resolve(token);
-  if(!link||!hasPublicMenuPro(await deps.billing(link.restaurantId)))return unavailable(res);
+  if(!link)return unavailable(res);
+  const billing=await deps.billing(link.restaurantId);
+  if(!hasPublicMenuPro(billing))return unavailable(res);
   const [restaurant,table]=await Promise.all([repo.restaurant(link.restaurantId),repo.table(link.restaurantId,link.tableId)]);
   if(!restaurant||restaurant.id!==link.restaurantId||!table||table.id!==link.tableId||table.restaurantId!==link.restaurantId||table.deleted||table.kind!=='table'||table.status==='out_of_service')return unavailable(res);
   const products=await repo.products(link.restaurantId);
   const ordering=await repo.ordering?.(link.restaurantId)===true;
-  return res.json({ok:true,menu:{...projectPublicMenu(restaurant,table,products,ordering&&((table.status==='available'&&!table.currentOrderId)||(typeof table.currentOrderId==='string'&&validId(table.currentOrderId)&&['occupied','preparing','ready'].includes(table.status)))),orderingConfigured:ordering}});
+  // Promotions are optional: an unavailable offer catalog must never break the menu.
+  let offers:ReturnType<typeof projectPublicOffers>=[];
+  if(deps.offers){try{offers=projectPublicOffers(await deps.offers(link.restaurantId),products,link.restaurantId,billing?.proExpiresAtMs??null);}catch{/* keep existing menu available */}}
+  if(!hasPublicMenuPro(billing))return unavailable(res);
+  return res.json({ok:true,menu:{offers,...projectPublicMenu(restaurant,table,products,ordering&&((table.status==='available'&&!table.currentOrderId)||(typeof table.currentOrderId==='string'&&validId(table.currentOrderId)&&['occupied','preparing','ready'].includes(table.status)))),orderingConfigured:ordering}});
  }));
  app.post('/api/qr-menu/config',safe(async(req,res)=>{
   const {restaurantId,enabled}=req.body??{};

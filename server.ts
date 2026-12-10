@@ -774,7 +774,27 @@ export function createServerApp(options?: ServerAppOptions): Express {
   }));
 
   let menuRepository=options?.publicMenuRepository;
+  const publicOfferCache=new Map<string,{expires:number;records:Awaited<ReturnType<ReturnType<typeof createMenuOfferRepository>['list']>>}>();
+  const publicOfferPending=new Map<string,Promise<Awaited<ReturnType<ReturnType<typeof createMenuOfferRepository>['list']>>>>();
+  const publicOfferEpoch=new Map<string,number>();
+  const invalidatePublicOffers=(r:string)=>{publicOfferCache.delete(r);publicOfferPending.delete(r);publicOfferEpoch.set(r,(publicOfferEpoch.get(r)??0)+1);};
+  const readPublicOffers=async(r:string)=>{
+    if(process.env.PRO_MENU_OFFER_MUTATIONS!=='true')return [];
+    const cached=publicOfferCache.get(r);if(cached&&cached.expires>Date.now())return cached.records;
+    const pending=publicOfferPending.get(r);if(pending)return pending;
+    const epoch=publicOfferEpoch.get(r)??0;
+    const repo=menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
+    const task=repo.list(r).then(records=>{
+      if((publicOfferEpoch.get(r)??0)!==epoch)return [];
+      if(publicOfferCache.size>=500)publicOfferCache.delete(publicOfferCache.keys().next().value!);
+      publicOfferCache.set(r,{expires:Date.now()+30000,records});return records;
+    });
+    publicOfferPending.set(r,task);
+    try{return await task;}finally{if(publicOfferPending.get(r)===task)publicOfferPending.delete(r);}
+  };
+
   registerPublicMenuRoutes(app,{
+    offers:readPublicOffers,
     repository:()=>menuRepository??=createPublicMenuRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId)),
     billing:async restaurantId=>(await readCommercial({restaurantId})).store.restaurants[restaurantId],
     authorizeStaff:async(req,res,restaurantId)=>{
@@ -882,7 +902,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
     if(action===undefined){res.json({ok:true,readOnly:!active,records:await menuOfferRepository.list(restaurantId)});return;}
     const result=await menuOfferRepository.mutate(restaurantId,action);
-    if(result.status==='ok'){res.json({ok:true,readOnly:false,records:result.records});return;}
+    if(result.status==='ok'){invalidatePublicOffers(restaurantId);res.json({ok:true,readOnly:false,records:result.records});return;}
     res.status(result.status==='expired'?403:409).json({ok:false,error:result.status==='expired'?'Necesitas Plan Pro vigente.':result.status==='capacity'?'Límite de promociones alcanzado.':'Datos inválidos o versión en conflicto. Actualiza antes de reintentar.'});
   }));
 
