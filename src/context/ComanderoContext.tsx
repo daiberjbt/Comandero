@@ -1974,7 +1974,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       let data;
       try{data=await response.json();}catch{throw new Error('No se confirmó la respuesta. Actualiza la cuenta desde la nube antes de cobrar.');}
       if(!stillCurrent())return;
-      if(!response.ok||!data.ok){if([400,403,429].includes(response.status)||response.status===503&&data.error==='Aplicación de promociones aún no habilitada.')await clearPurchaseOperation(journalDb,journalKey,pending);throw new Error(data.error||'No se confirmó la promoción.');}
+      if(!response.ok||!data.ok)throw new Error((data.error||'No se confirmó la promoción.')+' Recupera la cuenta antes de modificarla.');
       const updated=await reconcileLocalOrderOffer({uid:user.uid,restaurantId:cloudRestaurantId,orderId,expectedVersion,response:data});
       if(!stillCurrent())return;
       if(!updated)throw new Error('El servidor confirmó la promoción, pero la cuenta local cambió. Revisa la sincronización antes de cobrar.');
