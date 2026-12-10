@@ -41,4 +41,4 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: npx --yes firebase-tools@13.35.1 emulators:exec --only firestore --project demo-comandero-qa --config firebase.qa.json "bun run test:rules"
 
-      - run: npx --yes firebase-tools@13.35.1 emulators:exec --only firestore --project demo-comandero-qa --config firebase.qa.json "bunx tsx --test --test-concurrency=1 tests/splitCommercial.integration.ts tests/publicMenu.integration.ts"
+      - run: npx --yes firebase-tools@13.35.1 emulators:exec --only firestore --project demo-comandero-qa --config firebase.qa.json "bunx tsx --test --test-concurrency=1 tests/splitCommercial.integration.ts tests/publicMenu.integration.ts tests/purchaseLedger.integration.ts"

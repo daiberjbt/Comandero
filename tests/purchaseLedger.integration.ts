@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {createPurchaseRepository} from '../server/purchaseRepository.ts';
+test('Purchase ledger REST: concurrent payments, duplicate retries, tenant isolation and expiration',async()=>{
+ const host=process.env.FIRESTORE_EMULATOR_HOST;
+ assert.ok(host&&/^(localhost|127\.0\.0\.1):\d+$/.test(host));
+ const base='http://'+host,project='demo-comandero-qa',database='(default)';
+ const root=base+'/v1/projects/'+project+'/databases/'+database+'/documents';
+ const request:typeof fetch=(input,init)=>fetch(String(input).replace('https://firestore.googleapis.com',base),init);
+ const a=createPurchaseRepository(project,database,async()=> 'owner',request),b=createPurchaseRepository(project,database,async()=> 'owner',request);
+ const r='purchase_'+randomUUID().replace(/-/g,''),other=r+'_other';
+ async function billing(id:string,expires:number,revoked=false){
+  const response=await fetch(root+'/_platformCommercialV2/config/restaurants/'+id,{method:'PATCH',headers:{Authorization:'Bearer owner','Content-Type':'application/json'},body:JSON.stringify({fields:{proExpiresAtMs:{integerValue:String(expires)},proRevoked:{booleanValue:revoked}}})});
+  assert.ok(response.ok,await response.text());
+ }
+ await billing(r,Date.now()+3600000);await billing(other,Date.now()+3600000);
+ const supplier={kind:'supplier',supplier:{id:'s1',name:'Proveedor',contact:'',archived:false}};
+ const purchase={kind:'purchase',purchase:{id:'p1',supplierId:'s1',description:'Insumos',category:'supplies',date:'2026-12-10',amountCop:100000,paidCop:0,reference:'',notes:''}};
+ assert.equal((await a.mutate(r,supplier)).status,'ok');
+ assert.equal((await a.mutate(r,purchase)).status,'ok');
+ assert.equal((await b.mutate(other,purchase)).status,'invalid');
+ const payment=(id:string,amountCop:number)=>({kind:'payment',payment:{id,purchaseId:'p1',amountCop,date:'2026-12-10',reference:''}});
+ const results=await Promise.all([a.mutate(r,payment('a',70000)),b.mutate(r,payment('b',70000))]);
+ assert.equal(results.filter(x=>x.status==='ok').length,1);
+ assert.equal((await a.list(r)).purchases[0].paidCop,70000);
+ const winner=results[0].status==='ok'?'a':'b';
+ assert.equal((await b.mutate(r,payment(winner,70000))).status,'ok');
+ assert.equal((await b.mutate(r,purchase)).status,'ok');
+ assert.equal((await a.list(r)).payments.length,1);
+ const simultaneous=await Promise.all([a.mutate(r,payment('c',30000)),b.mutate(r,payment('c',30000))]);
+ assert.ok(simultaneous.every(x=>x.status==='ok'));
+ assert.equal((await a.list(r)).purchases[0].paidCop,100000);
+ assert.equal((await a.list(r)).payments.length,2);
+ assert.equal((await b.list(other)).purchases.length,0);
+ await billing(r,Date.now()-1000);
+ assert.equal((await a.mutate(r,supplier)).status,'expired');
+ assert.equal((await a.list(r)).purchases.length,1);
+ await billing(r,Date.now()+3600000,true);
+ assert.equal((await b.mutate(r,supplier)).status,'expired');
+ await billing(r,Date.now()+3600000);
+ assert.equal((await a.mutate(r,supplier)).status,'ok');
+ assert.equal((await a.list(r)).purchases[0].paidCop,100000);
+});
