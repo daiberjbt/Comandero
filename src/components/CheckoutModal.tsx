@@ -24,6 +24,7 @@ export const CheckoutModal: React.FC<{
     activeCashSession,
     isOnline,
     isCloudLinked,
+    effectiveCloudSyncEnabled,entitlement,
     pendingEntityIds,
     recordOrderPayment,
   } = useComandero();
@@ -160,6 +161,7 @@ export const CheckoutModal: React.FC<{
   const isPendingSync =
     isCloudLinked && (!isOnline || pendingEntityIds.has(currentOrder.id));
 
+  const promotionNeedsSync=!!order.appliedMenuOffer&&entitlement.proSyncActive&&(!effectiveCloudSyncEnabled||!isOnline||pendingEntityIds.has(order.id));
   const totalDraftPayment = rows.reduce((s, r) => s + Math.max(0, roundCOP(r.amount)), 0);
   const perPersonAmount = splitPeople > 1 ? Math.ceil(remainingToPay / splitPeople) : remainingToPay;
 
@@ -180,7 +182,7 @@ export const CheckoutModal: React.FC<{
   };
 
   const handleConfirmPayment = async () => {
-    if (submitting || rows.length === 0 || totalDraftPayment <= 0) return;
+    if (submitting || promotionNeedsSync || rows.length === 0 || totalDraftPayment <= 0) return;
 
     const payments: Omit<OrderPayment, 'paidAtMs' | 'cashierId' | 'cashierName'>[] = rows
       .filter((r) => roundCOP(r.amount) > 0)
@@ -240,6 +242,7 @@ export const CheckoutModal: React.FC<{
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4">
+          {promotionNeedsSync&&!paidSuccessOrder&&<p role="status" className="rounded-xl bg-[#FEF3C7] text-[#92400E] p-3 text-xs">Conecta y sincroniza esta cuenta promocional antes de recibir el pago. No repitas un cobro ya recibido.</p>}
           {errorMsg && (
             <div className="rounded-xl bg-[#FDECEC] border border-[#FCA5A5] text-[#991B1B] px-3.5 py-2.5 text-xs font-medium flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -596,7 +599,7 @@ export const CheckoutModal: React.FC<{
                   <span>Pre-cuenta PDF</span>
                 </button>
                 <button
-                  disabled={submitting || totalDraftPayment <= 0}
+                  disabled={promotionNeedsSync || submitting || totalDraftPayment <= 0}
                   onClick={handleConfirmPayment}
                   className="inline-flex items-center justify-center gap-2 py-3 px-3 sm:px-4 rounded-xl bg-[#F5B82E] hover:bg-[#E5A820] text-[#1E1B18] text-xs sm:text-sm font-semibold disabled:opacity-40"
                 >

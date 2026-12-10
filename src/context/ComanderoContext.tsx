@@ -2373,6 +2373,13 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           throw new Error('Este pedido ya está cerrado y no admite nuevos pagos directos.');
         }
 
+        if(existing.appliedMenuOffer&&effectiveCloudSyncEnabled){
+          if(!isOnline||syncingRef.current||pendingEntityIds.has(existing.id)||conflicts.some(c=>c.entityId===existing.id||c.entityId===existing.tableId))throw new Error('La cuenta promocional requiere conexión y sincronización antes de cobrar.');
+          const scope=activeSyncScopeRef.current,epoch=sessionEpochRef.current;
+          const remote=await fetchPromotionRecoveryOrder(existing.restaurantId,existing.id);
+          if(!scope||activeSyncScopeRef.current!==scope||sessionEpochRef.current!==epoch||ordersRef.current.find(o=>o.id===orderId)?.version!==existing.version||remote.version!==existing.version||remote.paidAmount!==existing.paidAmount||remote.status!==existing.status||JSON.stringify(remote.appliedMenuOffer)!==JSON.stringify(existing.appliedMenuOffer)||remote.total!==existing.total)throw new Error('La cuenta promocional cambió. Actualiza el pedido y verifica los pagos antes de cobrar.');
+        }
+        if(existing.appliedMenuOffer&&entitlement.proSyncActive&&!effectiveCloudSyncEnabled)throw new Error('Restablece la sincronización antes de cobrar esta cuenta promocional.');
         const baseVer = draftBaseVersionRef.current.get(orderId) ?? existing.version;
         cancelPendingDraftTimer(orderId);
 
@@ -2539,6 +2546,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       activeUid,
       activeTenantKey,
       applyLocalDelta,
+      effectiveCloudSyncEnabled,isOnline,pendingEntityIds,conflicts,entitlement.proSyncActive,
     ]
   );
 
