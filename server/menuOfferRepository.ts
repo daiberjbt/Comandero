@@ -174,6 +174,42 @@ export function createMenuOfferRepository(project:string,database:string,token:(
    return {status:'ok' as const,outcome:'unconfirmed' as const,orderVersion:order.version,paidAmount:order.paidAmount};
   },
 
+  // Release only when the owner explicitly confirms that no money was received.
+  // A new order version fences delayed requests, and the immutable audit record
+  // preserves the original attempt even after the claim and shift lock disappear.
+  async releaseCheckoutWithoutPayment(r:string,orderId:string,uid:string,session:{deviceId:string;generation:number;authTimeSec:number},input:{attemptId:string;expectedVersion:number;noMoneyReceived:true;reason:string}){
+   if(![r,orderId,uid,session.deviceId,input?.attemptId].every(validId)||![session.generation,session.authTimeSec,input.expectedVersion].every(v=>Number.isSafeInteger(v)&&v>0)||input.expectedVersion>=Number.MAX_SAFE_INTEGER||input.noMoneyReceived!==true||typeof input.reason!=='string'||input.reason.trim().length<10||input.reason.trim().length>500)return {status:'invalid' as const};
+   const reason=input.reason.trim(),claimPath='_proCheckoutClaims/'+r+'/orders/'+orderId,receiptPath='_proCheckoutReceipts/'+r+'/orders/'+orderId,auditPath='_proCheckoutRecoveryAudit/'+r+'/orders/'+orderId+'/attempts/'+input.attemptId;
+   for(let i=0;i<3;i++){
+    const [config,account,member,billing,claimDoc,receipt,orderDoc,audit]=await Promise.all([read('restaurants/'+r),read('_platformCommercialV2/config/restaurants/acct_'+uid),read('restaurants/'+r+'/members/'+uid),read('_platformCommercialV2/config/restaurants/'+r),read(claimPath),read(receiptPath),read('restaurants/'+r+'/orders/'+orderId),read(auditPath)]);
+    let active:any;try{active=JSON.parse(account?.fields?.payload?.stringValue??'null')?.accountSession;}catch{throw new CommercialUnavailable();}
+    if(!config||config.fields?.ownerId?.stringValue!==uid||!member||member.fields?.status?.stringValue!=='active'||member.fields?.role?.stringValue!=='admin'||!billing||!account||!active||active.uid!==uid||active.restaurantId!==r||active.deviceId!==session.deviceId||active.generation!==session.generation||active.authTimeSec!==session.authTimeSec||!Number.isSafeInteger(active.expiresAtMs)||active.expiresAtMs<=Date.now())return {status:'forbidden' as const};
+    if(audit){
+     const previous=unpack(audit.fields);
+     return previous.restaurantId===r&&previous.orderId===orderId&&previous.attemptId===input.attemptId&&previous.ownerUid===uid&&previous.originalVersion===input.expectedVersion&&previous.reason===reason&&previous.outcome==='released_without_payment'?{status:'ok' as const,duplicate:true,audit:previous}:{status:'conflict' as const};
+    }
+    if(receipt||!claimDoc||!orderDoc)return {status:'conflict' as const};
+    const claim=unpack(claimDoc.fields) as unknown as PromotionalCheckoutClaim,order=unpack(orderDoc.fields) as unknown as OrderRecord;
+    if(claim.restaurantId!==r||claim.orderId!==orderId||claim.attemptId!==input.attemptId||claim.orderVersion!==input.expectedVersion||!validId(claim.cashSessionId)||!validId(claim.uid)||!validId(claim.deviceId)||order.id!==orderId||order.restaurantId!==r||order.version!==input.expectedVersion||!order.appliedMenuOffer||!['open','delivered'].includes(order.status)||!Number.isSafeInteger(order.paidAmount)||order.paidAmount<0||!Number.isSafeInteger(order.total)||order.total<=order.paidAmount||!Array.isArray(order.payments)||order.payments.reduce((sum,p)=>sum+p.amount,0)!==order.paidAmount)return {status:'conflict' as const};
+    const lock=await read('_proCheckoutClaims/'+r+'/cashLocks/'+claim.cashSessionId);
+    const ids=lock?unpack(lock.fields).orderIds:null;
+    if(!lock||!Array.isArray(ids)||!ids.every(validId)||new Set(ids).size!==ids.length||!ids.includes(orderId))return {status:'conflict' as const};
+    const remaining=ids.filter(x=>x!==orderId);
+    const result={restaurantId:r,orderId,attemptId:claim.attemptId,originalVersion:order.version,resolvedVersion:order.version+1,ownerUid:uid,ownerDeviceId:session.deviceId,ownerGeneration:session.generation,ownerAuthTimeSec:session.authTimeSec,claimedBy:claim.uid,claimDeviceId:claim.deviceId,cashSessionId:claim.cashSessionId,reason,outcome:'released_without_payment',resolvedAtMs:Date.now(),previousPaidAmount:order.paidAmount};
+    const writes:Record<string,unknown>[]=[...[config,account,member,billing].map(d=>({verify:d.name,currentDocument:{updateTime:d.updateTime}})),{verify:root+'/'+receiptPath,currentDocument:{exists:false}},
+     {update:{name:orderDoc.name,fields:{version:pack(result.resolvedVersion)}},updateMask:{fieldPaths:['version']},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}],currentDocument:{updateTime:orderDoc.updateTime}},
+     {delete:claimDoc.name,currentDocument:{updateTime:claimDoc.updateTime}},
+     remaining.length?{update:{name:lock.name,fields:{orderIds:pack(remaining)}},currentDocument:{updateTime:lock.updateTime}}:{delete:lock.name,currentDocument:{updateTime:lock.updateTime}},
+     {update:{name:root+'/'+auditPath,fields:Object.fromEntries(Object.entries(result).map(([k,v])=>[k,pack(v)]))},currentDocument:{exists:false}}];
+    if(active.expiresAtMs<=Date.now())return {status:'forbidden' as const};
+    const response=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
+    if(response.ok)return {status:'ok' as const,duplicate:false,audit:result};
+    const err=await response.json().catch(()=>({}));
+    if(!['ABORTED','FAILED_PRECONDITION','ALREADY_EXISTS'].includes(err?.error?.status))throw new CommercialUnavailable();
+   }
+   return {status:'conflict' as const};
+  },
+
   // Advisory quote only. Reads canonical Firestore data, never client-supplied prices.
   async quote(r:string,orderId:string,offerId:string){
    if(!validId(orderId)||!validId(offerId))return {status:'invalid' as const};
