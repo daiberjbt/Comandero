@@ -1,4 +1,4 @@
-import {reserveCheckoutAttempt,readCheckoutAttempt,type CheckoutAttempt,reserveCheckoutSettlement,readCheckoutSettlement,type CheckoutSettlementJournal,type CheckoutSettlementPayment} from '../db/indexedDb';
+import {reserveCheckoutRecovery,readCheckoutRecovery,type CheckoutRecoveryJournal,reserveCheckoutAttempt,readCheckoutAttempt,type CheckoutAttempt,reserveCheckoutSettlement,readCheckoutSettlement,type CheckoutSettlementJournal,type CheckoutSettlementPayment} from '../db/indexedDb';
 export type CheckoutClaim = CheckoutAttempt & {authTimeSec:number;createdAtMs:number};
 export function matchesCheckoutClaim(attempt:CheckoutAttempt,raw:unknown):raw is CheckoutClaim{
  if(!raw||typeof raw!=='object')return false;
@@ -31,7 +31,7 @@ export async function authorizeCheckoutAttempt(input:Omit<CheckoutAttempt,'attem
 export interface CheckoutSettlementReceipt extends CheckoutAttempt {
  authTimeSec:number;digest:string;settledAtMs:number;paidAmount:number;settledVersion:number;paymentIds:string[];
 }
-async function settlementDigest(journal:CheckoutSettlementJournal):Promise<string>{
+async function settlementDigest(journal:Pick<CheckoutSettlementJournal,'tip'|'payments'>):Promise<string>{
  const bytes=new TextEncoder().encode(JSON.stringify({tip:journal.tip,payments:journal.payments.map(p=>({paymentId:p.paymentId,methodId:p.methodId,amount:p.amount,receivedAmount:p.receivedAmount}))}));
  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
 }
@@ -98,4 +98,32 @@ export async function releaseCheckoutRecovery(input:{restaurantId:string;orderId
  const a=data?.audit;
  if(!isCurrent()||!response.ok||data?.ok!==true||data.status!=='ok'||!a||a.outcome!=='released_without_payment'||a.restaurantId!==input.restaurantId||a.orderId!==input.orderId||a.ownerUid!==input.ownerUid||a.attemptId!==p.attemptId||a.originalVersion!==p.orderVersion||a.resolvedVersion!==p.orderVersion+1||a.cashSessionId!==p.cashSessionId||a.claimedBy!==p.claimedBy||a.previousPaidAmount!==p.paidAmount||a.reason!==reason||!Number.isSafeInteger(a.resolvedAtMs)||a.resolvedAtMs<1)throw fail();
  return a as CheckoutReleaseAudit;
+}
+
+
+export interface CheckoutRecoveryReceipt extends CheckoutSettlementReceipt {
+ recoveredBy:string;recoveryDeviceId:string;recoveryGeneration:number;recoveryAuthTimeSec:number;
+ recoveryReason:string;recoveryOutcome:'received_payment_reconciled';
+}
+export async function matchesCheckoutRecovery(j:CheckoutRecoveryJournal,raw:unknown):Promise<boolean>{
+ if(!raw||typeof raw!=='object')return false;
+ const r=raw as CheckoutRecoveryReceipt,p=j.inspection;
+ const validId=(v:unknown)=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(v);
+ const positive=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
+ return r.restaurantId===j.restaurantId&&r.orderId===j.orderId&&r.attemptId===p.attemptId&&r.orderVersion===p.orderVersion&&r.cashSessionId===p.cashSessionId&&r.uid===p.claimedBy&&validId(r.deviceId)&&positive(r.generation)&&positive(r.authTimeSec)&&r.recoveredBy===j.uid&&validId(r.recoveryDeviceId)&&positive(r.recoveryGeneration)&&positive(r.recoveryAuthTimeSec)&&r.recoveryReason===j.reason&&r.recoveryOutcome==='received_payment_reconciled'&&r.settledVersion===p.orderVersion+1&&positive(r.settledAtMs)&&Number.isSafeInteger(r.paidAmount)&&r.paidAmount===p.paidAmount+j.payments.reduce((sum,p)=>sum+p.amount,0)&&r.paidAmount<=600000000&&Array.isArray(r.paymentIds)&&JSON.stringify(r.paymentIds)===JSON.stringify(j.payments.map(p=>p.paymentId))&&r.digest===await settlementDigest(j);
+}
+export async function submitCheckoutRecovery(input:CheckoutRecoveryJournal,session:{deviceId:string;generation:number;authTimeSec:number},token:string,isCurrent:()=>boolean,request:typeof fetch=fetch):Promise<CheckoutRecoveryReceipt>{
+ const fail=()=>new Error('Recuperación sin conciliación confirmada. Conserva los datos; no recibas dinero nuevamente.');
+ if(!token||!isCurrent()||input.moneyReceived!==true||!Number.isSafeInteger(session.authTimeSec)||session.authTimeSec<1)throw fail();
+ if(!await reserveCheckoutRecovery(input)||!isCurrent())throw fail();
+ const j=await readCheckoutRecovery(input.uid,input.restaurantId,input.orderId);
+ if(!j||!isCurrent())throw fail();
+ const p=j.inspection;
+ let response:Response,data:any;
+ try{response=await request('/api/pro/menu-offers/checkout-recovery',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId:j.restaurantId,orderId:j.orderId,deviceId:session.deviceId,generation:session.generation,action:'reconcile',attemptId:p.attemptId,orderVersion:p.orderVersion,cashSessionId:p.cashSessionId,moneyReceived:true,reason:j.reason,payment:{tip:j.tip,payments:j.payments}}),signal:AbortSignal.timeout(20000)});data=await response.json();}catch{throw fail();}
+ if(!isCurrent()||!response.ok||data?.ok!==true||data.status!=='ok'||!await matchesCheckoutRecovery(j,data.receipt))throw fail();
+ // A duplicate receipt can legitimately carry the original recovery session.
+ const saved=await readCheckoutRecovery(j.uid,j.restaurantId,j.orderId);
+ if(!saved||JSON.stringify(saved)!==JSON.stringify(j)||!isCurrent())throw fail();
+ return data.receipt as CheckoutRecoveryReceipt;
 }
