@@ -6,10 +6,10 @@ Actualizado: 2026-12-10.
 - Sistema principal offline-first, administración de equipo/delegado, sincronización Pro, menú QR, pedidos del cliente, llamada al mesero: implementados. Usuario confirmó funcionamiento QR.
 - No repetir desarrollo de esas funciones. Pulido visual del QR pospuesto.
 ## Desarrollo activo
-- Rama feature/pro-purchase-ledger, PR #5 (borrador). Primera lógica y pruebas aprobadas; nuevo backend pendiente de QA.
+- Rama feature/pro-purchase-ledger, PR #5 (borrador). Primera lógica y pruebas aprobadas; backend inicial aprobó Comandero QA; contenedor pendiente al consultar.
 - Compras: validación, proveedores, pagos parciales, idempotencia, control de saldo, persistencia REST privada con precondiciones Firestore; administrador autorizado y sesión vigente. Propietario puede consultar/exportar en vencimiento, sin editar.
 - Decisión provisional: registro privado por restaurante acotado a 750 KB, 200 proveedores, 1000 compras y 2000 pagos; no truncar ni sobrescribir. Antes de publicar evaluar partición/paginación para crecimiento y pruebas de concurrencia. No confundir compras con costo de ventas ni duplicar caja.
-- Pendiente: interfaz, exportación/respaldos, manejo de reintentos, integración multidispositivo (lectura bajo demanda), prueba real REST emulator y seguridad de rutas, QA completa. No fusionar hasta completar.
+- Interfaz inicial implementada en Reportes > Compras y proveedores (carga diferida, admin), filtros por mes, altas y abonos, descarga JSON independiente, actualización manual, reintento con ID estable durante el montaje. Pendiente: persistencia del reintento entre recargas, respaldo/restauración validada, escalabilidad, seguridad de rutas y prueba real REST emulator, concurrencia y QA. No fusionar hasta completar.
 ## Hoja de ruta aprobada
 1. Compras y proveedores.
 2. Gastos y rentabilidad.
