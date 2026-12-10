@@ -2923,3 +2923,17 @@ export async function fetchPromotionRecoveryOrder(restaurantId:string,orderId:st
  if(order.id!==orderId||order.restaurantId!==restaurantId)throw new Error('Pedido remoto inválido.');
  return order;
 }
+
+
+/** Explicit server reads after a verified checkout receipt; no permanent listeners. */
+export async function fetchCheckoutReconciliation(restaurantId:string,orderId:string,cashSessionId:string):Promise<{order:OrderRecord;cash:CashSession;table:TableNode|null}>{
+ if(![restaurantId,orderId,cashSessionId].every(id=>VALID_ID_REGEX.test(id)))throw new Error('Liquidación inválida.');
+ const order=await fetchPromotionRecoveryOrder(restaurantId,orderId);
+ if(order.tableId&&!VALID_ID_REGEX.test(order.tableId))throw new Error('Mesa inválida.');
+ const [cashSnap,tableSnap]=await Promise.all([getDocFromServer(doc(db,'restaurants',restaurantId,'cashSessions',cashSessionId)),order.tableId?getDocFromServer(doc(db,'restaurants',restaurantId,'tables',order.tableId)):Promise.resolve(null)]);
+ recordQueryExecuted((cashSnap.exists()?1:0)+(tableSnap?.exists()?1:0));
+ if(!cashSnap.exists()||(order.tableId&&!tableSnap?.exists()))throw new Error('No se pudo verificar caja o mesa.');
+ const cash=mapFirestoreCashSession(cashSnap.data()),table=tableSnap?.exists()?mapFirestoreTable(tableSnap.data()):null;
+ if(cash.id!==cashSessionId||cash.restaurantId!==restaurantId||(table&&(table.id!==order.tableId||table.restaurantId!==restaurantId)))throw new Error('Registros remotos inconsistentes.');
+ return {order,cash,table};
+}
