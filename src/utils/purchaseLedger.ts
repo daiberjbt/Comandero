@@ -51,7 +51,7 @@ export function applyLedgerAction(state:LedgerState,raw:unknown):{state:LedgerSt
   const purchase=validatePurchase(input,supplier);if(!purchase)return null;
   const old=state.purchases.find(p=>p.id===purchase.id);
   if(old){const initialPaid=old.paidCop-state.payments.filter(p=>p.purchaseId===old.id).reduce((sum,p)=>sum+p.amountCop,0);return JSON.stringify({...old,paidCop:initialPaid})===JSON.stringify(purchase)?{state,duplicate:true}:null;}
-  if(state.purchases.length>=1000)return null;
+  if(state.purchases.filter(p=>p.date.slice(0,7)===purchase.date.slice(0,7)).length>=1000)return null;
   return {state:{...state,purchases:[...state.purchases,purchase]},duplicate:false};
  }
  if(x.kind==='payment'){
@@ -62,7 +62,7 @@ export function applyLedgerAction(state:LedgerState,raw:unknown):{state:LedgerSt
   const old=state.payments.find(e=>e.id===payment.id);
   if(old)return JSON.stringify(old)===JSON.stringify(payment)?{state,duplicate:true}:null;
   const purchase=state.purchases.find(e=>e.id===payment.purchaseId);
-  if(!purchase||payment.date<purchase.date||payment.amountCop>purchase.amountCop-purchase.paidCop||state.payments.length>=2000)return null;
+  if(!purchase||payment.date<purchase.date||payment.amountCop>purchase.amountCop-purchase.paidCop||state.payments.filter(e=>e.purchaseId===purchase.id).length>=2000)return null;
   return {state:{...state,purchases:state.purchases.map(e=>e.id===purchase.id?{...e,paidCop:e.paidCop+payment.amountCop}:e),payments:[...state.payments,payment]},duplicate:false};
  }
  return null;
@@ -94,4 +94,21 @@ export function mergePurchaseBackup(current:LedgerState,raw:unknown,restaurantId
  for(const p of snapshot.purchases)if(!add({kind:'purchase',purchase:{...p,paidCop:p.paidCop-(totals.get(p.id)||0)}}))return null;
  for(const payment of snapshot.payments)if(!add({kind:'payment',payment}))return null;
  return merged;
+}
+
+export function partitionPurchaseLedger(state:LedgerState):Map<string,{purchases:Purchase[];payments:PurchasePayment[]}>{
+ const months=new Map<string,{purchases:Purchase[];payments:PurchasePayment[]}>();
+ const ids=new Map<string,string>();
+ for(const p of state.purchases){
+  if(!validPurchaseDate(p.date)||ids.has(p.id))throw new Error('Historial inválido.');
+  const month=p.date.slice(0,7);ids.set(p.id,month);
+  if(!months.has(month))months.set(month,{purchases:[],payments:[]});
+  months.get(month)!.purchases.push(p);
+ }
+ for(const p of state.payments){const month=ids.get(p.purchaseId);if(!month)throw new Error('Abono sin compra.');months.get(month)!.payments.push(p);}
+ return months;
+}
+export function monthlyPurchaseBackup(state:LedgerState,restaurantId:string,month:string){
+ const group=partitionPurchaseLedger(state).get(month)??{purchases:[],payments:[]};
+ return {schemaVersion:1,restaurantId,suppliers:state.suppliers,...group};
 }

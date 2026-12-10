@@ -1,36 +1,71 @@
-import {applyLedgerAction,mergePurchaseBackup,type LedgerState} from '../src/utils/purchaseLedger.ts';
+import {applyLedgerAction,mergePurchaseBackup,partitionPurchaseLedger,type LedgerState} from '../src/utils/purchaseLedger.ts';
 import {CommercialUnavailable} from './commercialRepository.ts';
 type Doc={name:string;updateTime:string;fields?:Record<string,{stringValue?:string;integerValue?:string;booleanValue?:boolean}>};
+type MonthData=Pick<LedgerState,'purchases'|'payments'>;
 export function createPurchaseRepository(project:string,database:string,token:()=>Promise<string>,request:typeof fetch=fetch){
  if(!/^[a-z][a-z0-9-]+$/.test(project)||! /^(\(default\)|[a-zA-Z0-9_-]+)$/.test(database))throw new Error('Invalid Firestore destination');
  const root='projects/'+project+'/databases/'+database+'/documents',url='https://firestore.googleapis.com/v1/'+root;
  const call=async(path:string,init:RequestInit={})=>{try{return await request(url+path,{...init,redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+await token(),'Content-Type':'application/json'}});}catch{throw new CommercialUnavailable();}};
  const read=async(path:string):Promise<Doc|null>=>{const res=await call('/'+path);if(res.status===404)return null;if(!res.ok)throw new CommercialUnavailable();const d=await res.json() as Doc;if(d.name!==root+'/'+path||!d.updateTime)throw new CommercialUnavailable();return d;};
  const path=(r:string)=>{if(!/^[a-zA-Z0-9_-]{1,128}$/.test(r))throw new Error('Invalid restaurant');return '_proPurchaseLedger/'+r;};
- const decode=(d:Doc|null):LedgerState=>{
-  if(!d)return {suppliers:[],purchases:[],payments:[]};
-  const raw=d.fields?.payload?.stringValue;if(typeof raw!=='string')throw new CommercialUnavailable();
-  const state=JSON.parse(raw) as LedgerState;
-  if(!Array.isArray(state.suppliers)||!Array.isArray(state.purchases)||!Array.isArray(state.payments))throw new CommercialUnavailable();
-  return state;
+ const parse=(d:Doc)=>{try{const raw=d.fields?.payload?.stringValue;if(typeof raw!=='string')throw new Error();return JSON.parse(raw);}catch{throw new CommercialUnavailable();}};
+ const empty=():LedgerState=>({suppliers:[],purchases:[],payments:[]});
+ const monthPath=(p:string,m:string)=>p+'/months/'+m;
+ const load=async(p:string,old:Doc|null)=>{
+  const docs=new Map<string,Doc>();
+  if(!old)return {state:empty(),docs,legacy:false};
+  const data=parse(old);
+  if(!Array.isArray(data?.suppliers))throw new CommercialUnavailable();
+  if(data.schemaVersion!==2){
+   if(!Array.isArray(data.purchases)||!Array.isArray(data.payments))throw new CommercialUnavailable();
+   return {state:data as LedgerState,docs,legacy:true};
+  }
+  if(!Array.isArray(data.months)||data.months.length>240||new Set(data.months).size!==data.months.length||data.months.some((m:unknown)=>typeof m!=='string'||!/^\d{4}-(0[1-9]|1[0-2])$/.test(m)))throw new CommercialUnavailable();
+  const state:LedgerState={suppliers:data.suppliers,purchases:[],payments:[]};
+  // Bound concurrent requests; no persistent listeners or polling.
+  for(let i=0;i<data.months.length;i+=8){
+   const batch=data.months.slice(i,i+8) as string[];
+   const result=await Promise.all(batch.map(m=>read(monthPath(p,m))));
+   for(let j=0;j<batch.length;j++){
+    const doc=result[j];if(!doc)throw new CommercialUnavailable();
+    const value=parse(doc) as MonthData;
+    if(!Array.isArray(value?.purchases)||!Array.isArray(value?.payments)||value.purchases.some(e=>e.date.slice(0,7)!==batch[j]))throw new CommercialUnavailable();
+    docs.set(batch[j],doc);state.purchases.push(...value.purchases);state.payments.push(...value.payments);
+   }
+  }
+  return {state,docs,legacy:false};
  };
+ const write=(p:string,value:unknown,old:Doc|null)=>({update:{name:root+'/'+p,fields:{payload:{stringValue:JSON.stringify(value)}}},currentDocument:old?{updateTime:old.updateTime}:{exists:false}});
  return {
-  async list(r:string){return decode(await read(path(r)));},
+  async list(r:string){
+   const p=path(r);
+   for(let i=0;i<3;i++){const old=await read(p),loaded=await load(p,old),after=await read(p);if(old?.updateTime===after?.updateTime)return loaded.state;}
+   throw new CommercialUnavailable();
+  },
   async mutate(r:string,raw:unknown){
    const p=path(r);
    for(let i=0;i<3;i++){
     const [old,billing]=await Promise.all([read(p),read('_platformCommercialV2/config/restaurants/'+r)]);
     const expiry=Number(billing?.fields?.proExpiresAtMs?.integerValue);
     if(!billing||billing.fields?.proRevoked?.booleanValue!==false||!Number.isFinite(expiry)||expiry<=Date.now())return {status:'expired' as const};
-    const current=decode(old);
+    const loaded=await load(p,old),current=loaded.state;
     const restore=raw&&typeof raw==='object'&&(raw as {kind?:unknown}).kind==='restore';
     const merged=restore?mergePurchaseBackup(current,(raw as {backup?:unknown}).backup,r):null;
-    const result=restore?(merged?{state:merged,duplicate:JSON.stringify(merged)===JSON.stringify(current)}:null):applyLedgerAction(current,raw);if(!result)return {status:'invalid' as const};
-    if(result.duplicate)return {status:'ok' as const,state:result.state};
-    const payload=JSON.stringify(result.state);
-    // Bounded below the Firestore document limit. Never silently truncate.
-    if(Buffer.byteLength(payload,'utf8')>750000)return {status:'capacity' as const};
-    const writes=[{verify:billing.name,currentDocument:{updateTime:billing.updateTime}},{update:{name:root+'/'+p,fields:{payload:{stringValue:payload}}},currentDocument:old?{updateTime:old.updateTime}:{exists:false}}];
+    const result=restore?(merged?{state:merged,duplicate:JSON.stringify(merged)===JSON.stringify(current)}:null):applyLedgerAction(current,raw);
+    // Manifest version guards a coherent snapshot, including invalid/duplicate outcomes.
+    const after=await read(p);if(after?.updateTime!==old?.updateTime)continue;
+    if(!result)return {status:'invalid' as const};
+    if(result.duplicate&&!loaded.legacy)return {status:'ok' as const,state:result.state};
+    const groups=partitionPurchaseLedger(result.state),months=[...groups.keys()].sort();
+    if(months.length>240)return {status:'capacity' as const};
+    const writes:unknown[]=[{verify:billing.name,currentDocument:{updateTime:billing.updateTime}},write(p,{schemaVersion:2,suppliers:result.state.suppliers,months},old)];
+    for(const month of months){
+     const value=groups.get(month)!;
+     if(Buffer.byteLength(JSON.stringify(value),'utf8')>750000)return {status:'capacity' as const};
+     const previous=loaded.docs.get(month);
+     if(!previous||JSON.stringify(parse(previous))!==JSON.stringify(value))writes.push(write(monthPath(p,month),value,previous??null));
+    }
+    if(Buffer.byteLength(JSON.stringify({writes}),'utf8')>8000000)return {status:'capacity' as const};
     if(expiry<=Date.now())return {status:'expired' as const};
     const res=await call(':commit',{method:'POST',body:JSON.stringify({writes})});
     if(res.ok)return {status:'ok' as const,state:result.state};

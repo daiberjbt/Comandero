@@ -48,4 +48,20 @@ test('Purchase ledger REST: concurrent payments, duplicate retries, tenant isola
  assert.deepEqual(await a.list(r),snapshot);
  assert.equal((await a.mutate(r,{kind:'restore',backup:{...backup,purchases:[{...snapshot.purchases[0],amountCop:1}]}})).status,'invalid');
  assert.deepEqual(await a.list(r),snapshot);
+
+ const next={...purchase,purchase:{...purchase.purchase,id:'p2',date:'2027-01-01'}};
+ assert.equal((await a.mutate(r,next)).status,'ok');
+ const manifest=await fetch(root+'/_proPurchaseLedger/'+r,{headers:{Authorization:'Bearer owner'}});
+ const manifestData=JSON.parse((await manifest.json()).fields.payload.stringValue);
+ assert.deepEqual(manifestData.months,['2026-12','2027-01']);
+ const jan=await fetch(root+'/_proPurchaseLedger/'+r+'/months/2027-01',{headers:{Authorization:'Bearer owner'}});
+ assert.ok(jan.ok);
+ assert.equal((await b.list(r)).purchases.length,2);
+ // The old single-document format is migrated atomically on the first write.
+ const legacy=other+'_legacy';await billing(legacy,Date.now()+3600000);
+ const seed=await fetch(root+'/_proPurchaseLedger/'+legacy,{method:'PATCH',headers:{Authorization:'Bearer owner','Content-Type':'application/json'},body:JSON.stringify({fields:{payload:{stringValue:JSON.stringify(snapshot)}}})});
+ assert.ok(seed.ok,await seed.text());
+ assert.deepEqual(await a.list(legacy),snapshot);
+ assert.equal((await a.mutate(legacy,next)).status,'ok');
+ assert.equal((await b.list(legacy)).purchases.length,2);
 });
