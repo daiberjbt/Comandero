@@ -1045,4 +1045,22 @@ test('promotional checkout: concurrent authenticated transactions preserve one p
  for(const r of results){if(r.status==='rejected')assert.equal(r.reason?.code,'permission-denied');}
  await verify(true);
  assert.equal(await pay('u_admin','retry-after-paid'),false);await verify(true);
+
+ // A server-owned claim freezes every direct order mutation, even by its holder.
+ await seed();
+ await testEnv!.withSecurityRulesDisabled(async ctx=>{
+  await setDoc(doc(ctx.firestore(),'_proCheckoutClaims','rest_1','orders','ord_promo'),{uid:'u_admin',attemptId:'a1'});
+ });
+ for(const uid of ['u_admin','u_cashier','u_waiter','u_r2_admin','u_platform']){
+  const client=verifiedCtx(uid).firestore();
+  const claim=doc(client,'_proCheckoutClaims','rest_1','orders','ord_promo');
+  await assertFails(getDoc(claim));await assertFails(setDoc(claim,{uid}));await assertFails(deleteDoc(claim));
+  await assertFails(updateDoc(doc(client,'restaurants','rest_1','orders','ord_promo'),{tip:0,version:2,updatedAt:serverTimestamp()}));
+ }
+ await assertFails(pay('u_admin','claimed-admin'));
+ await assertFails(pay('u_cashier','claimed-cashier'));
+ await verify(false);
+ await testEnv!.withSecurityRulesDisabled(async ctx=>{await deleteDoc(doc(ctx.firestore(),'_proCheckoutClaims','rest_1','orders','ord_promo'));});
+ assert.equal(await pay('u_admin','after-server-release'),true);await verify(true);
+
 });
