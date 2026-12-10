@@ -24,6 +24,7 @@ function OfferPanel({ready,writable,eligible}:{ready:boolean;writable:boolean;el
  const catalog=useMemo(()=>products.filter(p=>p.restaurantId===restaurant.id&&!p.deleted),[products,restaurant.id]);
  const names=useMemo(()=>new Map(catalog.map(p=>[p.id,p])),[catalog]);
  const [records,setRecords]=useState<MenuOfferRecord[]|null>(null),[busy,setBusy]=useState(false),[readOnly,setReadOnly]=useState(true),[message,setMessage]=useState('');
+ const [checkoutReady,setCheckoutReady]=useState(false);
  const [pending,setPending]=useState<MenuOfferAction|null>(null),[recovered,setRecovered]=useState(false),[conflict,setConflict]=useState(false);
  const [draft,setDraft]=useState<MenuOffer|null>(null),[revision,setRevision]=useState(0),[value,setValue]=useState(''),[selected,setSelected]=useState('');
  const epoch=useRef(0),running=useRef(false),key='menuOfferPending::'+firebaseUser?.uid+'::'+cloudRestaurantId;
@@ -42,7 +43,7 @@ function OfferPanel({ready,writable,eligible}:{ready:boolean;writable:boolean;el
    const data=await response.json();if(stamp!==epoch.current)return;
    if(!response.ok||!data.ok){if(response.status===409)setConflict(true);if(response.status===403){setRecords(null);setReadOnly(true);}throw new Error(data.error||'No se confirmó el guardado.');}
    if(!Array.isArray(data.records)||data.records.some((r:MenuOfferRecord)=>!validateMenuOffer(r?.offer)||!Number.isSafeInteger(r.revision)||r.revision<1))throw new Error('Respuesta inválida.');
-   setRecords(data.records);setReadOnly(data.readOnly===true);
+   setRecords(data.records);setReadOnly(data.readOnly===true);setCheckoutReady(data.checkoutReady===true);
    if(action&&db){await clearPurchaseOperation(db,key,action);if(stamp===epoch.current){setPending(null);setDraft(null);setMessage('Promoción guardada.');}}
   }catch(e){if(stamp===epoch.current)setMessage(e instanceof Error?e.message:'No se pudo completar la solicitud.');}
   finally{if(stamp===epoch.current){running.current=false;setBusy(false);}}
@@ -78,6 +79,7 @@ function OfferPanel({ready,writable,eligible}:{ready:boolean;writable:boolean;el
  const base=draft?.requirements.reduce((s,r)=>s+(names.get(r.productId)?.price??0)*r.quantity,0)??0;
  return <section className="rounded-[24px] bg-white dark:bg-[#201D1A] border border-[#EBE6DC] dark:border-[#35302A] p-4 sm:p-6 space-y-4">
   <div className="flex flex-wrap justify-between items-center gap-2"><div><h2 className="font-bold text-xl flex items-center gap-2"><Tag className="w-5 h-5 text-[#D99B16]"/>Promociones y combos <span className="text-xs rounded-full bg-[#FFD768] text-[#1C1917] px-2 py-1">PRO</span></h2><p className="text-xs opacity-75 mt-1">Configura ofertas sin cambiar el precio normal de tus platos.</p></div>{ready&&<button className={secondary} disabled={busy||!!pending||!!draft} onClick={()=>void request()}><RefreshCw className="inline w-4 h-4 mr-1"/>Actualizar</button>}</div>
+  {ready&&records!==null&&!checkoutReady&&<p role="status" className="rounded-xl bg-[#F3EDE2] dark:bg-[#292521] p-3 text-sm">Modo de configuración: puedes preparar tus ofertas y consultar cotizaciones. Todavía no se aplican automáticamente a pedidos ni se publican en el menú QR.</p>}
   {!eligible&&<p className="text-sm">Necesitas Plan Pro vigente para editar promociones. El propietario puede consultar y exportar las existentes.</p>}
   {!ready&&<p className="text-sm">Conéctate y valida tu sesión. La carta normal continúa disponible sin conexión.</p>}
   {message&&<p role="status" className="rounded-xl bg-[#F3EDE2] dark:bg-[#292521] p-3 text-sm">{message}</p>}
@@ -98,7 +100,7 @@ function OfferPanel({ready,writable,eligible}:{ready:boolean;writable:boolean;el
     <div className="flex gap-2"><button className={primary} type="submit">Guardar promoción</button><button className={secondary} type="button" onClick={()=>setDraft(null)}>Cancelar</button></div>
    </fieldset></form>}
    {!records.length&&<p className="text-sm opacity-75">Aún no tienes promociones configuradas.</p>}
-   {records.map(record=>{const o=record.offer,available=o.requirements.every(r=>names.get(r.productId)?.available),active=available&&isMenuOfferActive(o,Date.now(),entitlement.proExpiresAtMs,eligible);return <article key={o.id} className="rounded-2xl border border-[#E7DFD1] dark:border-[#35302A] p-3 space-y-2"><div className="flex justify-between gap-2"><strong>{o.name}</strong><span className="text-xs">{!o.enabled?'Desactivada':!available?'Productos no disponibles':active?'Vigente ahora':'Fuera de horario o vigencia'}</span></div><p className="font-semibold text-sm">{benefitLabel(o)}</p><p className="text-xs opacity-75">{o.requirements.map(r=>r.quantity+' × '+(names.get(r.productId)?.name??'Producto no disponible')).join(' + ')}</p><p className="text-xs opacity-75">{o.startDate} — {o.endDate} · {time(o.startMinute)} a {time(o.endMinute)} · hora Colombia</p><div className="flex gap-2"><button className={secondary} disabled={!canEdit||!!draft} onClick={()=>open(record)}>Editar</button><button className={secondary} disabled={!canEdit||!!draft||(!o.enabled&&!available)} onClick={()=>void request({kind:'save',offer:{...o,enabled:!o.enabled},expectedRevision:record.revision})}>{o.enabled?'Desactivar':'Activar'}</button></div></article>;})}
+   {records.map(record=>{const o=record.offer,available=o.requirements.every(r=>names.get(r.productId)?.available),active=available&&isMenuOfferActive(o,Date.now(),entitlement.proExpiresAtMs,eligible);return <article key={o.id} className="rounded-2xl border border-[#E7DFD1] dark:border-[#35302A] p-3 space-y-2"><div className="flex justify-between gap-2"><strong>{o.name}</strong><span className="text-xs">{!o.enabled?'Desactivada':!available?'Productos no disponibles':active?(checkoutReady?'Vigente ahora':'Preparada para publicación'):'Fuera de horario o vigencia'}</span></div><p className="font-semibold text-sm">{benefitLabel(o)}</p><p className="text-xs opacity-75">{o.requirements.map(r=>r.quantity+' × '+(names.get(r.productId)?.name??'Producto no disponible')).join(' + ')}</p><p className="text-xs opacity-75">{o.startDate} — {o.endDate} · {time(o.startMinute)} a {time(o.endMinute)} · hora Colombia</p><div className="flex gap-2"><button className={secondary} disabled={!canEdit||!!draft} onClick={()=>open(record)}>Editar</button><button className={secondary} disabled={!canEdit||!!draft||(!o.enabled&&!available)} onClick={()=>void request({kind:'save',offer:{...o,enabled:!o.enabled},expectedRevision:record.revision})}>{o.enabled?'Desactivar':'Activar'}</button></div></article>;})}
   </>}
  </section>;
 }
