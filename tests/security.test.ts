@@ -507,3 +507,50 @@ test('purchase endpoints reject unauthenticated, malformed and unenrolled sessio
   assert.equal((await post('token_waiter',body)).status,403);
  }
 });
+
+test('purchase routes enforce active owner/delegate sessions and preserve expired owner read access',async()=>{
+ const {readLicensingStore,writeLicensingStore,getOrCreateRestaurantBilling}=await import('../server/licensingStore.ts');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'comandero-purchases-'));
+ const licensingStorePath=path.join(dir,'licenses.json');
+ const r='rest_purchases',authTimeSec=Math.floor(Date.now()/1000)-30;
+ const store=readLicensingStore(licensingStorePath);
+ const billing=getOrCreateRestaurantBilling(store,r,{ownerUid:'owner'});
+ billing.proExpiresAtMs=Date.now()+3600000;billing.proRevoked=false;
+ for(const uid of ['owner','delegate','waiter','ordinary','foreign']){
+  const account=getOrCreateRestaurantBilling(store,'acct_'+uid,{ownerUid:uid});
+  account.accountSession={uid,deviceId:'device_'+uid,generation:1,authTimeSec,restaurantId:uid==='foreign'?'other':r,expiresAtMs:Date.now()+3600000,transfers:[]} as NonNullable<typeof account.accountSession>;
+ }
+ writeLicensingStore(licensingStorePath,store);
+ const empty={suppliers:[],purchases:[],payments:[]};
+ let reads=0,writes=0,delegateActive=true;
+ const server=await startTestServer({
+  licensingStorePath,
+  verifyIdTokenFn:async token=>['owner','delegate','waiter','ordinary','foreign'].includes(token)?{uid:token,emailVerified:true,authTimeSec}:null,
+  fetchMembershipFn:async (restaurant,uid)=>restaurant!==r?null:{status:uid==='delegate'&&!delegateActive?'revoked':'active',role:uid==='waiter'?'mesero':'admin'},
+  fetchRestaurantOwnerFn:async restaurant=>restaurant===r?'owner':'',
+  fetchDelegateUidFn:async()=> 'delegate',
+  purchaseRepository:{list:async()=>{reads++;return empty;},listMonth:async()=>{reads++;return {state:empty,allPendingCop:0};},mutate:async()=>{writes++;return {status:'ok' as const,state:empty};}}
+ });
+ try{
+  const post=(uid:string,extra:Record<string,unknown>={},route='/api/pro/purchases')=>fetch(server.baseUrl+route,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+uid},body:JSON.stringify({restaurantId:r,deviceId:'device_'+uid,generation:1,month:'2026-12',...extra})});
+  const action={kind:'supplier',supplier:{id:'s',name:'Proveedor',contact:'',archived:false}};
+  const restore={kind:'restore',backup:{schemaVersion:1,restaurantId:r,...empty}};
+  assert.equal((await post('owner')).status,200);
+  assert.equal((await post('delegate',{action})).status,200);
+  assert.equal((await post('owner',{action:restore},'/api/pro/purchases/restore')).status,200);
+  assert.equal((await post('delegate',{action:restore},'/api/pro/purchases/restore')).status,403);
+  assert.equal((await post('owner',{action:restore})).status,400);
+  assert.equal((await post('owner',{},'/api/pro/purchases/restore')).status,400);
+  assert.equal((await post('waiter',{action})).status,403);
+  assert.equal((await post('ordinary',{action})).status,403);
+  assert.equal((await post('foreign')).status,403);
+  assert.equal((await post('owner',{generation:2})).status,403);
+  assert.equal((await post('owner',{deviceId:'wrong'})).status,403);
+  delegateActive=false;assert.equal((await post('delegate')).status,403);delegateActive=true;
+  const updated=readLicensingStore(licensingStorePath);updated.restaurants[r].proExpiresAtMs=Date.now()-1000;writeLicensingStore(licensingStorePath,updated);
+  const expired=await post('owner');assert.equal(expired.status,200);assert.equal((await expired.json()).readOnly,true);
+  assert.equal((await post('owner',{action})).status,403);
+  assert.equal((await post('delegate')).status,403);
+  assert.equal(reads,2);assert.equal(writes,2);
+ }finally{await server.close();fs.rmSync(dir,{recursive:true,force:true});}
+});

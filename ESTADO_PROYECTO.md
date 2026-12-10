@@ -22,3 +22,5 @@ Funciones avanzadas Pro vigente, preservar diseño y offline principal, minimiza
 
 ## Auditoría de publicación
 - eb24803: QA en ejecución al revisar. Nuevo cambio: validación de operación/restauración antes de construir repositorio, eliminación condicional de operación local para no borrar una operación nueva de otra pestaña, pruebas de denegación directa Firestore para todos los roles y rutas sin autenticación/sesión. Pendiente: QA del nuevo commit, pruebas de sesión válida por rol/propietario, recuperación en navegador. Producción intacta.
+
+- b91e155: QA y container QA aprobados (48597902249, 48597902247). Prueba HTTP nueva con sesiones activas, dueño/delegado/mesero/admin no delegado, otra cuenta, revocación, dispositivo/generación incorrectos, restauración y vencimiento; ejecución pendiente. Render sigue en main plan free sin autoDeploy. Pendiente prueba navegador y publicación.
