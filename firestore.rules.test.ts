@@ -1024,6 +1024,7 @@ test('promotional checkout: concurrent authenticated transactions preserve one p
  await seed();
  const db=verifiedCtx('u_admin').firestore();
  await assertFails(updateDoc(doc(db,'restaurants','rest_1','orders','ord_promo'),{discount:1,updatedAt:serverTimestamp()}));
+ await assertFails(updateDoc(doc(db,'restaurants','rest_1','orders','ord_promo'),{paidAmount:1,total:1,version:2,updatedAt:serverTimestamp()}));
  await assertFails(pay('u_waiter','unauthorized'));
  await verify(false);
  const results=await Promise.all([pay('u_admin','p1'),pay('u_cashier','p2')]);

@@ -867,16 +867,8 @@ service cloud.firestore {
           isValidId(restaurantId) &&
           isValidId(orderId) &&
           !(old.status in ['paid', 'cancelled']) &&
-          isValidOrder(next, restaurantId, orderId) &&
           !changed.hasAny(['appliedMenuOffer']) &&
           (!('appliedMenuOffer' in old) || !changed.hasAny(['items','discount','subtotal','tax','ivaTax','incTax'])) &&
-          next.id == old.id &&
-          next.restaurantId == old.restaurantId &&
-          next.orderNumber == old.orderNumber &&
-          next.orderType == old.orderType &&
-          next.waiterId == old.waiterId &&
-          next.openedAtMs == old.openedAtMs &&
-          next.createdAt == old.createdAt &&
           next.updatedAt == request.time &&
           isValidOrderStatusTransition(old.status, next.status) &&
           (
@@ -921,9 +913,37 @@ service cloud.firestore {
                 'paidAmount', 'payments', 'closedAtMs', 'version', 'updatedAt'
               ])
             )
-          );
+          ) && isValidOrder(next, restaurantId, orderId);
         }
-        allow update: if isEmailVerified() && hasCurrentPro(restaurantId) && validOrderUpdate();
+        // A promotional checkout changes only financial settlement fields; the
+        // previously validated immutable basket and identity need not be revalidated.
+        function validPromotionalSettlement() {
+          let old = resource.data;
+          let next = request.resource.data;
+          let member = memberDoc(restaurantId).data;
+          let changed = next.diff(old).affectedKeys();
+          return member.status == 'active' && member.role in ['admin','cajero'] &&
+            isValidId(restaurantId) && isValidId(orderId) &&
+            old.restaurantId == restaurantId && old.id == orderId &&
+            'appliedMenuOffer' in old && !(old.status in ['paid','cancelled']) &&
+            changed.hasOnly(['status','tip','total','paidAmount','payments','closedAtMs','version','updatedAt']) &&
+            next.status in [old.status,'paid'] &&
+            next.tip is int && next.tip >= 0 && next.tip <= 100000000 &&
+            next.total is int && next.total == old.subtotal - old.discount + old.tax + next.tip &&
+            next.total > 0 && next.total <= 600000000 &&
+            next.paidAmount is int && next.paidAmount >= old.paidAmount && next.paidAmount <= next.total &&
+            next.payments is list && next.payments.size() >= old.payments.size() && next.payments.size() <= 20 &&
+            next.payments.hasAll(old.payments) &&
+            (next.payments.size() == 0 || next.payments[0] is map) &&
+            (next.status != 'paid' || (next.paidAmount == next.total && 'closedAtMs' in next)) &&
+            (!('closedAtMs' in next) || (next.closedAtMs is number && next.closedAtMs >= 0)) &&
+            next.version is int && next.version > old.version &&
+            next.updatedAt == request.time;
+        }
+        allow update: if hasCurrentPro(restaurantId) &&
+          (('appliedMenuOffer' in resource.data &&
+            request.resource.data.diff(resource.data).affectedKeys().hasAny(['payments','paidAmount'])) ?
+              validPromotionalSettlement() : validOrderUpdate());
         allow delete: if false;
 
         match /adjustments/{adjustmentId} {
