@@ -980,6 +980,21 @@ export function createServerApp(options?: ServerAppOptions): Express {
     res.status(result.status==='forbidden'||result.status==='expired'?403:409).json({ok:false,error:'No se confirmó la recuperación. Conserva la reserva y verifica el dinero recibido.'});
   }));
 
+  routePost('/api/pro/menu-offers/checkout-recovery-snapshots',safe(async(req,res)=>{
+    if(process.env.PRO_MENU_OFFER_CHECKOUT_RECOVERY!=='true'){res.status(503).json({ok:false,error:'Recuperación de cobros aún no habilitada.'});return;}
+    const {restaurantId,orderId,deviceId,generation,attemptId,kind}=req.body??{};
+    if([restaurantId,orderId,deviceId,attemptId].some(v=>typeof v!=='string'||!ID_PATTERN.test(v))||!Number.isSafeInteger(generation)||generation<1||!['settled','released'].includes(kind)){res.status(400).json({ok:false,error:'Solicitud de conciliación inválida.'});return;}
+    const caller=await authenticateCaller(req,res);if(!caller)return;
+    const uid=caller.user.uid,authTimeSec=caller.user.authTimeSec;
+    if(typeof authTimeSec!=='number'||!Number.isSafeInteger(authTimeSec)||authTimeSec<1){res.status(403).json({ok:false,error:'Sesión no autorizada.'});return;}
+    if(!menuOfferLimiter(uid).allowed){res.status(429).json({ok:false,error:'Demasiadas solicitudes.'});return;}
+    menuOfferRepository??=createMenuOfferRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId));
+    const result=await menuOfferRepository.checkoutRecoverySnapshots(restaurantId,orderId,uid,{deviceId,generation,authTimeSec},{attemptId,kind});
+    res.set('Cache-Control','no-store');
+    if(result.status==='ok'){res.json({ok:true,...result});return;}
+    res.status(result.status==='forbidden'?403:409).json({ok:false,error:'No se confirmó la conciliación. Conserva los registros pendientes.'});
+  }));
+
   // Authorize the exact attempt before the client persists its recovery journal.
   routePost('/api/pro/menu-offers/permit',safe(async(req,res)=>{
     const {restaurantId,deviceId,generation,orderId,operation}=req.body??{};
