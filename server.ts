@@ -1,3 +1,5 @@
+import { registerPublicMenuRoutes } from './server/publicMenuRoutes.ts';
+import { createPublicMenuRepository, type PublicMenuRepository } from './server/publicMenuRepository.ts';
 import { decideSession, transferDeviceSlot, hasLivePro, staffLeaseEnd, ownerOnlyDevices } from './server/sessionPolicy.ts';
 import crypto from 'node:crypto';
 import { createSlidingWindowRateLimiter } from './server/requestLimits.ts';
@@ -60,6 +62,7 @@ export interface MembershipRecord {
 export interface PersistedEntitlement extends LegacyEntitlementRecord {}
 
 export interface ServerAppOptions {
+  publicMenuRepository?: PublicMenuRepository;
   commercialRepository?: CommercialRepository | SplitCommercialRepository;
   entitlementSecret?: string;
   activationSecret?: string;
@@ -761,6 +764,26 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const current=Boolean(session&&session.uid===uid&&session.deviceId===deviceId&&session.generation===generation&&session.authTimeSec===ctx.user.authTimeSec);
     res.json({ok:true,current});
   }));
+
+  let menuRepository=options?.publicMenuRepository;
+  registerPublicMenuRoutes(app,{
+    repository:()=>menuRepository??=createPublicMenuRepository(projectId,databaseId,runtimeTokenProvider(projectId,databaseId)),
+    billing:async restaurantId=>(await readCommercial({restaurantId})).store.restaurants[restaurantId],
+    authorizeOwner:async(req,res,restaurantId)=>{
+      const caller=await authenticateCaller(req,res);if(!caller)return false;
+      const uid=caller.user.uid,accountId='acct_'+uid;
+      const {deviceId,generation}=req.body??{};
+      const session=(await readCommercial({restaurantId:accountId})).store.restaurants[accountId]?.accountSession;
+      if(!session||!Number.isSafeInteger(caller.user.authTimeSec)||session.uid!==uid||session.deviceId!==deviceId||session.generation!==generation||session.authTimeSec!==caller.user.authTimeSec||session.expiresAtMs<=Date.now()||session.restaurantId!==restaurantId){
+        res.status(403).json({ok:false,error:'Sesión no autorizada.'});return false;
+      }
+      const member=await fetchMembershipFn(restaurantId,uid,caller.idToken);
+      if(!member||member.status!=='active'||member.role!=='admin'||!await isOwner(restaurantId,uid,caller.idToken)){
+        res.status(403).json({ok:false,error:'Solo el propietario puede administrar el menú QR.'});return false;
+      }
+      return true;
+    }
+  });
 
   // Legal contact information is intentionally public; configure only business contact details.
   routeGet('/api/legal/profile',safe((_req,res)=>{
