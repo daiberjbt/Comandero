@@ -1,4 +1,4 @@
-import {authorizeCheckoutAttempt,submitCheckoutSettlement,inspectCheckoutRecovery,type CheckoutRecoveryInspection,type CheckoutClaim} from '../services/checkoutClaimClient';
+import {authorizeCheckoutAttempt,submitCheckoutSettlement,inspectCheckoutRecovery,releaseCheckoutRecovery,type CheckoutRecoveryInspection,type CheckoutClaim} from '../services/checkoutClaimClient';
 import {clearPurchaseOperation,type PurchaseJournalDb} from '../db/purchaseJournal';
 import { canKeepAppliedMenuOffer,promotionalPaymentTotals,canApplyPromotionAtCheckout,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
 import { authorizeSession, checkOfflineSession, checkRemoteSession, observeAccountSession, clearSessionLease, type SessionResult } from '../services/sessionClient';
@@ -24,6 +24,7 @@ import {
   reconcileLocalOrderOffer,
   completePromotionRecovery,
   completeCheckoutSettlement,
+  completeCheckoutRelease,
   readCheckoutSettlement,
   type CheckoutSettlementPayment,
   reserveOrderPromotion,
@@ -232,6 +233,7 @@ interface ComanderoContextValue {
   updateOrderDraft: (orderId: string, items: OrderItem[], discount?: number, tip?: number) => Promise<void>;
   authorizePromotionalCheckout: (orderId:string)=>Promise<CheckoutClaim>;
   inspectPromotionalCheckout: (orderId:string)=>Promise<CheckoutRecoveryInspection>;
+  releasePromotionalCheckout: (orderId:string,inspection:Extract<CheckoutRecoveryInspection,{outcome:'pending_review'}>,reason:string,noMoneyReceived:true)=>Promise<OrderRecord>;
   settlePromotionalCheckout: (claim:CheckoutClaim,payment:{tip:number;payments:CheckoutSettlementPayment[]})=>Promise<OrderRecord>;
   recoverOrderPromotion: (orderId:string)=>Promise<string>;
   changeOrderPromotion: (orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>Promise<void>;
@@ -1993,6 +1995,19 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if(!current())throw new Error('La sesión cambió.');
     return inspectCheckoutRecovery({restaurantId:cloudRestaurantId,orderId,deviceId,generation},token,current);
   },[firebaseUser,cloudRestaurantId,restaurant.id,restaurant.ownerId,role,isOnline]);
+
+  const releasePromotionalCheckout=useCallback(async(orderId:string,inspection:Extract<CheckoutRecoveryInspection,{outcome:'pending_review'}>,reason:string,noMoneyReceived:true):Promise<OrderRecord>=>{
+    const user=firebaseUser,session=accountSessionRef.current,epoch=sessionEpochRef.current,generation=session.generation;
+    if(!user||!cloudRestaurantId||restaurant.id!==cloudRestaurantId||restaurant.ownerId!==user.uid||role!=='admin'||!isOnline||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1||noMoneyReceived!==true)throw new Error('Solo el propietario con sesión vigente puede liberar la reserva.');
+    const current=()=>sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&restaurantIdRef.current===cloudRestaurantId&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
+    const [token,deviceId,pending]=await Promise.all([user.getIdToken(),getOrCreateDeviceId(),readCheckoutSettlement(user.uid,cloudRestaurantId,orderId)]);
+    if(!current()||pending)throw new Error('Existe un registro financiero pendiente o la sesión cambió. Revisa los pagos antes de liberar.');
+    const audit=await releaseCheckoutRecovery({restaurantId:cloudRestaurantId,orderId,deviceId,generation,ownerUid:user.uid,inspection,reason,noMoneyReceived},token,current);
+    const order=await fetchPromotionRecoveryOrder(cloudRestaurantId,orderId);
+    if(!current()||!await completeCheckoutRelease({uid:user.uid,audit,order})||!current())throw new Error('La liberación requiere conciliación local. No recibas dinero hasta verificar el estado.');
+    await applyLocalDelta({orders:[order]});
+    return order;
+  },[firebaseUser,cloudRestaurantId,restaurant.id,restaurant.ownerId,role,isOnline,applyLocalDelta]);
 
   const changeOrderPromotion=useCallback(async(orderId:string,operation:{kind:'apply';quote:OrderOfferQuote}|{kind:'remove';expectedVersion:number})=>
     runWithOpLock('promotion:'+orderId,async()=>{
@@ -3871,6 +3886,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       changeOrderPromotion,
       authorizePromotionalCheckout,
       inspectPromotionalCheckout,
+      releasePromotionalCheckout,
       settlePromotionalCheckout,
       recoverOrderPromotion,
       sendOrderToKitchen,
@@ -3981,6 +3997,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       changeOrderPromotion,
       authorizePromotionalCheckout,
       inspectPromotionalCheckout,
+      releasePromotionalCheckout,
       settlePromotionalCheckout,
       recoverOrderPromotion,
       sendOrderToKitchen,
