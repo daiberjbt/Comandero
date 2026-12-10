@@ -1972,7 +1972,8 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if(!user||!scope||!isOnline||!effectiveCloudSyncEnabled||!entitlement.proSyncActive||!entitlement.verified||entitlement.proExpired||entitlement.clockTampered||entitlement.offlineExpired||!['admin','cajero'].includes(role)||claim.uid!==user.uid||claim.restaurantId!==cloudRestaurantId||session.mode!=='active'||session.generation!==claim.generation)throw new Error('No se puede confirmar el cobro. Conserva el intento y solicita revisión.');
     const current=()=>activeSyncScopeRef.current===scope&&sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===claim.generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
     const token=await user.getIdTokenResult(),deviceId=await getOrCreateDeviceId();
-    if(!current()||token.claims.auth_time!==claim.authTimeSec||deviceId!==claim.deviceId)throw new Error('La sesión cambió. No repitas el cobro.');
+    const authTimeSec:unknown=token.claims.auth_time;
+    if(!current()||typeof authTimeSec!=='number'||authTimeSec!==claim.authTimeSec||deviceId!==claim.deviceId)throw new Error('La sesión cambió. No repitas el cobro.');
     const receipt=await submitCheckoutSettlement(claim,payment,token.token,current,claim.authTimeSec);
     const journal=await readCheckoutSettlement(user.uid,claim.restaurantId,claim.orderId);
     if(!journal||!current())throw new Error('El cobro requiere conciliación. No recibas dinero nuevamente.');
