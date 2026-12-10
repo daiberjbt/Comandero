@@ -842,3 +842,49 @@ export async function readCheckoutAttempt(uid:string,restaurantId:string,orderId
 }
 // Deliberately no generic clear helper: only a future authoritative settlement
 // or audited recovery transaction may remove this journal.
+
+
+// Persist only the exact financial payload and authenticated claim epoch. Never
+// store bearer tokens or payment card details. A retry must reuse this payload.
+export interface CheckoutSettlementPayment {
+ paymentId:string;methodId:string;amount:number;receivedAmount:number;
+}
+export interface CheckoutSettlementJournal {
+ attempt:CheckoutAttempt;authTimeSec:number;tip:number;payments:CheckoutSettlementPayment[];
+}
+export const checkoutSettlementKey=(restaurantId:string,orderId:string)=>'checkoutSettlement::'+restaurantId+'::'+orderId;
+const settlementId=(v:unknown):v is string=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(v);
+const settlementMoney=(v:unknown,max=600000000):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=max;
+function canonicalSettlement(raw:CheckoutSettlementJournal):CheckoutSettlementJournal|null{
+ if(!raw?.attempt||!validCheckoutAttempt(raw.attempt)||!Number.isSafeInteger(raw.authTimeSec)||raw.authTimeSec<1||!settlementMoney(raw.tip,100000000)||!Array.isArray(raw.payments)||raw.payments.length<1||raw.payments.length>20)return null;
+ const ids=new Set<string>(),payments:CheckoutSettlementPayment[]=[];
+ for(const p of raw.payments){
+  if(!p||!settlementId(p.paymentId)||ids.has(p.paymentId)||!settlementId(p.methodId)||!settlementMoney(p.amount)||p.amount===0||!settlementMoney(p.receivedAmount)||p.receivedAmount<p.amount)return null;
+  ids.add(p.paymentId);payments.push({paymentId:p.paymentId,methodId:p.methodId,amount:p.amount,receivedAmount:p.receivedAmount});
+ }
+ const {uid,restaurantId,orderId,orderVersion,cashSessionId,deviceId,generation,attemptId}=raw.attempt;
+ return {attempt:{uid,restaurantId,orderId,orderVersion,cashSessionId,deviceId,generation,attemptId},authTimeSec:raw.authTimeSec,tip:raw.tip,payments};
+}
+export async function reserveCheckoutSettlement(raw:CheckoutSettlementJournal):Promise<boolean>{
+ const input=canonicalSettlement(raw);if(!input||boundAccountScope()!==input.attempt.uid)return false;
+ const a=input.attempt,db=await getDb();if(boundAccountScope()!==a.uid)return false;
+ const tx=db.transaction(['orders','cashSessions','meta','outbox','conflicts'],'readwrite');
+ const meta=tx.objectStore('meta'),key=checkoutSettlementKey(a.restaurantId,a.orderId),tenant=makeTenantKey(a.restaurantId,a.uid);
+ const [reservation,saved,order,cash,promotion,ops,conflicts]=await Promise.all([meta.get(checkoutAttemptKey(a.restaurantId,a.orderId)),meta.get(key),tx.objectStore('orders').get(a.orderId),tx.objectStore('cashSessions').get(a.cashSessionId),meta.get(promotionJournalKey(a.restaurantId,a.orderId)),tx.objectStore('outbox').index('by-tenant').getAll(tenant),tx.objectStore('conflicts').index('by-tenant').getAll(tenant)]);
+ if(boundAccountScope()!==a.uid||!reservation?.value||!sameCheckoutAttempt(reservation.value as CheckoutAttempt,a)){await tx.done;return false;}
+ if(saved){const prior=canonicalSettlement(saved.value as CheckoutSettlementJournal);await tx.done;return !!prior&&JSON.stringify(prior)===JSON.stringify(input);}
+ const ids=new Set([a.orderId,a.cashSessionId,order?.tableId].filter(Boolean));
+ if(!order||order.restaurantId!==a.restaurantId||order.version!==a.orderVersion||!order.appliedMenuOffer||!['open','delivered'].includes(order.status)||!cash||cash.restaurantId!==a.restaurantId||cash.status!=='open'||promotion||ops.some(o=>ids.has(o.entityId)||ids.has(o.meta?.relatedOrderId)||ids.has(o.meta?.tableId)||ids.has(o.meta?.targetTableId))||conflicts.some(c=>ids.has(c.entityId))){await tx.done;return false;}
+ await meta.put({key,value:input});await tx.done;return true;
+}
+export async function readCheckoutSettlement(uid:string,restaurantId:string,orderId:string):Promise<CheckoutSettlementJournal|null>{
+ if(boundAccountScope()!==uid)return null;
+ const db=await getDb();if(boundAccountScope()!==uid)return null;
+ const record=await db.get('meta',checkoutSettlementKey(restaurantId,orderId));
+ if(boundAccountScope()!==uid||!record)return null;
+ const saved=canonicalSettlement(record.value as CheckoutSettlementJournal);
+ if(!saved||saved.attempt.uid!==uid||saved.attempt.restaurantId!==restaurantId||saved.attempt.orderId!==orderId)throw new Error('Liquidación pendiente requiere conciliación.');
+ return saved;
+}
+// No deletion on timeout, HTTP error, or receipt alone. A subsequent atomic
+// reconciliation must confirm order, cash and table before clearing both journals.
