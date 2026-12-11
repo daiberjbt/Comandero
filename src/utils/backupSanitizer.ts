@@ -1,3 +1,4 @@
+import {normalizeQrThumbnailJpeg} from './qrThumbnail';
 import {parseAppliedMenuOffer,canKeepAppliedMenuOffer} from './menuOffers';
 import type {
   CashMovement,
@@ -228,6 +229,7 @@ export function parseAndSanitizeBackup(
           localImageDataUrl: isSafeLocalImageDataUrl(p.localImageDataUrl as string | undefined)
             ? (p.localImageDataUrl as string)
             : undefined,
+          qrThumbnailJpeg:normalizeQrThumbnailJpeg(p.qrThumbnailJpeg),
           deleted: Boolean(p.deleted),
           version: Math.max(1, Math.round(asFiniteNum(p.version, 1))),
           updatedAtMs: Date.now(),

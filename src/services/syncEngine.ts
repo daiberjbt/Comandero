@@ -1,3 +1,4 @@
+import {normalizeQrThumbnailJpeg} from '../utils/qrThumbnail';
 import { parseAppliedMenuOffer,promotionalCheckoutConflict } from '../utils/menuOffers';
 import {
   collection,
@@ -333,6 +334,7 @@ function sanitizeTableForCloud(t: TableNode, isCreate: boolean) {
 
 function sanitizeProductForCloud(p: MenuProduct, isCreate: boolean) {
   const safeImageUrl = isSafeHttpUrl(p.imageUrl) ? p.imageUrl!.trim().slice(0, 400) : undefined;
+  const qrThumbnailJpeg=normalizeQrThumbnailJpeg(p.qrThumbnailJpeg);
   const base = {
     name: p.name.slice(0, 100),
     ...(p.description ? { description: p.description.slice(0, 300) } : {}),
@@ -343,6 +345,7 @@ function sanitizeProductForCloud(p: MenuProduct, isCreate: boolean) {
     variants: omitUndefinedFields((p.variants || []).slice(0, 20)),
     addons: omitUndefinedFields((p.addons || []).slice(0, 30)),
     ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+    ...(qrThumbnailJpeg!==undefined?{qrThumbnailJpeg}:{}),
     deleted: Boolean(p.deleted),
     version: Math.max(1, Number(p.version || 1)),
   };
@@ -2662,7 +2665,8 @@ export function attachActiveRestaurantListeners(params: {
               variants: (data.variants || []) as MenuProduct['variants'],
               addons: (data.addons || []) as MenuProduct['addons'],
               imageUrl: data.imageUrl ? String(data.imageUrl) : undefined,
-              localImageDataUrl: existingLocal?.localImageDataUrl,
+              qrThumbnailJpeg:normalizeQrThumbnailJpeg(data.qrThumbnailJpeg),
+              localImageDataUrl: existingLocal?.qrThumbnailJpeg!==undefined&&normalizeQrThumbnailJpeg(data.qrThumbnailJpeg)!==existingLocal.qrThumbnailJpeg?undefined:existingLocal?.localImageDataUrl,
               deleted: Boolean(data.deleted),
               version: Number(data.version || 1),
               updatedAtMs: toMillis(data.updatedAt),

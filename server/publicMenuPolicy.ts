@@ -1,3 +1,4 @@
+import {qrThumbnailDataUrl} from '../src/utils/qrThumbnail.ts';
 import {isMenuOfferActive,validateMenuOffer,type MenuOfferRecord} from '../src/utils/menuOffers.ts';
 import { randomBytes, createHash } from 'node:crypto';
 import type { MenuProduct, RestaurantConfig, TableNode } from '../src/types/models';
@@ -24,7 +25,7 @@ export function projectPublicMenu(restaurant: RestaurantConfig, table: TableNode
     categories: restaurant.categories.map(c => ({id:c.id,name:c.name})),
     products: products.filter(p => p.restaurantId === restaurant.id && !p.deleted && p.available && Number.isSafeInteger(p.price) && p.price >= 0).map(p => ({
       id:p.id,name:p.name,description:p.description,categoryId:p.categoryId,price:p.price,
-      variants:options(p.variants),addons:options(p.addons),imageUrl:safeImage(p.imageUrl)
+      variants:options(p.variants),addons:options(p.addons),imageUrl:qrThumbnailDataUrl(p.qrThumbnailJpeg)||safeImage(p.imageUrl)
     }))
   };
 }

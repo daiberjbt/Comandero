@@ -5,6 +5,7 @@ import type { CategoryDefinition, MenuProduct, ProductOption } from '../types/mo
 import { formatCOP, generateLocalId, isSafeHttpUrl, roundCOP } from '../utils/currency';
 import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
+import {makeQrThumbnail,qrThumbnailDataUrl} from '../utils/qrThumbnail';
 
 const MenuOffersView=lazy(()=>import('./MenuOffersView').then(m=>({default:m.MenuOffersView})));
 
@@ -204,8 +205,10 @@ export const MenuManagerView: React.FC<{
       return;
     }
     try {
+      const qrThumbnailJpeg=editingProduct.localImageDataUrl&&editingProduct.qrThumbnailJpeg===undefined?await makeQrThumbnail(editingProduct.localImageDataUrl):editingProduct.qrThumbnailJpeg;
       await saveProduct({
         ...editingProduct,
+        qrThumbnailJpeg,
         name: editingProduct.name.trim(),
         description: editingProduct.description?.trim(),
         imageUrl: rawUrl || undefined,
@@ -383,7 +386,7 @@ export const MenuManagerView: React.FC<{
           {filtered.map((prod) => {
             const catName =
               categoryNames.get(prod.categoryId) || 'Platos';
-            const thumb = prod.localImageDataUrl || (isSafeHttpUrl(prod.imageUrl) ? prod.imageUrl : '');
+            const thumb = qrThumbnailDataUrl(prod.qrThumbnailJpeg) || prod.localImageDataUrl || (isSafeHttpUrl(prod.imageUrl) ? prod.imageUrl : '');
 
             return (
               <div
@@ -570,7 +573,7 @@ export const MenuManagerView: React.FC<{
               <div className="rounded-2xl bg-[#FAF7F2] dark:bg-[#26221E] p-3 space-y-2 border border-[#E6E0D4] dark:border-[#35302A]">
                 <label className="font-semibold flex items-center gap-1.5">
                   <ImageIcon className="w-3.5 h-3.5" />
-                  <span>Foto opcional (optimizada en este dispositivo)</span>
+                  <span>Foto del plato</span>
                 </label>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
@@ -582,7 +585,7 @@ export const MenuManagerView: React.FC<{
                       setFormError('');
                       try {
                         const dataUrl = await compressImageToDataUrl(file);
-                        setEditingProduct({ ...editingProduct, localImageDataUrl: dataUrl });
+                        setEditingProduct(current=>current?.id===editingProduct.id?{...current,localImageDataUrl:dataUrl,qrThumbnailJpeg:undefined}:current);
                       } catch (err) {
                         setFormError(err instanceof Error ? err.message : 'Imagen no válida');
                       } finally {
@@ -591,11 +594,11 @@ export const MenuManagerView: React.FC<{
                     }}
                     className="text-[11px] w-full max-w-full min-w-0 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-[#EFEAE0] file:text-xs file:font-semibold"
                   />
-                  {editingProduct.localImageDataUrl && (
+                  {(editingProduct.localImageDataUrl || qrThumbnailDataUrl(editingProduct.qrThumbnailJpeg)) && (
                     <button
                       type="button"
                       onClick={() =>
-                        setEditingProduct({ ...editingProduct, localImageDataUrl: undefined })
+                        setEditingProduct({ ...editingProduct, localImageDataUrl: undefined, qrThumbnailJpeg:null })
                       }
                       className="text-rose-700 underline"
                     >
@@ -603,6 +606,9 @@ export const MenuManagerView: React.FC<{
                     </button>
                   )}
                 </div>
+                {(editingProduct.localImageDataUrl || qrThumbnailDataUrl(editingProduct.qrThumbnailJpeg)) && <img className="h-24 w-32 rounded-xl object-cover" alt="Vista previa de la foto" src={editingProduct.localImageDataUrl || qrThumbnailDataUrl(editingProduct.qrThumbnailJpeg)}/>}
+                <p className="text-xs opacity-75">La miniatura se muestra en la carta QR después de guardar y sincronizar con Plan Pro. La foto original optimizada permanece en este dispositivo.</p>
+                {editingProduct.localImageDataUrl && editingProduct.qrThumbnailJpeg===null && <button type="button" className="text-xs underline" onClick={()=>setEditingProduct({...editingProduct,qrThumbnailJpeg:undefined})}>Publicar foto guardada al guardar</button>}
                 <input
                   type="url"
                   value={editingProduct.imageUrl || ''}

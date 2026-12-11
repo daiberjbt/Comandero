@@ -366,6 +366,7 @@ export interface MenuProduct {
   addons: ProductOption[];
   imageUrl?: string; // External HTTPS URL or omitted
   localImageDataUrl?: string; // Compressed local image stored in IndexedDB only
+  qrThumbnailJpeg?: string | null; // Bounded public JPEG (raw Base64); null explicitly removes it
   deleted: boolean;
   version: number;
   updatedAtMs: number;

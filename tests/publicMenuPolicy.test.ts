@@ -48,3 +48,21 @@ test('public promotions expose current available offers without private metadata
  assert.equal(projectPublicOffers(records,[{...product,available:false}],'r1',now+60000,now).length,0);
  assert.equal(projectPublicOffers(records,[product],'r2',now+60000,now).length,0);
 });
+
+import {isQrThumbnailJpeg,qrThumbnailDataUrl} from '../src/utils/qrThumbnail';
+test('only bounded JPEG thumbnails are projected; original stays private',()=>{
+ const jpeg='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAAEAAQDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCrAQjn/9k=';
+ assert.equal(isQrThumbnailJpeg(jpeg),true);
+ assert.equal(qrThumbnailDataUrl(jpeg),'data:image/jpeg;base64,'+jpeg);
+ assert.equal(isQrThumbnailJpeg(jpeg.slice(0,-4)),false);
+ assert.equal(isQrThumbnailJpeg('/9j/'+'A'.repeat(12000)),false);
+ assert.equal(isQrThumbnailJpeg('data:image/svg+xml;base64,AAAA'),false);
+ const r={id:'r1',name:'Cafe',currency:'COP',categories:[]} as unknown as RestaurantConfig;
+ const t={restaurantId:'r1',name:'Mesa 1',kind:'table',status:'available',deleted:false} as TableNode;
+ const p={id:'p1',restaurantId:'r1',name:'Cafe',price:5000,available:true,deleted:false,variants:[],addons:[],qrThumbnailJpeg:jpeg,localImageDataUrl:'private-original',imageUrl:'https://example.com/old.jpg'} as unknown as MenuProduct;
+ const menu=projectPublicMenu(r,t,[p,{...p,id:'p2',restaurantId:'r2'}],false);
+ assert.equal(menu.products.length,1);assert.equal(menu.products[0].imageUrl,'data:image/jpeg;base64,'+jpeg);
+ assert.doesNotMatch(JSON.stringify(menu),/private-original|qrThumbnailJpeg/);
+ assert.equal(projectPublicMenu(r,t,[{...p,qrThumbnailJpeg:null}],false).products[0].imageUrl,'https://example.com/old.jpg');
+ assert.equal(projectPublicMenu(r,t,[{...p,qrThumbnailJpeg:'<svg>',imageUrl:undefined}],false).products[0].imageUrl,undefined);
+});

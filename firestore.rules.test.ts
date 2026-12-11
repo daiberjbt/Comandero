@@ -1067,3 +1067,17 @@ test('promotional checkout: direct clients cannot settle before or after server 
  await assertFails(pay('u_admin','after-server-release'));await verify(false);
 
 });
+
+test('QR thumbnails: bounded product field, admin Pro only; originals and arbitrary data denied', {skip:SKIP_MSG}, async()=>{
+ const admin=verifiedCtx('u_admin').firestore(),waiter=verifiedCtx('u_waiter').firestore(),foreign=verifiedCtx('u_r2_admin').firestore();
+ const path=['restaurants','rest_1','products','prod_1'] as const;
+ const jpeg='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAAEAAQDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCrAQjn/9k=';
+ await assertSucceeds(updateDoc(doc(admin,...path),{qrThumbnailJpeg:jpeg,version:2,updatedAt:serverTimestamp()}));
+ await assertFails(updateDoc(doc(waiter,...path),{qrThumbnailJpeg:null,version:3,updatedAt:serverTimestamp()}));
+ await assertFails(updateDoc(doc(foreign,...path),{qrThumbnailJpeg:jpeg,version:3,updatedAt:serverTimestamp()}));
+ await assertFails(getDoc(doc(testEnv!.unauthenticatedContext().firestore(),...path)));
+ await assertFails(updateDoc(doc(admin,...path),{qrThumbnailJpeg:'data:image/svg+xml;base64,AAAA',version:3,updatedAt:serverTimestamp()}));
+ await assertFails(updateDoc(doc(admin,...path),{qrThumbnailJpeg:'/9j/'+'A'.repeat(12000),version:3,updatedAt:serverTimestamp()}));
+ await assertFails(updateDoc(doc(admin,...path),{localImageDataUrl:'data:image/jpeg;base64,'+jpeg,version:3,updatedAt:serverTimestamp()}));
+ await assertSucceeds(updateDoc(doc(admin,...path),{qrThumbnailJpeg:null,version:3,updatedAt:serverTimestamp()}));
+});
