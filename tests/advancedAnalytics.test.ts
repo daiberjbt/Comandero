@@ -323,7 +323,6 @@ test('Core analytics: deduplication, restaurant isolation, cancelled/partial ord
   const yesterdayPaid = makeOrder({
     id: 'o_prev',
     items:[makeItem({productId:'p_1',productName:'Bandeja Paisa',unitPrice:20000})],
-    paidAmount:20000,
     openedAtMs: Date.parse('2026-12-09T13:00:00-05:00'),
     closedAtMs: Date.parse('2026-12-09T13:20:00-05:00'),
     subtotal: 20000,
