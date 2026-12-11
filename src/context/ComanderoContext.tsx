@@ -2484,16 +2484,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           throw new Error('Este pedido ya está cerrado y no admite nuevos pagos directos.');
         }
 
-        if(existing.appliedMenuOffer&&(pendingEntityIds.has(existing.id)||conflicts.some(c=>c.entityId===existing.id||c.entityId===existing.tableId||c.entityId===activeCashSession?.id)))throw new Error('Hay un cobro promocional pendiente de conciliación. No registres el dinero nuevamente.');
-        const confirmedPromotionPayment=!!existing.appliedMenuOffer&&effectiveCloudSyncEnabled;
-        const paymentScope=activeSyncScopeRef.current,paymentEpoch=sessionEpochRef.current;
-        const paymentStillCurrent=()=>!!paymentScope&&paymentScope===activeSyncScopeRef.current&&paymentEpoch===sessionEpochRef.current&&auth.currentUser?.uid===activeUid&&boundAccountScope()===activeUid;
-        if(confirmedPromotionPayment){
-          if(!isOnline||syncingRef.current||pendingEntityIds.has(existing.id)||conflicts.some(c=>c.entityId===existing.id||c.entityId===existing.tableId))throw new Error('La cuenta promocional requiere conexión y sincronización antes de cobrar.');
-          const remote=await fetchPromotionRecoveryOrder(existing.restaurantId,existing.id);
-          if(!paymentStillCurrent()||ordersRef.current.find(o=>o.id===orderId)?.version!==existing.version||remote.version!==existing.version||remote.paidAmount!==existing.paidAmount||remote.status!==existing.status||JSON.stringify(remote.appliedMenuOffer)!==JSON.stringify(existing.appliedMenuOffer)||remote.total!==existing.total)throw new Error('La cuenta promocional cambió. Actualiza el pedido y verifica los pagos antes de cobrar.');
-        }
-        if(existing.appliedMenuOffer&&entitlement.proSyncActive&&!effectiveCloudSyncEnabled)throw new Error('Restablece la sincronización antes de cobrar esta cuenta promocional.');
+        if(existing.appliedMenuOffer)throw new Error('Este pedido requiere el cobro promocional autorizado por el servidor. No registres el dinero nuevamente.');
         const baseVer = draftBaseVersionRef.current.get(orderId) ?? existing.version;
         cancelPendingDraftTimer(orderId);
 
@@ -2544,8 +2535,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const allPayments = [...existing.payments, ...stamped];
         const paidAmount = allPayments.reduce((s, p) => s + roundCOP(p.amount), 0);
 
-        if(!canKeepAppliedMenuOffer(existing.appliedMenuOffer,existing.items,discountAmount))throw new Error('El descuento promocional no coincide con la cuenta. Actualiza el pedido.');
-        const totals = existing.appliedMenuOffer?promotionalPaymentTotals(existing,roundCOP(tipAmount)):calculateOrderTotals({
+        const totals = calculateOrderTotals({
           items: existing.items,
           discount: discountAmount,
           taxRate: restaurant.taxRate,
@@ -2605,12 +2595,10 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         }
 
-        if(confirmedPromotionPayment&&!paymentStillCurrent())throw new Error('La sesión cambió. Verifica la cuenta antes de cobrar.');
         const res = await commitLocalMutation({
-          ...(existing.appliedMenuOffer?{expectedPromotionPaymentVersion:existing.version}:{}),
           orders: [updatedOrder],
-          ...(!confirmedPromotionPayment&&updatedSession ? { cashSessions: [updatedSession] } : {}),
-          ...(!confirmedPromotionPayment&&freedTable ? { tables: [freedTable] } : {}),
+          ...(updatedSession ? { cashSessions: [updatedSession] } : {}),
+          ...(freedTable ? { tables: [freedTable] } : {}),
           ...(isCloudLinked
             ? {
                 outboxOps: [
@@ -2637,22 +2625,12 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             : {}),
         });
 
-        if(confirmedPromotionPayment&&!paymentStillCurrent())throw new Error('El pago quedó pendiente. Verifica la cuenta sin repetir el cobro.');
         await applyLocalDelta({
           orders: [updatedOrder],
-          ...(!confirmedPromotionPayment&&updatedSession ? { cashSessions: [updatedSession] } : {}),
-          ...(!confirmedPromotionPayment&&freedTable ? { tables: [freedTable] } : {}),
+          ...(updatedSession ? { cashSessions: [updatedSession] } : {}),
+          ...(freedTable ? { tables: [freedTable] } : {}),
           ...(res.tenantOutbox ? { outbox: res.tenantOutbox } : {}),
         });
-        if(confirmedPromotionPayment){
-          await syncNow();
-          if(!paymentStillCurrent())throw new Error('La sesión cambió durante el cobro. No repitas el pago; verifica su estado.');
-          const persisted=await (await getDb()).get('orders',orderId);
-          const pending=await getOutboxForTenant(existing.restaurantId,activeUid);
-          const issues=await (await getDb()).getAllFromIndex('conflicts','by-tenant',activeTenantKey);
-          if(!paymentStillCurrent()||!persisted||persisted.restaurantId!==existing.restaurantId||pending.some(op=>op.entityId===orderId||op.meta?.relatedOrderId===orderId)||issues.some(issue=>issue.entityId===orderId||issue.entityId===existing.tableId||issue.entityId===activeCashSession?.id)||!stamped.every(p=>persisted.payments.some(saved=>saved.paymentId===p.paymentId)))throw new Error('El pago quedó pendiente de confirmación. No recibas ni registres el dinero nuevamente; revisa la cuenta y los conflictos de sincronización.');
-          return persisted;
-        }
         return updatedOrder;
       }),
     [
@@ -2672,7 +2650,6 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       activeUid,
       activeTenantKey,
       applyLocalDelta,
-      effectiveCloudSyncEnabled,isOnline,pendingEntityIds,conflicts,entitlement.proSyncActive,syncNow,
     ]
   );
 

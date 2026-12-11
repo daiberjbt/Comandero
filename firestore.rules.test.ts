@@ -989,7 +989,7 @@ test('menu offer storage denies direct client access',{skip:SKIP_MSG},async()=>{
  await assertFails(getDoc(doc(testEnv.unauthenticatedContext().firestore(),'_proMenuOffers','rest_1')));
 });
 
-test('promotional checkout: concurrent authenticated transactions preserve one payment and atomic cash/table state',{skip:SKIP_MSG},async()=>{
+test('promotional checkout: direct clients cannot settle before or after server claim',{skip:SKIP_MSG},async()=>{
  if(!testEnv)throw new Error('Missing emulator');
  const {promotionalCheckoutConflict}=await import('./src/utils/menuOffers');
  const seed=async(closed=false,reassigned=false)=>{
@@ -1027,24 +1027,18 @@ test('promotional checkout: concurrent authenticated transactions preserve one p
  await assertFails(updateDoc(doc(db,'restaurants','rest_1','orders','ord_promo'),{paidAmount:1,total:1,version:2,updatedAt:serverTimestamp()}));
  await assertFails(pay('u_waiter','unauthorized'));
  await verify(false);
- // Diagnose authorization independently before exercising the combined transaction.
+ // No direct settlement is allowed, including before a server claim.
  const od=doc(db,'restaurants','rest_1','orders','ord_promo'),cd=doc(db,'restaurants','rest_1','cashSessions','cs_open'),td=doc(db,'restaurants','rest_1','tables','tbl_1');
- await assertSucceeds(updateDoc(od,{status:'paid',paidAmount:29160,payments:[{paymentId:'diag',amount:29160}],closedAtMs:Date.now(),version:2,updatedAt:serverTimestamp()}));
- await assertSucceeds(updateDoc(cd,{expectedCash:129160,totalSales:29160,appliedPaymentIds:['diag'],salesByMethod:{Efectivo:29160},version:2,updatedAt:serverTimestamp()}));
- await assertSucceeds(updateDoc(td,{status:'available',currentOrderId:deleteField(),version:2,updatedAt:serverTimestamp()}));
- await seed();
- // Both authorized identities must be able to settle independently.
- assert.equal(await pay('u_admin','solo-admin'),true);await verify(true);
- await seed();assert.equal(await pay('u_cashier','solo-cashier'),true);await verify(true);
- await seed();
- // A stale concurrent write may be denied by rules before the SDK retries.
- // Require one actual success, and allow only an explicit authorization rejection
- // or a transaction that observes the already-settled order for the loser.
+ for(const uid of ['u_admin','u_cashier']){
+  const ref=doc(verifiedCtx(uid).firestore(),'restaurants','rest_1','orders','ord_promo');
+  await assertFails(updateDoc(ref,{status:'paid',paidAmount:29160,payments:[{paymentId:'diag',amount:29160}],closedAtMs:Date.now(),version:2,updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(ref,{tip:1000,total:30160,version:2,updatedAt:serverTimestamp()}));
+  await assertFails(updateDoc(ref,{status:'cancelled',version:2,updatedAt:serverTimestamp()}));
+  await assertFails(pay(uid,'direct-'+uid));
+ }
  const results=await Promise.allSettled([pay('u_admin','p1'),pay('u_cashier','p2')]);
- assert.equal(results.filter(r=>r.status==='fulfilled'&&r.value===true).length,1);
- for(const r of results){if(r.status==='rejected')assert.equal(r.reason?.code,'permission-denied');}
- await verify(true);
- assert.equal(await pay('u_admin','retry-after-paid'),false);await verify(true);
+ assert.equal(results.filter(r=>r.status==='rejected'&&r.reason?.code==='permission-denied').length,2);
+ await verify(false);
 
  // A server-owned claim freezes every direct order mutation, even by its holder.
  await seed();
@@ -1070,6 +1064,6 @@ test('promotional checkout: concurrent authenticated transactions preserve one p
  await assertFails(pay('u_cashier','claimed-cashier'));
  await verify(false);
  await testEnv!.withSecurityRulesDisabled(async ctx=>{await deleteDoc(doc(ctx.firestore(),'_proCheckoutClaims','rest_1','orders','ord_promo'));await deleteDoc(doc(ctx.firestore(),'_proCheckoutClaims','rest_1','cashLocks','cs_open'));});
- assert.equal(await pay('u_admin','after-server-release'),true);await verify(true);
+ await assertFails(pay('u_admin','after-server-release'));await verify(false);
 
 });
