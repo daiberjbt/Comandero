@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { BarChart3, ChevronRight, Clock, Coins, FileDown, Plus, Printer, ReceiptText, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { BarChart3, ChevronLeft, ChevronRight, Clock, Coins, FileDown, Plus, Printer, ReceiptText, X } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
 import type { OrderAdjustment, OrderAdjustmentType, OrderRecord, PrintFormat } from '../types/models';
 import { calcItemLineTotal, formatCOP, formatDateTimeCO, roundCOP } from '../utils/currency';
 import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
+import { paginateReceipts } from '../utils/receiptPagination';
 
 const ADJUSTMENT_LABELS: Record<OrderAdjustmentType, string> = {
   refund: 'Devolución / reembolso',
@@ -36,12 +37,29 @@ export const InvoicesView: React.FC<{
   const [adjAmount, setAdjAmount] = useState('');
   const [adjReason, setAdjReason] = useState('');
   const [adjError, setAdjError] = useState('');
+  const [pageSelection, setPageSelection] = useState({ restaurantId: restaurant.id, page: 1 });
+  const listStartRef = useRef<HTMLParagraphElement>(null);
 
   const paidOrders = useMemo(() => {
     return orders
       .filter((o) => o.status === 'paid')
       .sort((a, b) => (b.closedAtMs || b.openedAtMs) - (a.closedAtMs || a.openedAtMs));
   }, [orders]);
+
+  const requestedPage = pageSelection.restaurantId === restaurant.id ? pageSelection.page : 1;
+  const receiptPage = paginateReceipts(paidOrders, requestedPage);
+  // Clamp after a history change and reset when the active restaurant changes.
+  useEffect(() => {
+    if (pageSelection.restaurantId !== restaurant.id || pageSelection.page !== receiptPage.page) {
+      setPageSelection({ restaurantId: restaurant.id, page: receiptPage.page });
+    }
+  }, [restaurant.id, receiptPage.page, pageSelection]);
+
+  const changeReceiptPage = (page: number) => {
+    setPageSelection({ restaurantId: restaurant.id, page });
+    listStartRef.current?.focus({ preventScroll: true });
+    listStartRef.current?.scrollIntoView({ block: 'start', behavior: 'auto' });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -135,8 +153,12 @@ export const InvoicesView: React.FC<{
             Aún no hay cuentas cerradas en este dispositivo. Cuando cobres un pedido aparecerá aquí.
           </div>
         ) : (
-          <div className="divide-y divide-[#F2EDE4] dark:divide-[#2F2A25]">
-            {paidOrders.map((ord) => {
+          <div>
+            <p ref={listStartRef} tabIndex={-1} aria-live="polite" aria-atomic="true" className="scroll-mt-4 text-xs text-[#78716C] dark:text-[#A8A095] px-1.5 pb-2 tabular-nums">
+              Mostrando {receiptPage.first}–{receiptPage.last} de {receiptPage.total} comprobantes
+            </p>
+            <div id="receipt-page-list" className="divide-y divide-[#F2EDE4] dark:divide-[#2F2A25]">
+            {receiptPage.items.map((ord) => {
               const isPendingSync = isCloudLinked && pendingEntityIds.has(ord.id);
               return (
                 <button
@@ -177,6 +199,18 @@ export const InvoicesView: React.FC<{
                 </button>
               );
             })}
+            </div>
+            {receiptPage.pageCount > 1 && (
+              <nav aria-label="Paginación de comprobantes" className="mt-3 pt-3 border-t border-[#EFE9DF] dark:border-[#35302A] grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                <button type="button" aria-controls="receipt-page-list" disabled={!receiptPage.hasPrevious} onClick={() => changeReceiptPage(receiptPage.page - 1)} className="inline-flex justify-center items-center gap-1 min-h-11 px-2 py-2 rounded-xl border border-[#E6E0D4] dark:border-[#35302A] bg-[#F6F3EC] dark:bg-[#292521] text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D99B16]">
+                  <ChevronLeft aria-hidden="true" className="w-4 h-4 shrink-0" /> Anterior
+                </button>
+                <span className="text-xs font-medium text-center tabular-nums text-[#575049] dark:text-[#BFB7AC]">{receiptPage.page} de {receiptPage.pageCount}</span>
+                <button type="button" aria-controls="receipt-page-list" disabled={!receiptPage.hasNext} onClick={() => changeReceiptPage(receiptPage.page + 1)} className="inline-flex justify-center items-center gap-1 min-h-11 px-2 py-2 rounded-xl bg-[#FFD768] text-[#1C1917] text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D99B16]">
+                  Siguiente <ChevronRight aria-hidden="true" className="w-4 h-4 shrink-0" />
+                </button>
+              </nav>
+            )}
           </div>
         )}
       </div>
