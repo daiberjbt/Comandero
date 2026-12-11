@@ -8,23 +8,24 @@
 <meta name="theme-color" content="#F6F2EA">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Menú digital</title>
-<link rel="stylesheet" href="/menu/menu.css?v=3">
-<script defer src="/menu/menu.js?v=4"></script>
+<link rel="stylesheet" href="/menu/menu.css?v=4">
+<script defer src="/menu/menu.js?v=5"></script>
 </head>
 <body>
 <main>
-<header><div class="brand"><span class="eyebrow">LA CARTA</span><span id="table" class="table-pill"></span></div><h1 id="restaurant">Bienvenido</h1><p>Descubre nuestros sabores y elige tu favorito.</p><div class="header-decoration" aria-hidden="true">✳</div></header>
+<header class="restaurant-header"><div class="brand"><div class="brand-icon" aria-hidden="true">✳</div><div class="brand-copy"><h1 id="restaurant">Bienvenido</h1><span class="brand-subtitle">Carta digital</span></div></div><span id="table" class="table-pill"></span></header>
 <p id="status" role="status" aria-live="polite">Consultando el menú…</p>
 <button id="retry" type="button" hidden>Volver a consultar</button>
 <section id="catalog" hidden>
-<section id="offers" hidden aria-label="Promociones disponibles"><h2>Promociones de hoy</h2><div id="offerList"></div><p class="offer-note">Precios base, sin extras, impuestos ni servicio. El personal confirma y aplica la promoción a tu cuenta.</p></section>
-<div class="section-heading"><h2>Nuestra carta</h2><span id="modeLabel" class="mode"></span></div><label class="sr-only" for="search">Busca tu plato favorito</label>
-<input id="search" type="search" placeholder="Buscar en el menú" maxlength="100">
+<div class="welcome"><span class="eyebrow">BIENVENIDO A NUESTRA MESA</span><h2>¿Qué se te <em>antoja</em> hoy?</h2><p id="welcomeText">Explora nuestra carta y encuentra tu favorito.</p></div>
+<label class="sr-only" for="search">Busca tu plato favorito</label><div class="search-wrap"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Busca tu plato favorito" maxlength="100"></div>
+<section id="offers" hidden aria-label="Promociones disponibles"><h2>Promociones activas</h2><div id="offerList"></div><p class="offer-note">Precios base, sin extras, impuestos ni servicio. El personal confirma y aplica la promoción a tu cuenta.</p></section>
 <nav id="categories" aria-label="Categorías"></nav>
+<div class="section-heading"><h2 id="sectionTitle">Nuestra carta</h2><span id="productCount"></span></div><span id="modeLabel" class="sr-only"></span>
 <div id="products" class="product-grid"></div>
 <p id="consultNotice" class="notice">Para realizar tu pedido, solicita la atención de un mesero.</p>
 <section id="cart" hidden aria-label="Tu pedido"><h2>Tu pedido</h2><div id="cartItems"></div><p id="cartTotal"></p><button id="sendOrder" type="button">Enviar solicitud al mesero</button><p id="orderStatus" role="status" aria-live="polite"></p></section>
-<button id="refresh" class="text-button" type="button">Actualizar menú</button><p id="callStatus" role="status" aria-live="polite"></p><div class="bottom-bar"><button id="callWaiter" type="button" class="secondary">Llamar al mesero</button><button id="jumpCart" class="primary" type="button" hidden>Ver pedido · 0</button></div>
+<button id="refresh" class="text-button" type="button">Actualizar menú</button><div class="bottom-bar"><p id="callStatus" role="status" aria-live="polite"></p><div class="bottom-actions"><button id="callWaiter" type="button" class="secondary">Llamar al mesero</button><button id="jumpCart" class="primary" type="button" hidden>Mi pedido</button></div></div>
 </section>
 <footer>Menú digital · Comandero</footer>
 </main><dialog id="detail" aria-labelledby="detailTitle"><div class="detail-top"><button id="closeDetail" type="button" aria-label="Cerrar detalle">Cerrar ×</button></div><div id="detailBody"></div></dialog>

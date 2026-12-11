@@ -4,6 +4,12 @@ const token=location.hash.slice(1);
 let menu=null,selected='',loading=false,cart=[],requestId=null,sending=false;
 const newRequest=()=>crypto.randomUUID();
 const node=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
+function photo(p,className='product-photo'){
+ const frame=node('div');frame.className=className;
+ const fallback=node('span','Sin foto');fallback.className='photo-fallback';frame.append(fallback);
+ if(p?.imageUrl){const img=node('img');img.alt=p.name||'';img.loading='lazy';img.decoding='async';img.referrerPolicy='no-referrer';img.addEventListener('load',()=>fallback.hidden=true);img.addEventListener('error',()=>{img.remove();fallback.hidden=false;});img.src=p.imageUrl;frame.append(img);}
+ return frame;
+}
 const currency=value=>{try{return new Intl.NumberFormat('es-CO',{style:'currency',currency:menu.currency||'COP',maximumFractionDigits:0}).format(value);}catch{return String(value);}};
 function renderOffers(){
  const target=el('offerList');target.replaceChildren();
@@ -11,8 +17,13 @@ function renderOffers(){
  for(const offer of offers){
   if(!offer||typeof offer.name!=='string'||!Array.isArray(offer.requirements)||!Number.isSafeInteger(offer.priceCop)||!Number.isSafeInteger(offer.savingsCop)||!Number.isSafeInteger(offer.baseCop)||offer.savingsCop<=0)continue;
   const card=node('article');card.className='offer-card';
-  card.append(node('h3',offer.name),node('p',offer.requirements.map(r=>r.quantity+' × '+r.name).join(' · ')));
-  const prices=node('div');prices.className='offer-prices';prices.append(node('del',currency(offer.baseCop)),node('strong',currency(offer.priceCop)),node('span','Ahorra '+currency(offer.savingsCop)));card.append(prices);target.append(card);
+  const content=node('div');content.className='offer-content';
+  const badge=node('span','OFERTA ACTIVA');badge.className='offer-badge';
+  content.append(badge,node('h3',offer.name),node('p',offer.requirements.map(r=>r.quantity+' × '+r.name).join(' · ')));
+  const imageProduct=offer.requirements.map(r=>menu.products.find(p=>p.id===r.productId)).find(p=>p?.imageUrl);
+  if(imageProduct)card.append(photo(imageProduct,'offer-photo'));
+  card.append(content);
+  const prices=node('div');prices.className='offer-prices';prices.append(node('del',currency(offer.baseCop)),node('strong',currency(offer.priceCop)),node('span','Ahorra '+currency(offer.savingsCop)));content.append(prices);target.append(card);
  }
  el('offers').hidden=!target.childElementCount;
 }
@@ -25,21 +36,21 @@ function render(){
  }
  const target=el('products');target.replaceChildren();
  const products=menu.products.filter(p=>(!selected||p.categoryId===selected)&&(!query||(p.name+' '+(p.description||'')).toLocaleLowerCase('es').includes(query)));
+ el('sectionTitle').textContent=selected?(menu.categories.find(c=>c.id===selected)?.name||'Nuestra carta'):'Nuestra carta';
+ el('productCount').textContent=products.length+' '+(products.length===1?'plato':'platos');
  for(const p of products){
   const card=node('button');card.type='button';card.className='product-card';
-  const image=node('div');image.className='product-photo';
-  if(p.imageUrl){const img=node('img');img.alt='';img.loading='lazy';img.referrerPolicy='no-referrer';img.addEventListener('error',()=>img.remove());img.src=p.imageUrl;image.append(img);}
-  else image.append(node('span','✳'));
+  const image=photo(p);
   const body=node('div');body.className='product-body';body.append(node('h3',p.name));
   if(p.description)body.append(node('p',p.description));
-  const bottom=node('div');bottom.className='product-bottom';bottom.append(node('strong',currency(p.price)),node('span','Ver detalle ›'));body.append(bottom);card.append(image,body);
+  const bottom=node('div');bottom.className='product-bottom';const action=node('span',menu.orderingEnabled?'+':'›');action.className='product-action';action.setAttribute('aria-hidden','true');bottom.append(node('strong',currency(p.price)),action);card.setAttribute('aria-label',(menu.orderingEnabled?'Elegir ':'Ver detalle de ')+p.name+' · '+currency(p.price));body.append(bottom);card.append(image,body);
   card.addEventListener('click',()=>showDetail(p));target.append(card);
  }
  if(!products.length)target.append(node('p','No hay productos disponibles para esta búsqueda.'));
 }
 function showDetail(p){
  const dialog=el('detail'),body=el('detailBody');body.replaceChildren();
- if(p.imageUrl){const img=node('img');img.className='detail-photo';img.alt=p.name;img.referrerPolicy='no-referrer';img.src=p.imageUrl;img.addEventListener('error',()=>img.remove());body.append(img);}
+ if(p.imageUrl)body.append(photo(p,'detail-photo'));
  const title=node('h2',p.name);title.id='detailTitle';body.append(title,node('strong',currency(p.price)));
  if(p.description)body.append(node('p',p.description));
  const variant=node('select');variant.setAttribute('aria-label','Variante');
@@ -63,7 +74,9 @@ function renderCart(){
  el('consultNotice').textContent=menu?.orderingConfigured?'Los pedidos digitales no están disponibles en esta mesa por el momento. Solicita atención al mesero.':'Consulta la carta y solicita atención al mesero.';
  el('modeLabel').textContent=menu?.orderingEnabled?'Pedidos disponibles':'Solo consulta';
  el('jumpCart').hidden=!menu?.orderingEnabled&&!requestId;
- el('jumpCart').textContent='Ver pedido · '+cart.reduce((n,l)=>n+l.quantity,0);
+ const units=cart.reduce((n,l)=>n+l.quantity,0);
+ el('jumpCart').textContent=units?'Ver pedido · '+units+' · '+currency(cart.reduce((n,l)=>n+l.price*l.quantity,0)):'Mi pedido';
+ el('welcomeText').textContent=menu?.orderingEnabled?'Explora nuestra carta y pide desde tu mesa.':'Explora nuestra carta. Nuestro equipo tomará tu pedido.';
  const items=el('cartItems');items.replaceChildren();
  for(const [i,line] of cart.entries()){
   const row=node('article'),description=node('div');description.append(node('strong',line.productName),node('p',currency(line.price)+' × '+line.quantity),node('p',[line.variantName,...(line.addonNames||[]),line.notes].filter(Boolean).join(' · ')));
@@ -115,7 +128,7 @@ el('callWaiter').addEventListener('click',async()=>{
 });
 el('sendOrder').addEventListener('click',sendOrder);
 el('search').addEventListener('input',render);
-el('retry').addEventListener('click',load);el('refresh').addEventListener('click',load);
+el('retry').addEventListener('click',load);el('refresh').addEventListener('click',()=>{if(!cart.length||window.confirm('Actualizar el menú vaciará tu pedido sin enviar. ¿Continuar?'))void load();});
 window.addEventListener('hashchange',()=>location.reload());
 window.addEventListener('pageshow',event=>{if(event.persisted)void load();});
 void load();
