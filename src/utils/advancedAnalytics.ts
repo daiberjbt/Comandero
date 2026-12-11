@@ -541,6 +541,7 @@ export interface AdvancedRestaurantAnalytics {
     validDurationOrdersCount: number;
     excludedDurationOutliersCount: number;
     durationLabel: string;
+    allTables: TableAnalyticsRow[];
     topTablesByOrders: TableAnalyticsRow[];
     topTablesByRevenue: TableAnalyticsRow[];
     waiters: WaiterAnalyticsRow[];
@@ -1613,6 +1614,7 @@ export function computeAdvancedRestaurantAnalytics(input: {
       excludedDurationOutliersCount,
       durationLabel:
         'Tiempo promedio entre apertura y cierre del pedido (no equivale necesariamente al tiempo físico de permanencia del cliente en mesa).',
+      allTables: tableRows,
       topTablesByOrders: [...tableRows].sort((a, b) => b.ordersCount - a.ordersCount || b.netSalesCop - a.netSalesCop).slice(0, 8),
       topTablesByRevenue: [...tableRows].sort((a, b) => b.netSalesCop - a.netSalesCop || b.ordersCount - a.ordersCount).slice(0, 8),
       waiters,

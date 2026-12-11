@@ -227,6 +227,10 @@ test('Hooks discipline: AdvancedReportsView and SmartAssistantView call all hook
       /\buse(?:State|Effect|Memo|Callback|Ref|Context|DeferredValue|LayoutEffect|Reducer)\s*(?:<[^>]+>)?\s*\(/
     );
   }
+  const advSrc = fs.readFileSync('src/components/AdvancedReportsView.tsx', 'utf8');
+  assert.match(advSrc, /financial:\s*false[\s\S]*products:\s*false[\s\S]*schedule:\s*false[\s\S]*service:\s*false[\s\S]*promotions:\s*false/);
+  const chatSrc = fs.readFileSync('src/components/SmartAssistantView.tsx', 'utf8');
+  assert.match(chatSrc, /!hasConversationStarted/);
 });
 
 test('Timezone America/Bogota: late night Colombia timestamp maps to Bogota date and hour, not UTC next day', () => {

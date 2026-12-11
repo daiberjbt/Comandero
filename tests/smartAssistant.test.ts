@@ -327,3 +327,257 @@ test('Smart Assistant fires thresholded alerts, combo recommendations, and answe
     assert.ok(ans.limitations.length >= 1);
   }
 });
+
+import fs from 'node:fs';
+import {
+  INITIAL_CONVERSATION_CONTEXT,
+  interpretAndAnswerChatQuery,
+} from '../src/utils/assistantChatEngine.ts';
+
+test('Chat NLU resolves Spanish periods, metrics, entities, multi-turn context, clarifications, and boundaries locally', () => {
+  // Thursday 2026-12-10 19:00 COT -> Yesterday = 2026-12-09, Last Saturday = 2026-12-05
+  const nowMs = Date.parse('2026-12-10T19:00:00-05:00');
+  const defaultRange = resolveBogotaPeriodRange('last_7_days', undefined, undefined, nowMs);
+
+  const chatProducts: MenuProduct[] = [
+    ...PRODUCTS,
+    {
+      id: 'p_hamb_clasica',
+      restaurantId: 'rest_1',
+      name: 'Hamburguesa Clásica',
+      categoryId: 'c1',
+      price: 25000,
+      available: true,
+      favorite: true,
+      variants: [],
+      addons: [],
+      deleted: false,
+      version: 1,
+      updatedAtMs: 1,
+    },
+  ];
+
+  const chatTables: TableNode[] = [
+    ...TABLES,
+    {
+      id: 't_10',
+      restaurantId: 'rest_1',
+      zoneId: 'z1',
+      name: 'Mesa 10',
+      kind: 'table',
+      shape: 'square',
+      x: 150,
+      y: 50,
+      width: 80,
+      height: 80,
+      rotation: 0,
+      capacity: 6,
+      status: 'available',
+      deleted: false,
+      version: 1,
+      updatedAtMs: 1,
+    },
+  ];
+
+  const orders: OrderRecord[] = [
+    // November (previous month): 2 Hamburguesa Clásica (50,000)
+    makePaidOrder({
+      id: 'nov_1',
+      tsMs: Date.parse('2026-11-15T13:00:00-05:00'),
+      items: [makeItem('p_hamb_clasica', 'Hamburguesa Clásica', 25000, 2)],
+      tableId: 't_1',
+      tableName: 'Mesa 1',
+      waiterId: 'w_1',
+      waiterName: 'Laura',
+    }),
+    // Last Saturday 2026-12-05: 3 Hamburguesa Clásica on Mesa 10 by Mateo
+    makePaidOrder({
+      id: 'sat_1',
+      tsMs: Date.parse('2026-12-05T20:00:00-05:00'),
+      items: [makeItem('p_hamb_clasica', 'Hamburguesa Clásica', 25000, 3)],
+      tableId: 't_10',
+      tableName: 'Mesa 10',
+      waiterId: 'w_2',
+      waiterName: 'Mateo',
+    }),
+    // Yesterday 2026-12-09: 2 Ajiaco (64,000) - 4,000 discount = 60,000 with promo
+    {
+      ...makePaidOrder({
+        id: 'yst_1',
+        tsMs: Date.parse('2026-12-09T13:30:00-05:00'),
+        items: [makeItem('p1', 'Ajiaco Santafereño', 32000, 2)],
+        discount: 4000,
+        tableId: 't_10',
+        tableName: 'Mesa 10',
+        waiterId: 'w_2',
+        waiterName: 'Mateo',
+      }),
+      appliedMenuOffer: {
+        offerId: 'off_1',
+        offerRevision: 1,
+        name: 'Almuerzo Especial',
+        discountCop: 4000,
+        appliedAtMs: Date.parse('2026-12-09T13:20:00-05:00'),
+        basketKey: 'b1',
+      },
+    },
+    // Today 2026-12-10 (same week): 4 Jugo de Mora (32,000) on Mesa 1 by Laura
+    makePaidOrder({
+      id: 'tod_1',
+      tsMs: Date.parse('2026-12-10T13:15:00-05:00'),
+      items: [makeItem('p2', 'Jugo de Mora', 8000, 4)],
+      tableId: 't_1',
+      tableName: 'Mesa 1',
+      waiterId: 'w_1',
+      waiterName: 'Laura',
+    }),
+    // Other restaurant order (must NEVER leak into rest_1 responses)
+    {
+      ...makePaidOrder({
+        id: 'other_rest_1',
+        tsMs: Date.parse('2026-12-09T14:00:00-05:00'),
+        items: [makeItem('p_secret', 'Langosta Secreta', 950000, 5)],
+      }),
+      restaurantId: 'rest_2',
+    },
+  ];
+
+  const ask = (question: string, context = INITIAL_CONVERSATION_CONTEXT, cloud = false) =>
+    interpretAndAnswerChatQuery({
+      question,
+      context,
+      defaultRange,
+      restaurantId: 'rest_1',
+      restaurantName: 'Casa Colombia',
+      orders,
+      products: chatProducts,
+      categories: CATEGORIES,
+      tables: chatTables,
+      cashSessions: [],
+      nowMs,
+      isCloudLinked: cloud,
+      historyLoadedForRange: false,
+    });
+
+  // 1. Yesterday sales
+  const rYesterday = ask('¿Cuánto vendí ayer?');
+  assert.match(rYesterday.message.text, /60\.000/);
+  assert.match(rYesterday.message.resolvedPeriodLabel || '', /2026-12-09/);
+
+  // 2. Best products this week (Mon Dec 7 .. Thu Dec 10)
+  const rBestWeek = ask('¿Qué vendí más esta semana?');
+  assert.match(rBestWeek.message.text, /Jugo de Mora/);
+  assert.doesNotMatch(rBestWeek.message.text, /Langosta Secreta/);
+
+  // 3. Peak hour in December
+  const rPeakDec = ask('¿Cuál fue mi mejor horario durante diciembre?');
+  assert.match(rPeakDec.message.text, /13:00/);
+  assert.match(rPeakDec.message.resolvedPeriodLabel || '', /Diciembre 2026/);
+
+  // 4. Low rotation
+  const rLow = ask('¿Qué productos tienen poca salida?');
+  assert.match(rLow.message.text, /Sopa Fría Sin Salida/);
+
+  // 5. Table query + word-boundary Mesa 10 vs Mesa 1
+  const rTopTable = ask('¿Qué mesa generó más ventas?');
+  assert.match(rTopTable.message.text, /Mesa 10/);
+  const rMesa10 = ask('¿Cuánto vendió la Mesa 10?');
+  assert.match(rMesa10.message.headline || '', /Mesa 10/);
+  assert.match(rMesa10.message.text, /135\.000/);
+
+  // 6. Waiter & Promo & Discounts
+  const rWaiter = ask('¿Qué mesero vendió más?');
+  assert.match(rWaiter.message.text, /Mateo/);
+  const rPromos = ask('¿Cuántos pedidos tuvieron promoción este mes?');
+  assert.match(rPromos.message.text, /1 pedido/);
+  const rDiscounts = ask('¿Cuánto dinero desconté este mes?');
+  assert.match(rDiscounts.message.text, /4\.000/);
+
+  // 7. Month-over-month comparison
+  const rCompare = ask('¿Vendí más este mes que el mes pasado?');
+  assert.match(rCompare.message.text, /167\.000/);
+
+  // 8. Multi-turn context: product -> revenue follow-up -> previous month follow-up
+  const turn1 = ask('¿Cuántas hamburguesas vendí el sábado?');
+  assert.match(turn1.message.resolvedPeriodLabel || '', /2026-12-05/);
+  assert.match(turn1.message.text, /3 unidad/);
+
+  const turn2 = ask('¿Y cuánto dinero generaron?', turn1.nextContext);
+  assert.match(turn2.message.resolvedPeriodLabel || '', /2026-12-05/);
+  assert.match(turn2.message.text, /75\.000/);
+
+  const turn3 = ask('¿Y el mes pasado?', turn2.nextContext);
+  assert.match(turn3.message.resolvedPeriodLabel || '', /2026-11/);
+  assert.match(turn3.message.text, /2 unidad/);
+
+  // 9. Ambiguity clarification when two matching hamburgers exist
+  const twoBurgers: MenuProduct[] = [
+    ...chatProducts,
+    {
+      ...chatProducts[chatProducts.length - 1],
+      id: 'p_hamb_doble',
+      name: 'Hamburguesa Doble',
+      price: 34000,
+    },
+  ];
+  const ambigTurn1 = interpretAndAnswerChatQuery({
+    question: '¿Cuántas hamburguesas vendí el sábado?',
+    context: INITIAL_CONVERSATION_CONTEXT,
+    defaultRange,
+    restaurantId: 'rest_1',
+    restaurantName: 'Casa Colombia',
+    orders,
+    products: twoBurgers,
+    categories: CATEGORIES,
+    tables: chatTables,
+    cashSessions: [],
+    nowMs,
+  });
+  assert.ok((ambigTurn1.message.clarificationOptions || []).length === 2);
+  const repeatedAmbiguity = ask('hamburguesa', ambigTurn1.nextContext);
+  assert.equal(repeatedAmbiguity.message.clarificationOptions?.length, 2);
+  for (const question of ['¿Cuánto vendí el 31/02/2026?', '¿Cuánto vendí el 20/12/2026?', '¿Cuánto vendí en enero 2027?', '¿Cuánto venderé mañana?']) {
+    const invalid = ask(question);
+    assert.equal(invalid.message.headline, 'Revisa el período');
+    assert.equal(invalid.message.metrics, undefined);
+  }
+  const weekend = ask('¿Qué vendí más el fin de semana?');
+  assert.match(weekend.message.resolvedPeriodLabel || '', /2026-12-05 a 2026-12-06/);
+  const unknown = ask('¿Cuántas pizzetas vendí ayer?');
+  assert.match(unknown.message.headline || '', /producto/i);
+  const rankingRevenue = ask('¿Y cuánto dinero generaron?', rBestWeek.nextContext);
+  assert.match(rankingRevenue.message.text, /Estos productos sumaron/);
+  const ambigTurn2 = interpretAndAnswerChatQuery({
+    question: 'Hamburguesa Clásica',
+    context: ambigTurn1.nextContext,
+    defaultRange,
+    restaurantId: 'rest_1',
+    restaurantName: 'Casa Colombia',
+    orders,
+    products: twoBurgers,
+    categories: CATEGORIES,
+    tables: chatTables,
+    cashSessions: [],
+    nowMs,
+  });
+  assert.match(ambigTurn2.message.text, /3 unidad/);
+
+  // 10. Honest out-of-scope, missing unit cost, and partial cloud history disclosures
+  const rUnitMargin = ask('¿Cuál plato deja más ganancia neta por costo unitario?');
+  assert.match(rUnitMargin.message.text, /no incluye costo unitario/i);
+  const rOutOfScope = ask('¿Cómo va a estar el clima hoy en Bogotá?');
+  assert.match(rOutOfScope.message.text, /Comandero/);
+  const rCloudEmpty = ask('¿Cuánto vendí en enero?', INITIAL_CONVERSATION_CONTEXT, true);
+  assert.match(rCloudEmpty.message.text, /Traer historial guardado/);
+  assert.ok((rCloudEmpty.message.limitations || []).length >= 1);
+
+  // 11. Security & isolation: no external LLM SDK calls in SmartAssistantView or engine
+  const viewSrc = fs.readFileSync('src/components/SmartAssistantView.tsx', 'utf8');
+  const engineSrc = fs.readFileSync('src/utils/assistantChatEngine.ts', 'utf8');
+  for (const s of [viewSrc, engineSrc]) {
+    assert.doesNotMatch(s, /@google\/genai|openai|anthropic|fetch\s*\(/i);
+  }
+  assert.match(viewSrc, /setMessages\(\[createWelcomeChatMessage/);
+  assert.match(viewSrc, /\[scopeKey,\s*access\.allowed/);
+});
+
