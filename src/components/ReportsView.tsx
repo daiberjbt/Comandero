@@ -1,31 +1,52 @@
-import React, { lazy, Suspense, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { CloudDownload, Download, Printer } from 'lucide-react';
 import { useComandero } from '../context/ComanderoContext';
 import { calcItemLineTotal, downloadCsv, formatCOP, formatDateTimeCO } from '../utils/currency';
+import { bogotaEndOfDayMs, canAccessProAnalytics, formatBogotaDateStr, resolveBogotaPeriodRange, resolvePreviousEquivalentPeriod, type AdvancedPeriodPreset } from '../utils/advancedAnalytics';
 import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
+
+const AdvancedReportsView = lazy(() =>
+  import('./AdvancedReportsView').then((m) => ({ default: m.AdvancedReportsView }))
+);
+
+const SmartAssistantView = lazy(() =>
+  import('./SmartAssistantView').then((m) => ({ default: m.SmartAssistantView }))
+);
 
 const PurchaseLedgerView=lazy(()=>import('./PurchaseLedgerView').then(m=>({default:m.PurchaseLedgerView})));
 
 const ExpenseLedgerView=lazy(()=>import('./ExpenseLedgerView').then(m=>({default:m.ExpenseLedgerView})));
 
 type PeriodPreset = 'day' | 'week' | 'month' | 'custom';
+type ReportSection = 'sales' | 'advanced' | 'assistant' | 'purchases' | 'expenses';
 
-export const ReportsView: React.FC<{
-  onNavigate: (tab: NavTab) => void;
-  onOpenConflicts?: () => void;
-}> = ({ onNavigate, onOpenConflicts }) => {
-  const { orders, products, restaurant, isCloudLinked, isOnline, pullHistoricalOrders,role } =
-    useComandero();
+type ReportsProps = { onNavigate: (tab: NavTab) => void; onOpenConflicts?: () => void };
+export const ReportsView: React.FC<ReportsProps> = (props) => {
+  const { restaurant, firebaseUser } = useComandero();
+  return <ScopedReportsView key={JSON.stringify([firebaseUser?.uid,restaurant.id])} {...props}/>;
+};
+const ScopedReportsView: React.FC<ReportsProps> = ({ onNavigate, onOpenConflicts }) => {
+  const { orders, products, restaurant, firebaseUser, isCloudLinked, isOnline, pullHistoricalOrders, role, entitlement, accountSession } = useComandero();
 
-  const [reportSection,setReportSection]=useState<'sales'|'purchases'|'expenses'>('sales');
+  const [reportSection, setReportSection] = useState<ReportSection>('sales');
   const [preset, setPreset] = useState<PeriodPreset>('day');
   const [customStart, setCustomStart] = useState(() => new Date().toISOString().slice(0, 10));
   const [customEnd, setCustomEnd] = useState(() => new Date().toISOString().slice(0, 10));
+  const [proPreset, setProPreset] = useState<AdvancedPeriodPreset>('last_7_days');
+  const [proCustomStart, setProCustomStart] = useState(() => formatBogotaDateStr(Date.now()));
+  const [proCustomEnd, setProCustomEnd] = useState(() => formatBogotaDateStr(Date.now()));
   const [cloudLoading, setCloudLoading] = useState(false);
-  const [cloudFeedback, setCloudFeedback] = useState('');
-  const [historyCursorMs, setHistoryCursorMs] = useState<number | null>(null);
-  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const historyBusy = useRef(false);
+  const [history, setHistory] = useState<{key:string;cursor:number|null;hasMore:boolean;exhausted:boolean;feedback:string}|null>(null);
+  const [analysisNow,setAnalysisNow] = useState(()=>Date.now());
+  const isAdvanced = reportSection === 'advanced' || reportSection === 'assistant';
+  useEffect(()=>{
+    if(!isAdvanced)return;
+    setAnalysisNow(Date.now());
+    const timer=window.setInterval(()=>setAnalysisNow(Date.now()),60000);
+    return()=>window.clearInterval(timer);
+  },[isAdvanced]);
 
   const { startMs, endMs } = useMemo(() => {
     const now = new Date();
@@ -147,27 +168,54 @@ export const ReportsView: React.FC<{
     );
   };
 
-  const handlePullCloud = async (loadMore = false) => {
+  const basicKey = `basic:${startMs}:${endMs}`;
+  const proRange = useMemo(
+    () => resolveBogotaPeriodRange(proPreset, proCustomStart, proCustomEnd, analysisNow),
+    [proPreset, proCustomStart, proCustomEnd, analysisNow]
+  );
+  const previousRange = resolvePreviousEquivalentPeriod(proRange);
+  // One existing manual query spans both periods. A cursor is never reused for
+  // a different range or account. Full pages do not prove complete sales coverage.
+  const proQueryEnd = bogotaEndOfDayMs(proRange.endDate);
+  const proRangeKey = `pro:${previousRange.startMs}:${proQueryEnd}`;
+  const handlePullCloudRange = async (reqStartMs: number, reqEndMs: number, loadMore: boolean, key: string) => {
+    if (historyBusy.current || !isCloudLinked || !isOnline) return;
+    if (key.startsWith('pro:') && (!canAccessProAnalytics(role,entitlement).allowed || !firebaseUser?.emailVerified || accountSession.mode!=='active')) return;
+    if (loadMore && (!history || history.key !== key || !history.hasMore || history.cursor === null)) return;
+    const cursor = loadMore ? history!.cursor : null;
+    historyBusy.current = true;
     setCloudLoading(true);
-    setCloudFeedback('');
     try {
-      const page = await pullHistoricalOrders(
-        startMs,
-        endMs,
-        loadMore ? historyCursorMs : null
-      );
-      setHistoryHasMore(page.hasMore);
-      setHistoryCursorMs(page.nextCursorMs);
-      setCloudFeedback(
-        page.orders.length > 0
-          ? `Se sincronizaron ${page.orders.length} pedidos históricos${page.hasMore ? ' (hay más páginas disponibles)' : ''}.`
-          : 'No se encontraron pedidos históricos adicionales en este rango.'
-      );
+      const page = await pullHistoricalOrders(reqStartMs, reqEndMs, cursor);
+      const hasMore = page.hasMore && page.nextCursorMs !== null && page.nextCursorMs !== cursor;
+      setHistory({key,cursor:page.nextCursorMs,hasMore,exhausted:!page.hasMore,
+        feedback:page.orders.length>0?`Se sincronizaron ${page.orders.length} pedidos históricos${hasMore?' (hay más páginas disponibles)':''}.`:'No se encontraron pedidos históricos adicionales en esta consulta.'});
     } catch (err) {
-      setCloudFeedback(err instanceof Error ? err.message : 'Error descargando histórico');
+      setHistory(old=>({key,cursor:old?.key===key?old.cursor:null,hasMore:old?.key===key?old.hasMore:false,exhausted:false,feedback:err instanceof Error?err.message:'Error descargando histórico'}));
     } finally {
+      historyBusy.current=false;
       setCloudLoading(false);
     }
+  };
+  const handlePullCloud = async (loadMore = false) => {
+    await handlePullCloudRange(startMs, endMs, loadMore, basicKey);
+  };
+  const historyHasMore=history?.key===basicKey&&history.hasMore;
+  const historyCursorMs=history?.key===basicKey?history.cursor:null;
+  const cloudFeedback=history?.key===basicKey?history.feedback:'';
+  const proSharedProps = {
+    preset: proPreset,
+    onPresetChange: setProPreset,
+    customStart: proCustomStart,
+    onCustomStartChange: setProCustomStart,
+    customEnd: proCustomEnd,
+    onCustomEndChange: setProCustomEnd,
+    nowMs: analysisNow,
+    historyLoadedForRange: history?.key===proRangeKey&&history.exhausted,
+    onPullHistoryForRange: (_sMs:number,_eMs:number,loadMore=false) => handlePullCloudRange(previousRange.startMs,proQueryEnd,loadMore,proRangeKey),
+    historyHasMore: history?.key===proRangeKey&&history.hasMore,
+    cloudLoading,
+    cloudFeedback:history?.key===proRangeKey?history.feedback:'',
   };
 
   return (
@@ -180,8 +228,50 @@ export const ReportsView: React.FC<{
         showKpis={false}
       />
 
-      {role==='admin'&&<div className="no-print flex flex-wrap gap-2">{([['sales','Ventas'],['purchases','Compras y proveedores · Pro'],['expenses','Gastos y rentabilidad · Pro']] as const).map(([id,label])=><button key={id} className={`rounded-xl px-4 py-2 text-sm font-semibold ${reportSection===id?'bg-[#FFD768] text-[#1C1917]':'border border-[#E7DFD1] dark:border-[#35302A]'}`} onClick={()=>setReportSection(id)} aria-pressed={reportSection===id}>{label}</button>)}</div>}
-      {role==='admin'&&reportSection==='purchases'?<Suspense fallback={<p>Cargando compras…</p>}><PurchaseLedgerView/></Suspense>:role==='admin'&&reportSection==='expenses'?<Suspense fallback={<p>Cargando gastos…</p>}><ExpenseLedgerView/></Suspense>:<>
+      {role === 'admin' && (
+        <div className="no-print flex flex-wrap gap-2">
+          {([
+            ['sales', 'Ventas'],
+            ['advanced', 'Análisis avanzado · Pro'],
+            ['assistant', 'Asistente inteligente · Pro'],
+            ['purchases', 'Compras y proveedores · Pro'],
+            ['expenses', 'Gastos y rentabilidad · Pro'],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`rounded-xl px-4 py-2 text-sm font-semibold ${
+                reportSection === id
+                  ? 'bg-[#FFD768] text-[#1C1917]'
+                  : 'border border-[#E7DFD1] dark:border-[#35302A]'
+              }`}
+              onClick={() => setReportSection(id)}
+              aria-pressed={reportSection === id}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {role === 'admin' && reportSection === 'advanced' ? (
+        <Suspense fallback={<p className="text-sm text-[#6E675F]">Cargando análisis avanzado…</p>}>
+          <AdvancedReportsView key={`${firebaseUser?.uid || 'local'}::${restaurant.id}`} {...proSharedProps} />
+        </Suspense>
+      ) : role === 'admin' && reportSection === 'assistant' ? (
+        <Suspense fallback={<p className="text-sm text-[#6E675F]">Cargando asistente inteligente…</p>}>
+          <SmartAssistantView key={`${firebaseUser?.uid || 'local'}::${restaurant.id}`} {...proSharedProps} />
+        </Suspense>
+      ) : role === 'admin' && reportSection === 'purchases' ? (
+        <Suspense fallback={<p>Cargando compras…</p>}>
+          <PurchaseLedgerView />
+        </Suspense>
+      ) : role === 'admin' && reportSection === 'expenses' ? (
+        <Suspense fallback={<p>Cargando gastos…</p>}>
+          <ExpenseLedgerView />
+        </Suspense>
+      ) : (
+        <>
       <div className="flex flex-wrap items-center justify-end gap-2 no-print">
         {isCloudLinked && isOnline && (
           <>
@@ -403,7 +493,8 @@ export const ReportsView: React.FC<{
         </div>
       </div>
 
-      </>}
+      </>
+      )}
     </div>
   );
 };
