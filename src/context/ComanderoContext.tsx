@@ -1,3 +1,4 @@
+import {normalizeQrThumbnailJpeg} from '../utils/qrThumbnail';
 import {authorizeCheckoutAttempt,submitCheckoutSettlement,inspectCheckoutRecovery,releaseCheckoutRecovery,submitCheckoutRecovery,fetchOwnerRecoverySnapshots,matchesCheckoutRecovery,type CheckoutRecoveryInspection,type CheckoutClaim} from '../services/checkoutClaimClient';
 import {clearPurchaseOperation,type PurchaseJournalDb} from '../db/purchaseJournal';
 import { canKeepAppliedMenuOffer,promotionalPaymentTotals,canApplyPromotionAtCheckout,canRequestOrderOfferChange,type OrderOfferQuote } from '../utils/menuOffers';
@@ -1606,6 +1607,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         price: Math.max(0, Math.min(100_000_000, roundCOP(product.price))),
         imageUrl: cleanImageUrl,
         localImageDataUrl: cleanLocalImg,
+        qrThumbnailJpeg: normalizeQrThumbnailJpeg(product.qrThumbnailJpeg),
         deleted: false,
         version: (existing?.version || 0) + 1,
         updatedAtMs: Date.now(),
