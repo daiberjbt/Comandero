@@ -1,6 +1,6 @@
 import React,{useEffect,useState} from 'react';
 import { LEGAL_DOCUMENTS,LEGAL_VERSION,type LegalDoc } from '../config/legalDocuments';
-type Profile={name:string;id:string;address:string;email:string;phone:string};
+type Profile={name:string;phone:string};
 type Props={account?:{email:string;restaurantId:string;getToken:()=>Promise<string>}};
 export function LegalFooter({account}:Props){
  const [doc,setDoc]=useState<LegalDoc|'request'|null>(null);
@@ -37,7 +37,7 @@ export function LegalFooter({account}:Props){
  {message&&<p role="alert" className="text-red-600 dark:text-red-300">{message}</p>}
  <button disabled={busy} type="submit" className="rounded-xl bg-[#FFD768] px-4 py-3 font-bold text-[#1C1917] disabled:opacity-50">{busy?'Enviando…':'Enviar solicitud'}</button>
  </form>:<p className="text-sm">Inicia sesión con tu cuenta para registrar una solicitud y obtener un radicado. Si no puedes acceder, utiliza el canal de contacto indicado abajo cuando esté disponible.</p>}
- <div className="border-t pt-3 text-xs space-y-1"><h3 className="font-bold">Responsable y contacto</h3>{profile?.name&&<p>{profile.name}</p>}{profile?.id&&<p>Identificación: {profile.id}</p>}{profile?.address&&<p>{profile.address}</p>}{profile?.phone&&<p>{profile.phone}</p>}{profile?.email&&<a className="underline break-all" href={'mailto:'+profile.email}>{profile.email}</a>}{(!profile?.name||!profile?.id||!profile?.address||!profile?.email||!profile?.phone)&&<p>Información legal de contacto pendiente de completar por el titular de Comandero.</p>}<p><a className="underline" href="https://www.sic.gov.co/" target="_blank" rel="noopener noreferrer">Superintendencia de Industria y Comercio</a></p></div>
+ <div className="border-t pt-3 text-xs space-y-1"><h3 className="font-bold">Responsable y contacto</h3><p>Comandero</p>{profile?.phone&&<p>{profile.phone}</p>}{!profile?.phone&&<p>Usa el formulario de solicitudes y atención.</p>}<p><a className="underline" href="https://www.sic.gov.co/" target="_blank" rel="noopener noreferrer">Superintendencia de Industria y Comercio</a></p></div>
  </section></div>}
  </footer>;
 }

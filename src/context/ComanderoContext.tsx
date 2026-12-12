@@ -3604,6 +3604,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       endMs: number,
       cursorOpenedAtMs?: number | null
     ): Promise<HistoricalOrdersPageResult> => {
+      if (!['admin','cajero'].includes(role)) throw new Error('No tienes permiso para consultar el historial financiero.');
       if (!isCloudLinked || !isOnline) {
         return { orders: [], hasMore: false, nextCursorMs: null };
       }
@@ -3619,7 +3620,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       return page;
     },
-    [isCloudLinked, isOnline, restaurant.id, applyLocalDelta]
+    [isCloudLinked, isOnline, restaurant.id, applyLocalDelta, role]
   );
 
   const resolveConflict = useCallback(
@@ -3794,7 +3795,10 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (canDismissOnboarding) { setNeedsOnboarding(false); setCanDismissOnboarding(false); }
   }, [canDismissOnboarding]);
 
-  const exportBackup = useCallback(async () => exportFullBackupJson(restaurant.id), [restaurant.id]);
+  const exportBackup = useCallback(async () => {
+    if (!canRoleImportBackup(role)) throw new Error('Solo un administrador puede descargar respaldos.');
+    return exportFullBackupJson(restaurant.id);
+  }, [restaurant.id, role]);
 
   const importBackup = useCallback(
     async (jsonString: string) => {

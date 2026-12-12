@@ -7,6 +7,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -865,8 +866,8 @@ export async function createCloudRestaurantAndMigrate(params: {
 
 async function ensureMembershipQuota(restaurantId:string,inviteCode?:string) {
   const ref=doc(db,'restaurants',restaurantId,'teamPolicy','quota');
-  const snap=await getDoc(ref);
-  if(snap.exists())return ref;
+  // Invited users must not read quota metadata before joining; the authenticated endpoint validates the invitation and initializes quota if needed.
+  if(!inviteCode){const snap=await getDoc(ref);if(snap.exists())return ref;}
   const token=await auth.currentUser?.getIdToken();
   if(!token)throw new Error('Inicia sesión para gestionar el equipo.');
   const response=await fetch('/api/licensing/members/init-quota',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({restaurantId,inviteCode})});
@@ -1010,14 +1011,11 @@ export async function acceptCloudInvitation(params: {
   try {
     await runTransaction(db,async tx=>{
       const previous=await tx.get(memberRef);
-      const quota=await tx.get(quotaRef);
       const invitation=await tx.get(invRef);
       if(previous.exists()&&previous.data().status==='active')throw new Error('Ya perteneces a este restaurante. Usa Buscar mi negocio.');
       if(!invitation.exists()||invitation.data().status!=='pending')throw new Error('La invitación ya no está disponible.');
-      const count=Number(quota.data()?.count);
-      if(!Number.isInteger(count)||count<1)throw new Error('No pudimos verificar los cupos.');
-      if(count>=5)throw new Error('El restaurante alcanzó el límite de 5 cuentas activas. Solicita liberar un cupo.');
-      tx.update(quotaRef,{count:count+1,changedUid:params.uid});
+      // Rules atomically enforce the membership cap, matching member and delta without exposing prior quota contents.
+      tx.update(quotaRef,{count:increment(1),changedUid:params.uid});
       tx.set(memberRef,{
         uid:params.uid,restaurantId:cleanRestId,displayName:(params.displayName||'Empleado').slice(0,100),
         role,status:'active',inviteCode:cleanCode,createdAt:previous.exists()?previous.data().createdAt:serverTimestamp(),updatedAt:serverTimestamp(),
@@ -1028,7 +1026,7 @@ export async function acceptCloudInvitation(params: {
     recordWriteExecuted(4);
   } catch (err) {
     if (isPermissionDeniedError(err)) {
-      throw new Error('No fue posible aceptar esta invitación (puede haber vencido o haber sido revocada).');
+      throw new Error('No fue posible aceptar la invitación. Puede haber vencido, haber sido revocada o no quedar cupos disponibles.');
     }
     handleFirestoreError(err, OperationType.WRITE, `restaurants/${cleanRestId}/members/${params.uid}`);
   }

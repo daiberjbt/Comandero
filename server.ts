@@ -1086,7 +1086,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
 
   // Legal contact information is intentionally public; configure only business contact details.
   routeGet('/api/legal/profile',safe((_req,res)=>{
-    res.json({name:process.env.LEGAL_PROVIDER_NAME||'',id:process.env.LEGAL_PROVIDER_ID||'',address:process.env.LEGAL_PROVIDER_ADDRESS||'',email:process.env.LEGAL_CONTACT_EMAIL||'',phone:process.env.LEGAL_CONTACT_PHONE||''});
+    res.json({name:'Comandero',id:'',address:'',email:'',phone:process.env.LEGAL_CONTACT_PHONE||''});
   }));
   const legalLimiter=createSlidingWindowRateLimiter(5,15*60*1000);
   routePost('/api/legal/requests',safe(async(req,res)=>{
@@ -1767,7 +1767,10 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const headers={Authorization:'Bearer '+token,'Content-Type':'application/json'};
     const quota=tenant+'/teamPolicy/quota';
     const existing=await fetch(quota,{headers,signal:AbortSignal.timeout(15000)});
-    if(existing.ok){res.json({ok:true});return;}
+    if(existing.ok){
+      if(!manager){const count=Number((await existing.json()).fields?.count?.integerValue);if(!Number.isInteger(count)||count<1)throw new CommercialUnavailable();if(count>=5){res.status(409).json({ok:false,error:'El restaurante no tiene cupos disponibles. Solicita liberar un cupo.'});return;}}
+      res.json({ok:true});return;
+    }
     if(existing.status!==404)throw new CommercialUnavailable();
     // Rules prevent any activation or revocation until this document exists.
     // A create-only precondition protects concurrent migration requests.
