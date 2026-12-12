@@ -500,12 +500,16 @@ export const RemoveAdsModal: React.FC<RemoveAdsModalProps> = ({
 interface BackupConfirmModalProps {
   open: boolean;
   busy?:boolean;
+  encrypted?:boolean;
+  password?:string;
+  error?:string;
+  onPasswordChange?:(value:string)=>void;
   onCancel: () => void;
   onConfirm: () => void;
 }
 
 export const BackupConfirmModal: React.FC<BackupConfirmModalProps> = ({
-  open,busy=false,
+  open,busy=false,encrypted=false,password='',error='',onPasswordChange,
   onCancel,
   onConfirm,
 }) => {
@@ -536,6 +540,8 @@ export const BackupConfirmModal: React.FC<BackupConfirmModalProps> = ({
         <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
           Se recuperarán la configuración, las mesas y los platos activos del respaldo, sin eliminar registros nuevos ni alterar pedidos activos. Los pedidos históricos y cierres faltantes se recuperan localmente, sin duplicarlos ni reenviar sus pagos a la nube.
         </p>
+        {encrypted?<label className="block text-xs font-semibold">Contraseña del respaldo<input type="password" autoComplete="off" value={password} maxLength={256} disabled={busy} onChange={e=>onPasswordChange?.(e.target.value)} className="block w-full mt-1 p-2.5 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] bg-transparent"/></label>:<p className="text-xs text-amber-800 dark:text-amber-300">Este es un respaldo anterior sin cifrar. Guárdalo en un lugar seguro.</p>}
+        {error&&<p role="alert" className="text-xs text-red-700 dark:text-red-300">{error}</p>}
         <div className="flex gap-2 justify-end">
           <button
             onClick={onCancel}
@@ -546,7 +552,7 @@ export const BackupConfirmModal: React.FC<BackupConfirmModalProps> = ({
           </button>
           <button
             onClick={onConfirm}
-            disabled={busy}
+            disabled={busy||(encrypted&&password.length<12)}
             className="px-4 py-2 rounded-xl bg-[#F5B82E] text-[#1E1B18] text-xs font-semibold disabled:opacity-50"
           >
             {busy?'Restaurando…':'Restaurar respaldo'}

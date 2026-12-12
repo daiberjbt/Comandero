@@ -22,7 +22,7 @@ import { SettingsIllustration } from './settings/SettingsIllustration';
 import { SETTINGS_SECTIONS, type SettingsSectionId } from './settings/settingsSections';
 
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
-import { MAX_BACKUP_BYTES } from '../utils/backupSanitizer';
+import { encryptBackup, decryptBackup, isEncryptedBackup, MAX_BACKUP_FILE_BYTES } from '../utils/backupCrypto';
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 async function compressLogoToDataUrl(file: File): Promise<string> {
@@ -105,6 +105,12 @@ export const SettingsView: React.FC<{
   const [newMethodName, setNewMethodName] = useState('');
 
   const [pendingImportJson, setPendingImportJson] = useState<string | null>(null);
+  const [encryptedImport,setEncryptedImport]=useState(false);
+  const [importPassword,setImportPassword]=useState('');
+  const [importError,setImportError]=useState('');
+  const [backupPassword,setBackupPassword]=useState('');
+  const [backupPasswordConfirm,setBackupPasswordConfirm]=useState('');
+  const [exportingBackup,setExportingBackup]=useState(false);
   const [restoringBackup,setRestoringBackup]=useState(false);
   const [backupFeedback, setBackupFeedback] = useState('');
 
@@ -147,7 +153,7 @@ export const SettingsView: React.FC<{
     }
   }, [isCloudLinked, role, isOnline]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const showSection = (id: SettingsSectionId) => (id!=='plan_publicidad'||isOwner) && (id!=='dispositivos_equipo'||role==='admin') && (activeSection === 'all' || activeSection === id);
+  const showSection = (id: SettingsSectionId) => (id!=='plan_publicidad'||isOwner) && (!['dispositivos_equipo','copias_seguridad'].includes(id)||role==='admin') && (activeSection === 'all' || activeSection === id);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -172,31 +178,36 @@ export const SettingsView: React.FC<{
   };
 
   const handleExportBackup = async () => {
+    if(role!=='admin'||exportingBackup)return;
+    if(backupPassword.length<12||backupPassword.length>256||backupPassword!==backupPasswordConfirm){setBackupFeedback('Escribe y confirma una contraseña de 12 a 256 caracteres.');return;}
+    setExportingBackup(true);
     let json:string;
-    try{json=await exportBackup();}catch(err){setBackupFeedback(friendlyError(err,'No se pudo descargar el respaldo.'));return;}
+    try{json=await encryptBackup(await exportBackup(),backupPassword);}catch(err){setBackupFeedback(friendlyError(err,'No se pudo cifrar el respaldo.'));return;}finally{setExportingBackup(false);setBackupPassword('');setBackupPasswordConfirm('');}
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `respaldo_comandero_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `respaldo_comandero_protegido_${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+    setBackupFeedback('Respaldo cifrado descargado. Conserva la contraseña en un lugar seguro.');
   };
 
   const handleConfirmImport = async () => {
-    if (!pendingImportJson||restoringBackup) return;
-    setRestoringBackup(true);
+    if (!pendingImportJson||restoringBackup||role!=='admin') return;
+    setRestoringBackup(true);setImportError('');
     try {
-      const summary = await importBackup(pendingImportJson);
+      const plaintext=encryptedImport?await decryptBackup(pendingImportJson,importPassword):pendingImportJson;
+      const summary = await importBackup(plaintext);
       setBackupFeedback(
         `Respaldo restaurado: ${summary.tables} mesas, ${summary.products} productos activos, ${summary.orders} pedidos históricos y ${summary.cashSessions} cierres recuperados localmente.${isCloudLinked?' La carta y el plano se sincronizarán con la nube.':''}`
       );
-      setPendingImportJson(null);
+      setPendingImportJson(null);setImportPassword('');setEncryptedImport(false);
     } catch (err) {
-      setBackupFeedback(friendlyError(err, 'No pudimos restaurar el respaldo. Verifica que el archivo sea válido.'));
-      setPendingImportJson(null);
+      setImportError(friendlyError(err, 'No pudimos restaurar el respaldo. Verifica el archivo y la contraseña.'));
+      setImportPassword('');
     }finally{setRestoringBackup(false);}
   };
 
@@ -320,7 +331,7 @@ export const SettingsView: React.FC<{
         >
           Todas
         </button>
-        {SETTINGS_SECTIONS.filter(sec => (sec.id!=='plan_publicidad'||isOwner)&&(sec.id!=='dispositivos_equipo'||role==='admin')).map((sec) => (
+        {SETTINGS_SECTIONS.filter(sec => (sec.id!=='plan_publicidad'||isOwner)&&(!['dispositivos_equipo','copias_seguridad'].includes(sec.id)||role==='admin')).map((sec) => (
           <button
             key={sec.id}
             type="button"
@@ -348,7 +359,7 @@ export const SettingsView: React.FC<{
           {id:'pagos_comprobantes',title:'Pagos y comprobantes',description:'Impuestos e impresión',art:'payments'},
           {id:'copias_seguridad',title:'Copias de seguridad',description:'Protege tus datos',art:'backup'},
           {id:'ayuda',title:'Ayuda',description:'Manual interactivo de Comandero',art:'help'},
-        ] as const).filter(item=>(item.id!=='plan_publicidad'||isOwner)&&(item.id!=='dispositivos_equipo'||role==='admin')).map(item=>(
+        ] as const).filter(item=>(item.id!=='plan_publicidad'||isOwner)&&(!['dispositivos_equipo','copias_seguridad'].includes(item.id)||role==='admin')).map(item=>(
           <button key={item.id} type="button" onClick={()=>setActiveSection(item.id)} className="comandero-setting-card text-left rounded-2xl border border-[#E7DFD1] dark:border-[#35302A] bg-white dark:bg-[#201D1A] p-3 sm:p-4">
             <SettingsIllustration kind={item.art}/>
             <span className="block font-bold text-sm mt-2">{item.title} <span aria-hidden="true" className="float-right text-amber-700 dark:text-amber-300">›</span></span>
@@ -781,18 +792,21 @@ export const SettingsView: React.FC<{
           <div>
             <h2 className="text-base font-bold comandero-section-heading"><BrandIcon kind="backup" active/>Copias de seguridad</h2>
             <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
-              Descarga o restaura tus mesas, carta e historial con protección contra duplicados.
+              Descarga un respaldo protegido con contraseña o restaura uno existente, sin duplicar registros. Conserva tu contraseña: Comandero no puede recuperarla.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-col gap-2 w-full sm:max-w-xs">
+            <label className="text-xs font-semibold">Contraseña del nuevo respaldo<input type="password" autoComplete="new-password" minLength={12} maxLength={256} value={backupPassword} onChange={e=>setBackupPassword(e.target.value)} disabled={exportingBackup} className="block w-full mt-1 p-2.5 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] bg-transparent" placeholder="Mínimo 12 caracteres"/></label>
+            <label className="text-xs font-semibold">Confirmar contraseña<input type="password" autoComplete="new-password" maxLength={256} value={backupPasswordConfirm} onChange={e=>setBackupPasswordConfirm(e.target.value)} disabled={exportingBackup} className="block w-full mt-1 p-2.5 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] bg-transparent"/></label>
             <button
               type="button"
+              disabled={exportingBackup}
               onClick={handleExportBackup}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#FAF7F2] dark:bg-[#292521] border border-[#E7DFD1] dark:border-[#35302A] text-xs font-semibold"
             >
               <Download className="w-4 h-4" />
-              <span>Descargar archivo de respaldo</span>
+              <span>{exportingBackup?'Cifrando…':'Descargar respaldo protegido'}</span>
             </button>
 
             {role === 'admin' && (
@@ -806,13 +820,13 @@ export const SettingsView: React.FC<{
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     if (!file) return;
-                    if (file.size > MAX_BACKUP_BYTES) {
-                      setBackupFeedback('El archivo de respaldo supera el límite máximo de 25 MB.');
+                    if (file.size > MAX_BACKUP_FILE_BYTES) {
+                      setBackupFeedback('El archivo de respaldo supera el límite permitido.');
                       e.target.value = '';
                       return;
                     }
                     const reader = new FileReader();
-                    reader.onload = () => setPendingImportJson(String(reader.result || ''));
+                    reader.onload = () => {try{const json=String(reader.result||'');setEncryptedImport(isEncryptedBackup(json));setImportPassword('');setImportError('');setPendingImportJson(json);}catch{setBackupFeedback('El archivo de respaldo no es válido.');}};
                     reader.onerror=()=>setBackupFeedback('No se pudo leer el archivo de respaldo. Inténtalo nuevamente.');
                     reader.readAsText(file);
                     e.target.value = '';
@@ -1105,7 +1119,11 @@ export const SettingsView: React.FC<{
       <BackupConfirmModal
         open={Boolean(pendingImportJson)}
         busy={restoringBackup}
-        onCancel={() => {if(!restoringBackup)setPendingImportJson(null);}}
+        encrypted={encryptedImport}
+        password={importPassword}
+        error={importError}
+        onPasswordChange={setImportPassword}
+        onCancel={() => {if(!restoringBackup){setPendingImportJson(null);setImportPassword('');setImportError('');setEncryptedImport(false);}}}
         onConfirm={handleConfirmImport}
       />
 

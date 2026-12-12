@@ -15,6 +15,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   query,
   runTransaction,
   serverTimestamp,
@@ -667,7 +668,8 @@ test('DD-12 & REQ-07/08: Invitaciones de un solo uso con vencimiento y revocaciÃ
 
   // Valid pending invitation atomic accept with matching role succeeds ONCE
   const okBatch = writeBatch(joinerDb);
-  okBatch.update(doc(joinerDb,'restaurants','rest_1','teamPolicy','quota'),{count:5,changedUid:'u_new_waiter'});
+  await assertFails(getDoc(doc(joinerDb,'restaurants','rest_1','teamPolicy','quota')));
+  okBatch.update(doc(joinerDb,'restaurants','rest_1','teamPolicy','quota'),{count:increment(1),changedUid:'u_new_waiter'});
   okBatch.set(doc(joinerDb, 'restaurants', 'rest_1', 'members', 'u_new_waiter'), {
     uid: 'u_new_waiter',
     restaurantId: 'rest_1',
@@ -1080,4 +1082,22 @@ test('QR thumbnails: bounded product field, admin Pro only; originals and arbitr
  await assertFails(updateDoc(doc(admin,...path),{qrThumbnailJpeg:'/9j/'+'A'.repeat(12000),version:3,updatedAt:serverTimestamp()}));
  await assertFails(updateDoc(doc(admin,...path),{localImageDataUrl:'data:image/jpeg;base64,'+jpeg,version:3,updatedAt:serverTimestamp()}));
  await assertSucceeds(updateDoc(doc(admin,...path),{qrThumbnailJpeg:null,version:3,updatedAt:serverTimestamp()}));
+});
+
+test('privacy: only managers read quota, operational staff can query only active order states', {skip:SKIP_MSG}, async()=>{
+ const admin=verifiedCtx('u_admin').firestore(),cashier=verifiedCtx('u_cashier').firestore(),waiter=verifiedCtx('u_waiter').firestore(),kitchen=verifiedCtx('u_kitchen').firestore(),other=verifiedCtx('u_r2_admin').firestore();
+ const quota=db=>doc(db,'restaurants','rest_1','teamPolicy','quota');
+ await assertSucceeds(getDoc(quota(admin)));
+ for(const db of [cashier,waiter,kitchen,other])await assertFails(getDoc(quota(db)));
+ const orders=db=>collection(db,'restaurants','rest_1','orders');
+ const tenant=where('restaurantId','==','rest_1');
+ await assertSucceeds(getDocs(query(orders(admin),tenant)));
+ await assertSucceeds(getDocs(query(orders(cashier),tenant)));
+ for(const db of [waiter,kitchen]){
+  await assertFails(getDocs(query(orders(db),tenant)));
+  await assertFails(getDocs(query(orders(db),tenant,where('status','==','paid'))));
+ }
+ await assertSucceeds(getDocs(query(orders(waiter),tenant,where('status','in',['open','pending','preparing','ready','delivered']))));
+ await assertSucceeds(getDocs(query(orders(kitchen),tenant,where('status','in',['pending','preparing','ready']))));
+ await assertFails(getDocs(query(orders(kitchen),tenant,where('status','==','open'))));
 });

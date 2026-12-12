@@ -12,6 +12,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan tracked files and Git history for private credentials
+        run: python3 scripts/security_scan.py --history
       - uses: oven-sh/setup-bun@v2
       - uses: actions/setup-node@v4
         with:
@@ -21,6 +26,8 @@ jobs:
       - run: bun run lint:rules
       - run: bun run test
       - run: bun run build
+      - name: Scan public production assets
+        run: python3 scripts/security_scan.py --dist
       - uses: actions/upload-artifact@v4
         with:
           name: production-build

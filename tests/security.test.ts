@@ -486,6 +486,7 @@ test('request limiter is bounded and does not evict active quotas',()=>{
 test('security headers protect valid responses and 404 pages; malformed bodies are client errors',async()=>{
  const response=await fetch(srv.baseUrl+'/api/legal/profile');
  assert.equal(response.status,200);
+ const profile=await response.json();assert.equal(profile.name,'Comandero');assert.equal(profile.id,'');assert.equal(profile.address,'');assert.equal(profile.email,'');
  assert.equal(response.headers.get('x-frame-options'),'DENY');
  assert.match(response.headers.get('content-security-policy')||'',/frame-ancestors/);
  const missing=await fetch(srv.baseUrl+'/missing');

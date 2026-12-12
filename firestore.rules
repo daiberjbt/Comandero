@@ -585,8 +585,8 @@ service cloud.firestore {
       allow delete: if false;
 
       match /teamPolicy/{policyId} {
-        // Count-only projection. Only the trusted backend may initialize it from existing memberships.
-        allow get: if policyId == 'quota' && isEmailVerified();
+        // Quota contains membership metadata; only team managers may read it. Invite acceptance uses an atomic increment without reading this document.
+        allow get: if policyId == 'quota' && canManageTeam(restaurantId);
         allow update: if policyId == 'quota' && validMemberQuotaUpdate(restaurantId);
         allow get: if policyId == 'delegate' && isActiveMember(restaurantId);
         allow create, update: if policyId == 'delegate' && isRestaurantOwner(restaurantId) &&
@@ -848,8 +848,13 @@ service cloud.firestore {
       }
 
       match /orders/{orderId} {
+        // Direct reconciliation reads remain compatible with the existing offline outbox.
+        // Restrict collection queries to the role's operational scope; history is financial staff only.
         allow get: if isEmailVerified() && isValidId(restaurantId) && isValidId(orderId) && isOperationalStaff(restaurantId);
-        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId && isOperationalStaff(restaurantId);
+        allow list: if isEmailVerified() && resource.data.restaurantId == restaurantId &&
+          (isCashierOrAdmin(restaurantId) ||
+           (isWaiterOnly(restaurantId) && resource.data.status in ['open','pending','preparing','ready','delivered']) ||
+           (isKitchenOnly(restaurantId) && resource.data.status in ['pending','preparing','ready']));
         function canCreateOperationalOrder(data) {
           let member = memberDoc(restaurantId).data;
           return member.status == 'active' &&
