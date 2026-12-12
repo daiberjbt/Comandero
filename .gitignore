@@ -9,3 +9,13 @@ coverage/
 .data/
 
 dev-dist/
+
+# Never track production credentials or customer exports.
+*.pem
+*.key
+**/service-account*.json
+**/gha-creds-*.json
+**/signing-keys.json
+**/licensing-store.json
+**/entitlements.json
+respaldo_comandero_*.json
