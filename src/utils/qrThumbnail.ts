@@ -1,6 +1,6 @@
 // A bounded, deliberately published JPEG thumbnail. Full local images remain excluded from sync.
-export const MAX_QR_THUMBNAIL_CHARS = 12000;
-export const MAX_QR_THUMBNAIL_DIMENSION = 320;
+export const MAX_QR_THUMBNAIL_CHARS = 48000;
+export const MAX_QR_THUMBNAIL_DIMENSION = 640;
 const prefix = 'data:image/jpeg;base64,';
 export function isQrThumbnailJpeg(value: unknown): value is string {
  if(typeof value!=='string'||value.length<32||value.length>MAX_QR_THUMBNAIL_CHARS||value.length%4!==0||!/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(value))return false;
@@ -39,11 +39,11 @@ export async function makeQrThumbnail(dataUrl:string):Promise<string>{
  const image=await new Promise<HTMLImageElement>((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>reject(new Error('No se pudo preparar la foto.'));img.src=dataUrl;});
  if(!image.naturalWidth||!image.naturalHeight)throw new Error('Foto sin dimensiones.');
  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');if(!ctx)throw new Error('No se pudo preparar la foto.');
- for(const dim of [280,240,200,160,120,96]){
+ for(const dim of [640,560,480,400,320]){
   const scale=Math.min(1,dim/Math.max(image.naturalWidth,image.naturalHeight));
   canvas.width=Math.max(1,Math.round(image.naturalWidth*scale));canvas.height=Math.max(1,Math.round(image.naturalHeight*scale));
   ctx.fillStyle='#ffffff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);
-  for(const quality of [0.72,0.58,0.45,0.32]){
+  for(const quality of [0.88,0.84,0.80,0.76]){
    const url=canvas.toDataURL('image/jpeg',quality);const encoded=url.startsWith(prefix)?url.slice(prefix.length):'';
    if(isQrThumbnailJpeg(encoded))return encoded;
   }
