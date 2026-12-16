@@ -2216,7 +2216,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       quantity?: unknown;
     };
 
-    const planTier = body?.planTier === 'local_ad_free' ? 'local_ad_free' : 'pro';
+    const planTier = body?.planTier === 'basic' ? 'basic' : body?.planTier === 'local_ad_free' ? 'local_ad_free' : 'pro';
     const cycle = (['monthly', 'quarterly', 'semiannual', 'annual', 'promo', 'permanent'].includes(
       String(body?.cycle)
     )
