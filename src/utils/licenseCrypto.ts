@@ -55,6 +55,7 @@ export function parseSignedEntitlementToken(token: string): {
       typeof parsed.adFreePermanent !== 'boolean' ||
       typeof parsed.proActive !== 'boolean' ||
       typeof parsed.maxDevices !== 'number' ||
+      (parsed.basicExpiresAtMs !== undefined && parsed.basicExpiresAtMs !== null && (typeof parsed.basicExpiresAtMs !== 'number' || !Number.isFinite(parsed.basicExpiresAtMs))) ||
       typeof parsed.gracePeriodMs !== 'number' ||
       typeof parsed.offlineCheckMaxMs !== 'number' ||
       typeof parsed.issuedAtMs !== 'number' ||
