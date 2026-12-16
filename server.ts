@@ -2310,12 +2310,15 @@ export function createServerApp(options?: ServerAppOptions): Express {
       res.status(400).json({ ok: false, error: 'Datos de cliente o acción inválidos.' }); return;
     }
     const nowMs = Date.now();
-    const out = await mutateCommercial({ restaurantId }, ({ store }, save) => {
+    const currentState = await readCommercial({ restaurantId });
+    const currentBilling = currentState.store.restaurants[restaurantId];
+    if (!currentBilling) { res.status(404).json({ ok: false, error: 'No se encontró el cliente en el registro comercial.' }); return; }
+    const ownerUid = currentBilling.ownerUid || (restaurantId.startsWith('acct_') ? restaurantId.slice(5) : '');
+    if (!ID_PATTERN.test(ownerUid)) { res.status(400).json({ ok: false, error: 'No se pudo identificar de forma segura al propietario. No se realizaron cambios.' }); return; }
+    const accountId = 'acct_' + ownerUid;
+    const out = await mutateCommercial({ restaurantId, accountId }, ({ store }, save) => {
       const billing = store.restaurants[restaurantId];
       if (!billing) return { ok: false as const, error: 'No se encontró el cliente en el registro comercial.' };
-      const ownerUid = billing.ownerUid || (restaurantId.startsWith('acct_') ? restaurantId.slice(5) : '');
-      if (!ID_PATTERN.test(ownerUid)) return { ok: false as const, error: 'No se pudo identificar de forma segura al propietario. No se realizaron cambios.' };
-      const accountId = 'acct_' + ownerUid;
       const target = action === 'restore' || action === 'reactivate' ? 'active' : action === 'delete' ? 'deleted' : 'revoked';
       const current = billing.accountStatus || 'active';
       if (target === 'active' && current === 'active') return { ok: false as const, error: 'El cliente ya está activo.' };
