@@ -767,7 +767,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const rest=store.restaurants[restId]??(await readCommercial({restaurantId:restId})).store.restaurants[restId];
       const membership=await fetchMembershipFn(restId,uid,ctx.idToken);
       if(!membership||membership.status!=='active'){res.json({ok:true,current:false,code:'member_revoked'});return;}
-      if(rest?.ownerUid!==uid&&!hasLivePro(rest,Date.now())){res.json({ok:true,current:false,code:'subscription_suspended'});return;}
+      if((rest?.ownerUid===uid&&!hasLivePaidPlan(rest,Date.now()))||(rest?.ownerUid!==uid&&!hasLivePro(rest,Date.now()))){res.json({ok:true,current:false,code:'subscription_suspended'});return;}
     }
     const current=Boolean(session&&session.uid===uid&&session.deviceId===deviceId&&session.generation===generation&&session.authTimeSec===ctx.user.authTimeSec);
     res.json({ok:true,current});
