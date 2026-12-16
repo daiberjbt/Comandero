@@ -535,6 +535,8 @@ export function generateBatchLicenseCodes(params: {
   const durationDays =
     params.planTier === 'local_ad_free'
       ? null
+      : params.planTier === 'basic'
+      ? defaultDays
       : typeof params.durationDays === 'number'
       ? Math.max(1, Math.min(3650, Math.round(params.durationDays)))
       : defaultDays;
