@@ -75,7 +75,7 @@ export const PlatformAdminView: React.FC<{
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
 
   // Code generation form
-  const [genPlanTier, setGenPlanTier] = useState<'pro' | 'local_ad_free'>('pro');
+  const [genPlanTier, setGenPlanTier] = useState<'basic' | 'pro' | 'local_ad_free'>('pro');
   const [genCycle, setGenCycle] = useState<LicenseCycle>('monthly');
   const [genDurationDays, setGenDurationDays] = useState('');
   const [genGrantAdFree, setGenGrantAdFree] = useState(false);
@@ -191,9 +191,9 @@ export const PlatformAdminView: React.FC<{
         },
         body: JSON.stringify({
           planTier: genPlanTier,
-          cycle: genPlanTier === 'local_ad_free' ? 'permanent' : genCycle,
+          cycle: genPlanTier === 'local_ad_free' ? 'permanent' : genPlanTier === 'basic' ? 'monthly' : genCycle,
           ...(genDurationDays ? { durationDays: Number(genDurationDays) } : {}),
-          grantAdFreePermanent: genPlanTier === 'local_ad_free' || genGrantAdFree,
+          grantAdFreePermanent: genPlanTier === 'local_ad_free' || (genPlanTier !== 'basic' && genGrantAdFree),
           ...(genMaxDevices ? { maxDevices: Number(genMaxDevices) } : {}),
           targetRestaurantId: genTargetRest.trim() || '*',
           activationExpiryDays: genExpiryDays ? Number(genExpiryDays) : null,
@@ -428,6 +428,8 @@ export const PlatformAdminView: React.FC<{
                             ? 'bg-[#DCEAD8] text-[#166534]'
                             : rest.effectiveTier === 'local_ad_free'
                             ? 'bg-[#FFFBEB] text-[#92400E]'
+                            : rest.effectiveTier === 'basic'
+                            ? 'bg-[#E7DEFA] text-[#312847]'
                             : 'bg-[#F3EDE2] text-[#575049]'
                         }`}
                       >
@@ -435,7 +437,9 @@ export const PlatformAdminView: React.FC<{
                           ? 'Plan Pro'
                           : rest.effectiveTier === 'local_ad_free'
                           ? 'Local Sin Anuncios'
-                          : 'Gratuito'}
+                          : rest.effectiveTier === 'basic'
+                          ? 'Plan Básico'
+                          : 'Legado sin licencia'}
                       </span>
                       {rest.adFreePermanent && (
                         <span className="px-2 py-0.5 rounded-lg bg-[#EBF7EE] text-[#166534] font-semibold">
@@ -568,9 +572,10 @@ export const PlatformAdminView: React.FC<{
               <label className="font-semibold block mb-1">Modalidad</label>
               <select
                 value={genPlanTier}
-                onChange={(e) => setGenPlanTier(e.target.value as 'pro' | 'local_ad_free')}
+                onChange={(e) => setGenPlanTier(e.target.value as 'basic' | 'pro' | 'local_ad_free')}
                 className="w-full px-3 py-2 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]"
               >
+                <option value="basic">Plan Básico (mensual · 1 dispositivo)</option>
                 <option value="pro">Plan Pro (sincronización + hasta 5 dispositivos)</option>
                 <option value="local_ad_free">Plan Local Sin Anuncios (pago único)</option>
               </select>
@@ -739,7 +744,7 @@ export const PlatformAdminView: React.FC<{
                       <div className="flex flex-wrap items-center gap-2">
                         <code className="font-mono font-bold">{c.codePreview}</code>
                         <span className="px-2 py-0.5 rounded bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E7DFD1] dark:border-[#35302A] font-semibold">
-                          {c.planTier === 'local_ad_free' ? 'Local Sin Anuncios' : `Pro · ${c.cycle}`}
+                          {c.planTier === 'local_ad_free' ? 'Local Sin Anuncios' : c.planTier === 'basic' ? `Básico · ${c.cycle}` : `Pro · ${c.cycle}`}
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded font-semibold ${
@@ -797,6 +802,21 @@ export const PlatformAdminView: React.FC<{
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div>
+              <label className="font-semibold block mb-1">Plan Básico Mensual (COP)</label>
+              <input
+                type="number"
+                min={0}
+                value={cfgDraft.basicPlan.monthlyPriceCop}
+                onChange={(e) => setCfgDraft({
+                  ...cfgDraft,
+                  basicPlan: { ...cfgDraft.basicPlan, monthlyPriceCop: Number(e.target.value) },
+                })}
+                className="w-full px-3 py-2 rounded-xl border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#161412]"
+              />
+              <p className="mt-1 text-[10px] text-[#6E675F]">1 dispositivo · cobro mensual · las compras anteriores conservan su precio.</p>
+            </div>
+
             <div>
               <label className="font-semibold block mb-1">Local Sin Anuncios (COP único)</label>
               <input
