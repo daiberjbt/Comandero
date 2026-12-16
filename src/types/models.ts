@@ -25,7 +25,7 @@ export type OrderStatus =
 export type OrderType = 'dine_in' | 'takeaway' | 'direct';
 export type PrintFormat = '58mm' | '80mm' | 'letter';
 export type SubscriptionPlan = 'free' | 'premium';
-export type CommercialPlanTier = 'free' | 'local_ad_free' | 'pro';
+export type CommercialPlanTier = 'free' | 'basic' | 'local_ad_free' | 'pro';
 export type LicenseCycle =
   | 'monthly'
   | 'quarterly'
@@ -40,7 +40,7 @@ export interface PromotionConfig {
   id: string;
   title: string;
   description: string;
-  planTier: 'local_ad_free' | 'pro';
+  planTier: 'basic' | 'local_ad_free' | 'pro';
   cycle: LicenseCycle;
   discountPercent: number;
   durationDays?: number;
@@ -49,11 +49,22 @@ export interface PromotionConfig {
 
 export interface CommercialConfig {
   currency: 'COP';
+  /** Legacy free-plan settings retained only to read existing installations safely. */
   freePlan: {
     tier: 'free';
     name: string;
     priceCop: number;
     maxDevices: number;
+    adFree: boolean;
+    cloudSync: boolean;
+    description: string;
+  };
+  basicPlan: {
+    tier: 'basic';
+    name: string;
+    monthlyPriceCop: number;
+    maxDevices: number;
+    monthlyDurationDays: number;
     adFree: boolean;
     cloudSync: boolean;
     description: string;
@@ -100,6 +111,7 @@ export interface SignedEntitlementPayload {
   adFreePermanent: boolean;
   proActive: boolean;
   proExpiresAtMs: number | null;
+  basicExpiresAtMs?: number | null;
   maxDevices: number;
   gracePeriodMs: number;
   offlineCheckMaxMs: number;
@@ -142,7 +154,7 @@ export interface DeviceLinkRecord {
 export interface PlatformLicenseCodeSummary {
   id: string;
   codePreview: string;
-  planTier: 'local_ad_free' | 'pro';
+  planTier: 'basic' | 'local_ad_free' | 'pro';
   cycle: LicenseCycle;
   durationDays: number | null;
   grantAdFreePermanent: boolean;
@@ -169,6 +181,7 @@ export interface PlatformRestaurantBillingSummary {
   adFreePermanent: boolean;
   adFreePaymentRef?: string;
   proExpiresAtMs: number | null;
+  basicExpiresAtMs?: number | null;
   proRevoked: boolean;
   revocationEpoch: number;
   maxDevices: number;
