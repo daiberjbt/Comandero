@@ -197,7 +197,7 @@ export interface PlatformRestaurantBillingSummary {
 export interface PlatformPaymentRecord {
   id: string;
   restaurantId: string;
-  planTier: 'local_ad_free' | 'pro';
+  planTier: 'basic' | 'local_ad_free' | 'pro';
   cycle: LicenseCycle;
   amountCop: number;
   currency: string;
