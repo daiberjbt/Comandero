@@ -24,15 +24,23 @@ async function compressImageToDataUrl(file: File): Promise<string> {
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxDim = 280;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
         const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
         const ctx = canvas.getContext('2d');
         if (!ctx) return reject(new Error('No se pudo procesar la imagen'));
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.72));
+        // Keep a sharp local master in IndexedDB; the smaller public QR copy is generated separately.
+        for (const maxDim of [1600, 1400, 1200, 1000, 800, 640]) {
+          const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+          canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+          canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          for (const quality of [0.90, 0.87, 0.84, 0.80]) {
+            const result = canvas.toDataURL('image/jpeg', quality);
+            if (result.length <= 350_000) return resolve(result);
+          }
+        }
+        reject(new Error('No se pudo optimizar la imagen sin perder demasiada calidad. Intenta con otra fotografía.'));
       };
       img.onerror = () => reject(new Error('Imagen no válida'));
       img.src = String(reader.result);
