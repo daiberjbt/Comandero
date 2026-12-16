@@ -286,7 +286,7 @@ interface RemoveAdsModalProps {
   open: boolean;
   restaurantId: string;
   commercialConfig: CommercialConfig;
-  initialMode?: 'local_ad_free' | 'pro';
+  initialMode?: 'basic' | 'local_ad_free' | 'pro';
   nequiConfig: NequiConfigState | null;
   nequiLoading: boolean;
   nequiRefInput: string;
@@ -339,11 +339,13 @@ export const RemoveAdsModal: React.FC<RemoveAdsModalProps> = ({
 
   if (!open) return null;
 
-  const activeCycle: LicenseCycle = selectedTier === 'local_ad_free' ? 'permanent' : selectedCycle;
+  const activeCycle: LicenseCycle = selectedTier === 'local_ad_free' ? 'permanent' : selectedTier === 'basic' ? 'monthly' : selectedCycle;
   const amountToPay = resolveCycleAmountCop(selectedTier, activeCycle, commercialConfig);
   const conceptLabel =
     selectedTier === 'local_ad_free'
       ? 'Plan Local Sin Anuncios (pago único)'
+      : selectedTier === 'basic'
+      ? 'Plan Básico · mensual (1 dispositivo)'
       : `Plan Pro · ${
           activeCycle === 'monthly'
             ? 'Mensual'
@@ -386,7 +388,7 @@ export const RemoveAdsModal: React.FC<RemoveAdsModalProps> = ({
 
         {/* Dynamic Plan & Billing Cycle Selector */}
         <div className="space-y-2 text-xs">
-          <div className="rounded-xl border p-3 font-semibold">{selectedTier === 'pro' ? 'Plan Pro' : 'Local Sin Anuncios'}</div>
+          <div className="rounded-xl border p-3 font-semibold">{selectedTier === 'pro' ? 'Plan Pro' : selectedTier === 'basic' ? 'Plan Básico · mensual' : 'Local Sin Anuncios'}</div>
 
           {selectedTier === 'pro' && (
             <div className="grid grid-cols-4 gap-1.5">
