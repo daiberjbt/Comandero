@@ -27,6 +27,7 @@ import {
   signEntitlementPayload,
 } from '../server/licensingStore.ts';
 import type { SignedEntitlementPayload } from '../src/types/models.ts';
+import { isBillingOwnerAccount } from '../src/utils/commercialAccess.ts';
 
 const TEST_ENTITLEMENT_SECRET = 'phase5_entitlement_secret_at_least_32_bytes_long_ok';
 const TEST_ACTIVATION_SECRET = 'phase5_activation_secret_key_for_hmac';
@@ -787,4 +788,18 @@ test('Delegated administrator cannot invite another admin, revoke owner devices 
 
 test('Assigned delegate can generate ordinary employee QR',async()=>{
  const response=await fetch(srv.baseUrl+'/api/licensing/device-links/create',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer token_admin_2'},body:JSON.stringify({restaurantId:'rest_1',role:'mesero',inviteCode:'INV_DELEGATE_TEST'})});assert.equal(response.status,200);
+});
+
+test('cuenta nueva de propietario puede elegir plan aunque el restaurante use ID acct_uid', () => {
+  assert.equal(isBillingOwnerAccount({ role: 'admin', restaurantId: 'acct_user-123', ownerId: undefined, uid: 'user-123' }), true);
+  assert.equal(isBillingOwnerAccount({ role: 'admin', restaurantId: 'local_user-123', ownerId: undefined, uid: 'user-123' }), true);
+  assert.equal(isBillingOwnerAccount({ role: 'mesero', restaurantId: 'acct_user-123', ownerId: undefined, uid: 'user-123' }), false);
+  assert.equal(isBillingOwnerAccount({ role: 'admin', restaurantId: 'rest_other', ownerId: 'other-user', uid: 'user-123' }), false);
+});
+
+test('normaliza configuraciones comerciales antiguas antes de mostrar planes', () => {
+  const legacyConfig = normalizeCommercialConfig({ proPlan: { monthlyPriceCop: 12000 } } as never);
+  assert.equal(legacyConfig.basicPlan.monthlyPriceCop, 19900);
+  assert.equal(legacyConfig.localAdFreePlan.priceCop, 30000);
+  assert.equal(legacyConfig.proPlan.monthlyPriceCop, 12000);
 });
