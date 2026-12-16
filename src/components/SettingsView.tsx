@@ -225,7 +225,7 @@ export const SettingsView: React.FC<{
   useEffect(() => {
     if (role !== 'admin' && activeSection === 'plan_publicidad') setActiveSection('dispositivos_equipo');
     if (role !== 'admin' || (licenseModalMode === 'pro' ? !canBuyPro : licenseModalMode === 'basic' ? !canBuyBasic : !canBuyLocal)) setRemoveAdsModalOpen(false);
-  }, [role, activeSection, licenseModalMode, canBuyPro, canBuyLocal]);
+  }, [role, activeSection, licenseModalMode, canBuyPro, canBuyBasic, canBuyLocal]);
 
   const openLicenseModal = (mode: 'basic' | 'local_ad_free' | 'pro') => {
     if (mode === 'pro' ? !canBuyPro : mode === 'basic' ? !canBuyBasic : !canBuyLocal) return;
@@ -849,6 +849,12 @@ export const SettingsView: React.FC<{
                 </span>
               </div>
             </div>
+
+            {entitlement.basicExpiresAtMs && entitlement.planTier === 'basic' && (
+              <div className="rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E6E0D4] dark:border-[#35302A] px-3.5 py-2.5 text-xs">
+                Vigencia Plan Básico: <strong>{formatDateTimeCO(entitlement.basicExpiresAtMs)}</strong>
+              </div>
+            )}
 
             {entitlement.proExpiresAtMs && (
               <div className="rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E6E0D4] dark:border-[#35302A] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
