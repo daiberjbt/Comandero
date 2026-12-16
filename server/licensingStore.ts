@@ -230,7 +230,7 @@ export function signEntitlementPayload(
 function emptyStore(): LicensingStoreData {
   return {
     version: 1,
-    commercialConfig: { ...DEFAULT_COMMERCIAL_CONFIG, updatedAtMs: Date.now() },
+    commercialConfig: normalizeCommercialConfig({ ...DEFAULT_COMMERCIAL_CONFIG, updatedAtMs: Date.now() }),
     restaurants: Object.create(null),
     licenseCodes: Object.create(null),
     deviceLinkCodes: Object.create(null),
