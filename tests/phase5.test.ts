@@ -19,8 +19,10 @@ import {
 } from '../src/utils/licenseCrypto.ts';
 import {
   generateBatchLicenseCodes,
+  getOrCreateRestaurantBilling,
   loadOrGenerateSigningKeys,
   readLicensingStore,
+  writeLicensingStore,
   redeemLicenseCodeInStore,
   signEntitlementPayload,
 } from '../server/licensingStore.ts';
@@ -67,6 +69,7 @@ async function startPhase5Server() {
     rateLimitWindowMs: 60_000,
     verifyIdTokenFn: async (token) => {
       if (/^session_alice_[1234]$/.test(token)) return {uid:'session_alice',emailVerified:true,authTimeSec:sessionEpoch+Number(token.slice(-1))};
+      if (token === 'session_free') return {uid:'session_free',emailVerified:true,authTimeSec:sessionEpoch};
       if (token === 'session_bob') return {uid:'session_bob',emailVerified:true,authTimeSec:sessionEpoch};
       if (token === 'token_platform') return { uid: 'u_platform', emailVerified: true };
       if (token === 'token_admin_1') return { uid: 'u_admin_1', emailVerified: true };
@@ -742,6 +745,12 @@ test('Gratis no puede emitir códigos QR de vinculación directamente por API', 
 });
 
 test('Session API: confirmed transfers, signed leases, independent accounts and rolling limit',async()=>{
+ const store=readLicensingStore(srv.licensingStorePath);
+ for(const uid of ['session_alice','session_bob']){
+   const billing=getOrCreateRestaurantBilling(store,'acct_'+uid,{ownerUid:uid});
+   billing.basicExpiresAtMs=Date.now()+30*86400000;
+ }
+ writeLicensingStore(srv.licensingStorePath,store);
  const request=async(token:string,route:string,body:Record<string,unknown>)=>{
    const response=await fetch(srv.baseUrl+'/api/session/'+route,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
    return {status:response.status,data:await response.json()};
@@ -751,7 +760,7 @@ test('Session API: confirmed transfers, signed leases, independent accounts and 
  const [payload,sig]=first.data.token.split('.');
  const lease=JSON.parse(Buffer.from(payload,'base64url').toString());
  assert.equal(lease.uid,'session_alice');assert.equal(lease.deviceId,'dev_a');assert.equal(lease.generation,1);
- assert.equal(lease.expiresAtMs-lease.issuedAtMs,86400000);
+ assert.equal(lease.expiresAtMs-lease.issuedAtMs,72*3600000);
  assert.equal(crypto.verify('sha256',Buffer.from(payload),{key:crypto.createPublicKey({key:first.data.signingPublicKey.publicJwk,format:'jwk'}),dsaEncoding:'ieee-p1363'},Buffer.from(sig,'base64url')),true);
  const bob=await request('session_bob','authorize',{deviceId:'dev_bob'});assert.equal(bob.status,200);
  const conflict=await request('session_alice_2','authorize',{deviceId:'dev_b'});assert.equal(conflict.status,409);assert.equal(conflict.data.code,'session_conflict');
@@ -762,6 +771,12 @@ test('Session API: confirmed transfers, signed leases, independent accounts and 
  const third=await request('session_alice_3','authorize',{deviceId:'dev_a',confirmGeneration:2});assert.equal(third.status,200);
  const denied=await request('session_alice_4','authorize',{deviceId:'dev_c',confirmGeneration:3});assert.equal(denied.status,409);assert.equal(denied.data.code,'transfer_limit');
  assert.equal((await request('session_alice_3','status',{deviceId:'dev_a',generation:3})).data.current,true);
+});
+
+test('Session API: blocks accounts without an active paid plan',async()=>{
+ const response=await fetch(srv.baseUrl+'/api/session/authorize',{method:'POST',headers:{Authorization:'Bearer session_free','Content-Type':'application/json'},body:JSON.stringify({deviceId:'dev_free'})});
+ assert.equal(response.status,409);
+ assert.equal((await response.json()).code,'subscription_suspended');
 });
 
 test('Delegated administrator cannot invite another admin, revoke owner devices or redeem licenses', async()=>{
