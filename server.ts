@@ -1415,7 +1415,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
           : undefined;
       return {
         ...issued,
-        commercialConfig,
+        commercialConfig: normalizeCommercialConfig(store.commercialConfig),
         activeDeviceCount: activeDevices.length,
         maxDevices,
         deviceStatus: deviceRecord?.status || 'unregistered',
