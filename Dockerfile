@@ -1,10 +1,9 @@
-FROM oven/bun:1 AS deps
+FROM public.ecr.aws/docker/library/node:22-bookworm-slim AS deps
 WORKDIR /app
+RUN npm install --global bun
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 
-# Use AWS's public mirror of the official Node image to avoid Docker Hub
-# anonymous-pull throttling in GitHub Actions.
 FROM public.ecr.aws/docker/library/node:22-bookworm-slim AS build
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
