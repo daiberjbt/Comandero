@@ -46,6 +46,6 @@ export function transferDeviceSlot<T extends {uid:string;status:string}>(devices
 }
 
 export function hasLivePro(billing:{proRevoked:boolean;proExpiresAtMs:number|null}|undefined,now:number):boolean{return !!billing&&!billing.proRevoked&&typeof billing.proExpiresAtMs==='number'&&billing.proExpiresAtMs>now;}
-export function hasLivePaidPlan(billing:{proRevoked:boolean;proExpiresAtMs:number|null;basicExpiresAtMs?:number|null;adFreePermanent?:boolean}|undefined,now:number):boolean{return hasLivePro(billing,now)||Boolean(billing?.adFreePermanent)||(typeof billing?.basicExpiresAtMs==='number'&&billing.basicExpiresAtMs>now);}
+export function hasLivePaidPlan(billing:{proRevoked:boolean;proExpiresAtMs:number|null;basicExpiresAtMs?:number|null;adFreePermanent?:boolean}|undefined,now:number,basicGraceMs=0):boolean{return hasLivePro(billing,now)||Boolean(billing?.adFreePermanent)||(typeof billing?.basicExpiresAtMs==='number'&&billing.basicExpiresAtMs+Math.max(0,basicGraceMs)>now);}
 export function staffLeaseEnd(leaseEnd:number,proEnd:number):number{return Math.min(leaseEnd,proEnd);}
 export function ownerOnlyDevices<T extends {uid:string;status:string}>(devices:Record<string,T>,owner:string):Record<string,T>{return Object.fromEntries(Object.entries(devices).filter(([,d])=>d.uid===owner||d.status!=='active'));}
