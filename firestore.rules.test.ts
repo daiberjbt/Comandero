@@ -198,7 +198,7 @@ async function seedFixtures() {
       restaurantId: 'rest_1',
       name: 'Arepa con Queso',
       categoryId: 'cat_1',
-      price: 12000,
+      price: 48000,
       available: true,
       favorite: true,
       variants: [],
@@ -1077,7 +1077,7 @@ test('QR thumbnails: bounded product field, admin Pro only; originals and arbitr
  await assertFails(updateDoc(doc(foreign,...path),{qrThumbnailJpeg:jpeg,version:3,updatedAt:serverTimestamp()}));
  await assertFails(getDoc(doc(testEnv!.unauthenticatedContext().firestore(),...path)));
  await assertFails(updateDoc(doc(admin,...path),{qrThumbnailJpeg:'data:image/svg+xml;base64,AAAA',version:3,updatedAt:serverTimestamp()}));
- await assertFails(updateDoc(doc(admin,...path),{qrThumbnailJpeg:'/9j/'+'A'.repeat(12000),version:3,updatedAt:serverTimestamp()}));
+ await assertFails(updateDoc(doc(admin,...path),{qrThumbnailJpeg:'/9j/'+'A'.repeat(48000),version:3,updatedAt:serverTimestamp()}));
  await assertFails(updateDoc(doc(admin,...path),{localImageDataUrl:'data:image/jpeg;base64,'+jpeg,version:3,updatedAt:serverTimestamp()}));
  await assertSucceeds(updateDoc(doc(admin,...path),{qrThumbnailJpeg:null,version:3,updatedAt:serverTimestamp()}));
 });

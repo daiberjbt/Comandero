@@ -49,13 +49,15 @@ test('public promotions expose current available offers without private metadata
  assert.equal(projectPublicOffers(records,[product],'r2',now+60000,now).length,0);
 });
 
-import {isQrThumbnailJpeg,qrThumbnailDataUrl} from '../src/utils/qrThumbnail';
+import {isQrThumbnailJpeg,qrThumbnailDataUrl,MAX_QR_THUMBNAIL_CHARS,MAX_QR_THUMBNAIL_DIMENSION} from '../src/utils/qrThumbnail';
 test('only bounded JPEG thumbnails are projected; original stays private',()=>{
+ assert.equal(MAX_QR_THUMBNAIL_CHARS,48000);
+ assert.equal(MAX_QR_THUMBNAIL_DIMENSION,640);
  const jpeg='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAAEAAQDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCrAQjn/9k=';
  assert.equal(isQrThumbnailJpeg(jpeg),true);
  assert.equal(qrThumbnailDataUrl(jpeg),'data:image/jpeg;base64,'+jpeg);
  assert.equal(isQrThumbnailJpeg(jpeg.slice(0,-4)),false);
- assert.equal(isQrThumbnailJpeg('/9j/'+'A'.repeat(12000)),false);
+ assert.equal(isQrThumbnailJpeg('/9j/'+'A'.repeat(48000)),false);
  assert.equal(isQrThumbnailJpeg('data:image/svg+xml;base64,AAAA'),false);
  const r={id:'r1',name:'Cafe',currency:'COP',categories:[]} as unknown as RestaurantConfig;
  const t={restaurantId:'r1',name:'Mesa 1',kind:'table',status:'available',deleted:false} as TableNode;
