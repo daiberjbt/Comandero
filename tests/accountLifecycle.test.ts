@@ -10,7 +10,8 @@ test('restaurant lifecycle status defaults to active and survives commercial-sto
   const file = path.join(dir, 'licensing-store.json');
   try {
     const store = readLicensingStore(file);
-    const billing = getOrCreateRestaurantBilling(store, 'rest_lifecycle_1', { name: 'Restaurante prueba', ownerUid: 'owner_1' });
+    const billing = getOrCreateRestaurantBilling(store, 'rest_lifecycle_1', { name: 'Restaurante prueba', ownerUid: 'owner_1', ownerEmail: 'cliente@ejemplo.com' });
+    assert.equal(billing.ownerEmail, 'cliente@ejemplo.com');
     assert.equal(billing.accountStatus, 'active');
 
     billing.accountStatus = 'deleted';
@@ -27,6 +28,7 @@ test('restaurant lifecycle status defaults to active and survives commercial-sto
     assert.equal(persisted.accountStatusReason, 'Solicitud administrativa');
     assert.equal(persisted.name, 'Restaurante prueba');
     assert.equal(toRestaurantBillingSummary(persisted, restored.commercialConfig).accountStatus, 'deleted');
+    assert.equal(toRestaurantBillingSummary(persisted, restored.commercialConfig).ownerEmail, 'cliente@ejemplo.com');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

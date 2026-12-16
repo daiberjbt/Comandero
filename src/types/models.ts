@@ -179,6 +179,7 @@ export interface PlatformRestaurantBillingSummary {
   restaurantId: string;
   name: string;
   ownerUid: string;
+  ownerEmail?: string;
   effectiveTier: CommercialPlanTier;
   adFreePermanent: boolean;
   adFreePaymentRef?: string;
