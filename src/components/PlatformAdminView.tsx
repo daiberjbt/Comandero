@@ -177,6 +177,34 @@ export const PlatformAdminView: React.FC<{
     }
   };
 
+  const handleAccountLifecycle = async (restaurantId: string, restaurantName: string, action: 'revoke_access' | 'delete' | 'restore' | 'reactivate') => {
+    if (!firebaseUser) return;
+    const labels = { revoke_access: 'revocar el acceso', delete: 'eliminar lógicamente', restore: 'restaurar', reactivate: 'reactivar' };
+    if (!window.confirm(`¿Confirmas ${labels[action]} a ${restaurantName}? ${action === 'delete' ? 'Se conservarán sus datos, historial y pagos.' : ''}`)) return;
+    if (action === 'delete') {
+      const typed = window.prompt(`Para confirmar, escribe exactamente el nombre del cliente: ${restaurantName}`);
+      if (typed !== restaurantName) { setFeedback('No se realizó la eliminación: el nombre no coincide.'); return; }
+    }
+    setError(''); setFeedback('');
+    try {
+      const idToken = await firebaseUser.getIdToken();
+      const res = await fetch('/api/platform-admin/restaurants/lifecycle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({ restaurantId, action }),
+      });
+      const data = await res.json() as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo actualizar el estado del cliente.');
+      setFeedback(action === 'delete' ? 'Cliente eliminado lógicamente. Su información permanece conservada.' :
+        action === 'revoke_access' ? 'Acceso del cliente y sus dispositivos revocado.' :
+        'Acceso del cliente restaurado. Debe iniciar sesión y vincular nuevamente sus dispositivos.');
+      await loadOverview(page, appliedSearch);
+      await refreshLicenseStatus().catch(() => {});
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo actualizar el estado del cliente.');
+    }
+  };
+
   const handleGenerateCodes = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser) return;
@@ -466,8 +494,18 @@ export const PlatformAdminView: React.FC<{
                   </div>
 
                   <div className="flex flex-wrap gap-1.5">
-                    <button type="button" onClick={() => { setGenTargetRest(rest.restaurantId); setSubTab('codes'); }} className="rounded-xl border px-3 py-2 font-semibold">Generar licencia</button>
-                    <button
+                    {rest.accountStatus === 'active' ? (
+                      <>
+                        <button type="button" onClick={() => handleAccountLifecycle(rest.restaurantId, rest.name, 'revoke_access')} className="px-2.5 py-1.5 rounded-xl bg-[#FDECEC] text-[#991B1B] font-semibold">Revocar acceso</button>
+                        <button type="button" onClick={() => handleAccountLifecycle(rest.restaurantId, rest.name, 'delete')} className="px-2.5 py-1.5 rounded-xl border border-[#D6A5A5] text-[#991B1B] font-semibold">Eliminar cliente</button>
+                      </>
+                    ) : rest.accountStatus === 'deleted' ? (
+                      <button type="button" onClick={() => handleAccountLifecycle(rest.restaurantId, rest.name, 'restore')} className="px-2.5 py-1.5 rounded-xl bg-[#DCEAD8] text-[#166534] font-semibold">Restaurar cliente</button>
+                    ) : (
+                      <button type="button" onClick={() => handleAccountLifecycle(rest.restaurantId, rest.name, 'reactivate')} className="px-2.5 py-1.5 rounded-xl bg-[#DCEAD8] text-[#166534] font-semibold">Reactivar acceso</button>
+                    )}
+                    {rest.accountStatus === 'active' && <button type="button" onClick={() => { setGenTargetRest(rest.restaurantId); setSubTab('codes'); }}  className="rounded-xl border px-3 py-2 font-semibold">Generar licencia</button>}
+                    {rest.accountStatus === 'active' && <button
                       type="button"
                       onClick={() => handleRestaurantAction(rest.restaurantId, rest.name, 'extend_pro', { days: 30 })}
                       className="px-2.5 py-1.5 rounded-xl bg-[#FFD768] text-[#1C1917] font-semibold"
@@ -510,8 +548,10 @@ export const PlatformAdminView: React.FC<{
                         Revocar Pro
                       </button>
                     )}
+                    }
                   </div>
                 </div>
+                {rest.accountStatus !== 'active' && <div className="text-[11px] font-semibold text-[#991B1B]">{rest.accountStatus === 'deleted' ? 'Cliente eliminado lógicamente; datos conservados.' : 'Acceso revocado; el cliente no puede iniciar sesión.'}</div>}
 
                 {rest.devices.length > 0 && (
                   <div className="pt-2 border-t border-[#F1ECE2] dark:border-[#2F2A25] grid grid-cols-1 md:grid-cols-2 gap-2">
