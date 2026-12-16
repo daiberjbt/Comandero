@@ -26,6 +26,7 @@ import type {
   PlatformRestaurantBillingSummary,
 } from '../types/models';
 import { formatCOP, formatDateTimeCO } from '../utils/currency';
+import { normalizeCommercialConfig } from '../config/pricingConfig';
 import { KpiHeaderRow } from './KpiHeaderRow';
 import type { NavTab } from './Layout';
 
@@ -116,7 +117,7 @@ export const PlatformAdminView: React.FC<{
           throw new Error(data.error || 'No se pudo cargar la consola de plataforma.');
         }
         setOverview(data);
-        setCfgDraft(data.commercialConfig);
+        setCfgDraft(normalizeCommercialConfig(data.commercialConfig));
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Error cargando consola');
       } finally {
