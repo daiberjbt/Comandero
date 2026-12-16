@@ -2393,6 +2393,10 @@ export function createServerApp(options?: ServerAppOptions): Express {
           ...store.commercialConfig.freePlan,
           ...(body.freePlan || {}),
         },
+        basicPlan: {
+          ...store.commercialConfig.basicPlan,
+          ...(body.basicPlan || {}),
+        },
         localAdFreePlan: {
           ...store.commercialConfig.localAdFreePlan,
           ...(body.localAdFreePlan || {}),
@@ -2408,7 +2412,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
         adminUser.uid,
         'update_commercial_config',
         'commercialConfig',
-        `Actualizó tarifas: Local=${store.commercialConfig.localAdFreePlan.priceCop}, ProMes=${store.commercialConfig.proPlan.monthlyPriceCop}, MaxDisp=${store.commercialConfig.proPlan.maxDevices}`
+        `Actualizó tarifas: BásicoMes=${store.commercialConfig.basicPlan.monthlyPriceCop}, Local=${store.commercialConfig.localAdFreePlan.priceCop}, ProMes=${store.commercialConfig.proPlan.monthlyPriceCop}, MaxDisp=${store.commercialConfig.proPlan.maxDevices}`
       );
       save();
       return store.commercialConfig;
