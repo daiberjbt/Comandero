@@ -723,6 +723,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const tier = billing && !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs ? 'pro' : billing?.adFreePermanent ? 'local_ad_free' : typeof billing?.basicExpiresAtMs === 'number' && billing.basicExpiresAtMs + basicGraceMs > nowMs ? 'basic' : 'free';
       const previous = account.accountSession;
       const owner=restaurantId===accountId || billing?.ownerUid===uid;
+      if (!platformAdmin && ((account.accountStatus || 'active') !== 'active' || (billing && (billing.accountStatus || 'active') !== 'active'))) return {ok:false as const,code:'account_blocked',generation:previous?.generation};
       if(!platformAdmin&&((owner&&!hasLivePaidPlan(billing,nowMs,basicGraceMs))||(!owner&&!hasLivePro(billing,nowMs))))return {ok:false as const,code:'subscription_suspended',generation:previous?.generation};
       const decision = decideSession({uid,deviceId,nowMs,tier,previous,confirmGeneration,authTimeSec,policy:{freeOfflineHours:config.sessionFreeOfflineHours??24,paidOfflineHours:config.sessionPaidOfflineHours??72,transfersPerDay:config.sessionTransfersPerDay??2}});
       if (!decision.ok) return {...decision,generation:previous?.generation};
@@ -771,6 +772,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const membership=await fetchMembershipFn(restId,uid,ctx.idToken);
       if(!membership||membership.status!=='active'){res.json({ok:true,current:false,code:'member_revoked'});return;}
     }
+    if ((store.restaurants[accountId]?.accountStatus || 'active') !== 'active' || (rest?.accountStatus || 'active') !== 'active') { res.json({ok:true,current:false,code:'account_blocked'}); return; }
     const graceMs=normalizeCommercialConfig(store.commercialConfig).gracePeriodHours*3600000;
     if(!platformAdmin&&((rest?.ownerUid===uid&&!hasLivePaidPlan(rest,Date.now(),graceMs))||(rest?.ownerUid!==uid&&!hasLivePro(rest,Date.now())))){res.json({ok:true,current:false,code:'subscription_suspended'});return;}
     const current=Boolean(session&&session.uid===uid&&session.deviceId===deviceId&&session.generation===generation&&session.authTimeSec===ctx.user.authTimeSec);
@@ -2294,6 +2296,55 @@ export function createServerApp(options?: ServerAppOptions): Express {
       return;
     }
     res.json({ ok: true, codeSummary: out.codeSummary });
+  }));
+
+  routePost('/api/platform-admin/restaurants/lifecycle', safe(async (req: Request, res: Response) => {
+    const adminUser = await requirePlatformAdmin(req, res);
+    if (!adminUser) return;
+    const body = req.body as { restaurantId?: unknown; action?: unknown; reason?: unknown };
+    const restaurantId = typeof body?.restaurantId === 'string' ? body.restaurantId.trim() : '';
+    const action = typeof body?.action === 'string' ? body.action : '';
+    const reason = typeof body?.reason === 'string' ? body.reason.trim().slice(0, 300) : '';
+    if (!ID_PATTERN.test(restaurantId) || restaurantId.startsWith('local_') ||
+        !['revoke_access', 'delete', 'restore', 'reactivate'].includes(action)) {
+      res.status(400).json({ ok: false, error: 'Datos de cliente o acción inválidos.' }); return;
+    }
+    const nowMs = Date.now();
+    const out = await mutateCommercial({ restaurantId }, ({ store }, save) => {
+      const billing = store.restaurants[restaurantId];
+      if (!billing) return { ok: false as const, error: 'No se encontró el cliente en el registro comercial.' };
+      const ownerUid = billing.ownerUid || (restaurantId.startsWith('acct_') ? restaurantId.slice(5) : '');
+      if (!ID_PATTERN.test(ownerUid)) return { ok: false as const, error: 'No se pudo identificar de forma segura al propietario. No se realizaron cambios.' };
+      const accountId = 'acct_' + ownerUid;
+      const target = action === 'restore' || action === 'reactivate' ? 'active' : action === 'delete' ? 'deleted' : 'revoked';
+      const current = billing.accountStatus || 'active';
+      if (target === 'active' && current === 'active') return { ok: false as const, error: 'El cliente ya está activo.' };
+      if (target === 'revoked' && current !== 'active') return { ok: false as const, error: 'Solo se puede revocar un cliente activo.' };
+      if (target === 'deleted' && current === 'deleted') return { ok: false as const, error: 'El cliente ya está eliminado.' };
+      const account = getOrCreateRestaurantBilling(store, accountId, { ownerUid });
+      const affected = new Set([restaurantId, accountId]);
+      for (const id of affected) {
+        const record = store.restaurants[id] || (id === restaurantId ? billing : account);
+        record.accountStatus = target;
+        record.accountStatusChangedAtMs = nowMs;
+        record.accountStatusChangedByUid = adminUser.uid;
+        record.accountStatusReason = reason || undefined;
+        record.accountSession = undefined;
+        record.revocationEpoch = Math.max(0, record.revocationEpoch || 0) + 1;
+        for (const device of Object.values(record.devices || {})) {
+          if (device.status === 'active') { device.status = 'revoked'; device.updatedAtMs = nowMs; }
+        }
+        record.updatedAtMs = nowMs;
+      }
+      appendAudit(store, adminUser.uid, 'account_' + target, restaurantId,
+        target === 'deleted' ? 'Eliminó lógicamente el cliente; datos e historial conservados.' :
+        target === 'revoked' ? 'Revocó el acceso del cliente y sus dispositivos.' :
+        'Restauró el acceso del cliente; requiere iniciar sesión y vincular dispositivos nuevamente.');
+      save();
+      return { ok: true as const, accountStatus: target };
+    });
+    if (!out.ok) { res.status(400).json({ ok: false, error: out.error }); return; }
+    res.json({ ok: true, accountStatus: out.accountStatus });
   }));
 
   routePost('/api/platform-admin/restaurants/license', safe(async (req: Request, res: Response) => {
