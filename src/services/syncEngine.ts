@@ -2238,8 +2238,18 @@ async function syncSingleOutboxOp(
         writes,
       };
     }).catch((err) => {
-      if (err && typeof err === 'object') Object.assign(err, { syncStage });
-      throw err;
+      // FirebaseError instances may not safely accept custom properties. Wrap the
+      // original failure so the stage survives into the outbox diagnostic record.
+      const diagnosticError = new Error(err instanceof Error ? err.message : String(err));
+      const originalCode = err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+      Object.assign(diagnosticError, {
+        ...(originalCode ? { code: originalCode } : {}),
+        syncStage,
+        cause: err,
+      });
+      throw diagnosticError;
     });
 
     if (txResult.status === 'conflict') {
