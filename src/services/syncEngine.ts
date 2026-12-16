@@ -1605,23 +1605,26 @@ async function syncSingleOutboxOp(
       }
       return {outcome:'ok'};
     }
-    if (op.baseVersion >= 1) {
-      recordSkippedPreRead(1);
-      try {
-        await updateDoc(ref, {
+    // A local product can have baseVersion >= 1 even when its cloud document
+    // was never created (for example, a starter-menu product). updateDoc() on a
+    // missing document can be rejected by Firestore rules as permission-denied,
+    // so that error must not be mistaken for an authorization failure. Read the
+    // target first and choose the correct create/update operation atomically.
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      recordQueryExecuted(snap.exists() ? 1 : 0);
+      if (snap.exists()) {
+        tx.update(ref, {
           ...sanitizeProductForCloud(local, false),
           updatedAt: serverTimestamp(),
         });
-        recordWriteExecuted(1);
-        return { outcome: 'ok' };
-      } catch (err) {
-        if (!isNotFoundError(err)) throw err;
+        return;
       }
-    }
-    await setDoc(ref, {
-      ...sanitizeProductForCloud(local, true),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      tx.set(ref, {
+        ...sanitizeProductForCloud(local, true),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     });
     recordWriteExecuted(1);
     return { outcome: 'ok' };
