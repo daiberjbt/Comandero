@@ -131,6 +131,8 @@ export interface EffectiveEntitlementState {
   expiresSoon: boolean;
   proExpired: boolean;
   proExpiresAtMs: number | null;
+  basicExpiresAtMs?: number | null;
+  basicActive?: boolean;
   daysRemaining: number | null;
   maxDevices: number;
   clockTampered: boolean;
