@@ -504,8 +504,9 @@ export const PlatformAdminView: React.FC<{
                     ) : (
                       <button type="button" onClick={() => handleAccountLifecycle(rest.restaurantId, rest.name, 'reactivate')} className="px-2.5 py-1.5 rounded-xl bg-[#DCEAD8] text-[#166534] font-semibold">Reactivar acceso</button>
                     )}
-                    {rest.accountStatus === 'active' && <button type="button" onClick={() => { setGenTargetRest(rest.restaurantId); setSubTab('codes'); }}  className="rounded-xl border px-3 py-2 font-semibold">Generar licencia</button>}
-                    {rest.accountStatus === 'active' && <button
+                    {rest.accountStatus === 'active' && <>
+                    <button type="button" onClick={() => { setGenTargetRest(rest.restaurantId); setSubTab('codes'); }} className="rounded-xl border px-3 py-2 font-semibold">Generar licencia</button>
+                    <button
                       type="button"
                       onClick={() => handleRestaurantAction(rest.restaurantId, rest.name, 'extend_pro', { days: 30 })}
                       className="px-2.5 py-1.5 rounded-xl bg-[#FFD768] text-[#1C1917] font-semibold"
@@ -548,7 +549,7 @@ export const PlatformAdminView: React.FC<{
                         Revocar Pro
                       </button>
                     )}
-                    }
+                    </>}
                   </div>
                 </div>
                 {rest.accountStatus !== 'active' && <div className="text-[11px] font-semibold text-[#991B1B]">{rest.accountStatus === 'deleted' ? 'Cliente eliminado lógicamente; datos conservados.' : 'Acceso revocado; el cliente no puede iniciar sesión.'}</div>}
