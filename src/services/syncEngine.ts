@@ -1605,27 +1605,41 @@ async function syncSingleOutboxOp(
       }
       return {outcome:'ok'};
     }
-    // A local product can have baseVersion >= 1 even when its cloud document
-    // was never created (for example, a starter-menu product). updateDoc() on a
-    // missing document can be rejected by Firestore rules as permission-denied,
-    // so that error must not be mistaken for an authorization failure. Read the
-    // target first and choose the correct create/update operation atomically.
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(ref);
-      recordQueryExecuted(snap.exists() ? 1 : 0);
-      if (snap.exists()) {
-        tx.update(ref, {
-          ...sanitizeProductForCloud(local, false),
+    // Distinguish read authorization failures from create/update rule failures.
+    // This diagnostic does not expose product contents or weaken Firestore rules.
+    let syncStage = 'product:read';
+    try {
+      await runTransaction(db, async (tx) => {
+        syncStage = 'product:read';
+        const snap = await tx.get(ref);
+        recordQueryExecuted(snap.exists() ? 1 : 0);
+        if (snap.exists()) {
+          syncStage = 'product:write_update';
+          tx.update(ref, {
+            ...sanitizeProductForCloud(local, false),
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        }
+        syncStage = 'product:write_create';
+        tx.set(ref, {
+          ...sanitizeProductForCloud(local, true),
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        return;
-      }
-      tx.set(ref, {
-        ...sanitizeProductForCloud(local, true),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
-    });
+    } catch (err) {
+      const diagnosticError = new Error(err instanceof Error ? err.message : String(err));
+      const originalCode = err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+      Object.assign(diagnosticError, {
+        ...(originalCode ? { code: originalCode } : {}),
+        syncStage,
+        cause: err,
+      });
+      throw diagnosticError;
+    }
     recordWriteExecuted(1);
     return { outcome: 'ok' };
   }
