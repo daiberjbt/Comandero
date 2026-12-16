@@ -575,19 +575,23 @@ export const PlatformAdminView: React.FC<{
                             {dev.deviceLabel} · {dev.status === 'active' ? 'Activo' : 'Revocado'}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleRevokeRestaurantDevice(
-                              rest.restaurantId,
-                              dev.id,
-                              dev.status === 'active' ? 'revoked' : 'active'
-                            )
-                          }
-                          className="px-2 py-1 rounded-lg bg-[#FDECEC] text-[#991B1B] text-[11px] font-semibold shrink-0"
-                        >
-                          {dev.status === 'active' ? 'Revocar' : 'Reactivar'}
-                        </button>
+                        {rest.accountStatus === 'active' ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleRevokeRestaurantDevice(
+                                rest.restaurantId,
+                                dev.id,
+                                dev.status === 'active' ? 'revoked' : 'active'
+                              )
+                            }
+                            className="px-2 py-1 rounded-lg bg-[#FDECEC] text-[#991B1B] text-[11px] font-semibold shrink-0"
+                          >
+                            {dev.status === 'active' ? 'Revocar' : 'Reactivar'}
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-[#991B1B] shrink-0">Bloqueado por cliente</span>
+                        )}
                       </div>
                     ))}
                   </div>
