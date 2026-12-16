@@ -76,6 +76,7 @@ export interface StoredRestaurantBilling {
   restaurantId: string;
   name: string;
   ownerUid: string;
+  ownerEmail?: string;
   adFreePermanent: boolean;
   adFreePaymentRef?: string;
   proExpiresAtMs: number | null;
@@ -343,7 +344,7 @@ export function appendAudit(
 export function getOrCreateRestaurantBilling(
   store: LicensingStoreData,
   restaurantId: string,
-  meta?: { name?: string; ownerUid?: string }
+  meta?: { name?: string; ownerUid?: string; ownerEmail?: string }
 ): StoredRestaurantBilling {
   const existing = Object.hasOwn(store.restaurants, restaurantId)
     ? store.restaurants[restaurantId]
@@ -351,12 +352,14 @@ export function getOrCreateRestaurantBilling(
   if (existing) {
     if (meta?.name && meta.name.trim()) existing.name = meta.name.trim().slice(0, 120);
     if (meta?.ownerUid && !existing.ownerUid) existing.ownerUid = meta.ownerUid;
+    if (meta?.ownerEmail && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(meta.ownerEmail)) existing.ownerEmail = meta.ownerEmail.trim().toLowerCase().slice(0, 254);
     return existing;
   }
   const created: StoredRestaurantBilling = {
     restaurantId,
     name: (meta?.name || restaurantId).slice(0, 120),
     ownerUid: meta?.ownerUid || '',
+    ownerEmail: meta?.ownerEmail && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(meta.ownerEmail) ? meta.ownerEmail.trim().toLowerCase().slice(0, 254) : undefined,
     adFreePermanent: false,
     proExpiresAtMs: null,
     basicExpiresAtMs: null,
@@ -464,6 +467,7 @@ export function toRestaurantBillingSummary(
     restaurantId: billing.restaurantId,
     name: billing.name,
     ownerUid: billing.ownerUid,
+    ownerEmail: billing.ownerEmail,
     effectiveTier,
     adFreePermanent: billing.adFreePermanent,
     adFreePaymentRef: billing.adFreePaymentRef,
