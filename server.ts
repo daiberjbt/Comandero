@@ -2175,7 +2175,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
     res.json({
       ok: true,
       serverTimeMs: nowMs,
-      commercialConfig: store.commercialConfig,
+      commercialConfig,
       totals: {
         restaurants: Object.keys(store.restaurants).length,
         proActive: allRestaurants.filter(
