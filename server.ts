@@ -764,12 +764,13 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const session=store.restaurants[accountId]?.accountSession;
     const linked=await fetchUserRestaurantFn(uid,ctx.idToken);
     const restId=linked||session?.restaurantId||accountId;
+    const rest=restId===accountId?store.restaurants[accountId]:store.restaurants[restId]??(await readCommercial({restaurantId:restId})).store.restaurants[restId];
+    const platformAdmin=await fetchPlatformAdminFn(uid,ctx.idToken);
     if(restId!==accountId){
-      const rest=store.restaurants[restId]??(await readCommercial({restaurantId:restId})).store.restaurants[restId];
       const membership=await fetchMembershipFn(restId,uid,ctx.idToken);
       if(!membership||membership.status!=='active'){res.json({ok:true,current:false,code:'member_revoked'});return;}
-      if((rest?.ownerUid===uid&&!hasLivePaidPlan(rest,Date.now()))||(rest?.ownerUid!==uid&&!hasLivePro(rest,Date.now()))){res.json({ok:true,current:false,code:'subscription_suspended'});return;}
     }
+    if(!platformAdmin&&((rest?.ownerUid===uid&&!hasLivePaidPlan(rest,Date.now()))||(rest?.ownerUid!==uid&&!hasLivePro(rest,Date.now())))){res.json({ok:true,current:false,code:'subscription_suspended'});return;}
     const current=Boolean(session&&session.uid===uid&&session.deviceId===deviceId&&session.generation===generation&&session.authTimeSec===ctx.user.authTimeSec);
     res.json({ok:true,current});
   }));
