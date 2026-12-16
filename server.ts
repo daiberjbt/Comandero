@@ -718,11 +718,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const outcome = await mutateCommercial({restaurantId,accountId}, ({store},save) => {
       const account = getOrCreateRestaurantBilling(store,accountId,{ownerUid:uid});
       const billing = store.restaurants[restaurantId];
-      const tier = billing && !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs ? 'pro' : billing?.adFreePermanent ? 'local_ad_free' : typeof billing?.basicExpiresAtMs === 'number' && billing.basicExpiresAtMs > nowMs ? 'basic' : 'free';
+      const config=normalizeCommercialConfig(store.commercialConfig);
+      const basicGraceMs=config.gracePeriodHours*3600000;
+      const tier = billing && !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs ? 'pro' : billing?.adFreePermanent ? 'local_ad_free' : typeof billing?.basicExpiresAtMs === 'number' && billing.basicExpiresAtMs + basicGraceMs > nowMs ? 'basic' : 'free';
       const previous = account.accountSession;
       const owner=restaurantId===accountId || billing?.ownerUid===uid;
-      if(!platformAdmin&&((owner&&!hasLivePaidPlan(billing,nowMs))||(!owner&&!hasLivePro(billing,nowMs))))return {ok:false as const,code:'subscription_suspended',generation:previous?.generation};
-      const config=normalizeCommercialConfig(store.commercialConfig);
+      if(!platformAdmin&&((owner&&!hasLivePaidPlan(billing,nowMs,basicGraceMs))||(!owner&&!hasLivePro(billing,nowMs))))return {ok:false as const,code:'subscription_suspended',generation:previous?.generation};
       const decision = decideSession({uid,deviceId,nowMs,tier,previous,confirmGeneration,authTimeSec,policy:{freeOfflineHours:config.sessionFreeOfflineHours??24,paidOfflineHours:config.sessionPaidOfflineHours??72,transfersPerDay:config.sessionTransfersPerDay??2}});
       if (!decision.ok) return {...decision,generation:previous?.generation};
       if(!owner&&billing?.proExpiresAtMs){decision.session.expiresAtMs=staffLeaseEnd(decision.session.expiresAtMs,billing.proExpiresAtMs);decision.session.staffProExpiresAtMs=billing.proExpiresAtMs;}
@@ -770,7 +771,8 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const membership=await fetchMembershipFn(restId,uid,ctx.idToken);
       if(!membership||membership.status!=='active'){res.json({ok:true,current:false,code:'member_revoked'});return;}
     }
-    if(!platformAdmin&&((rest?.ownerUid===uid&&!hasLivePaidPlan(rest,Date.now()))||(rest?.ownerUid!==uid&&!hasLivePro(rest,Date.now())))){res.json({ok:true,current:false,code:'subscription_suspended'});return;}
+    const graceMs=normalizeCommercialConfig(store.commercialConfig).gracePeriodHours*3600000;
+    if(!platformAdmin&&((rest?.ownerUid===uid&&!hasLivePaidPlan(rest,Date.now(),graceMs))||(rest?.ownerUid!==uid&&!hasLivePro(rest,Date.now())))){res.json({ok:true,current:false,code:'subscription_suspended'});return;}
     const current=Boolean(session&&session.uid===uid&&session.deviceId===deviceId&&session.generation===generation&&session.authTimeSec===ctx.user.authTimeSec);
     res.json({ok:true,current});
   }));
