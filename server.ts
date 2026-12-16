@@ -3,7 +3,7 @@ import { createExpenseRepository } from './server/expenseRepository.ts';
 import { createMenuOfferRepository,issuePromotionRecoveryPermit,verifyPromotionRecoveryPermit } from './server/menuOfferRepository.ts';
 import { registerPublicMenuRoutes } from './server/publicMenuRoutes.ts';
 import { createPublicMenuRepository, type PublicMenuRepository } from './server/publicMenuRepository.ts';
-import { decideSession, transferDeviceSlot, hasLivePro, staffLeaseEnd, ownerOnlyDevices } from './server/sessionPolicy.ts';
+import { decideSession, transferDeviceSlot, hasLivePro, hasLivePaidPlan, staffLeaseEnd, ownerOnlyDevices } from './server/sessionPolicy.ts';
 import crypto from 'node:crypto';
 import { createSlidingWindowRateLimiter } from './server/requestLimits.ts';
 import fs from 'node:fs';
@@ -714,14 +714,16 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const member = restaurantId !== accountId ? await fetchMembershipFn(restaurantId, uid, ctx.idToken) : {status:'active',role:'admin'} as const;
     if (!member || member.status !== 'active') {res.status(403).json({ok:false,code:member?.status==='revoked'?'member_revoked':'membership_invalid',error:'Membresía inválida.'});return;}
     const nowMs = Date.now();
+    const platformAdmin = await fetchPlatformAdminFn(uid,ctx.idToken);
     const outcome = await mutateCommercial({restaurantId,accountId}, ({store},save) => {
       const account = getOrCreateRestaurantBilling(store,accountId,{ownerUid:uid});
       const billing = store.restaurants[restaurantId];
-      const tier = billing && !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs ? 'pro' : billing?.adFreePermanent ? 'local_ad_free' : 'free';
+      const config=normalizeCommercialConfig(store.commercialConfig);
+      const basicGraceMs=config.gracePeriodHours*3600000;
+      const tier = billing && !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs ? 'pro' : billing?.adFreePermanent ? 'local_ad_free' : typeof billing?.basicExpiresAtMs === 'number' && billing.basicExpiresAtMs + basicGraceMs > nowMs ? 'basic' : 'free';
       const previous = account.accountSession;
       const owner=restaurantId===accountId || billing?.ownerUid===uid;
-      if(!owner&&!hasLivePro(billing,nowMs))return {ok:false as const,code:'subscription_suspended',generation:previous?.generation};
-      const config=normalizeCommercialConfig(store.commercialConfig);
+      if(!platformAdmin&&((owner&&!hasLivePaidPlan(billing,nowMs,basicGraceMs))||(!owner&&!hasLivePro(billing,nowMs))))return {ok:false as const,code:'subscription_suspended',generation:previous?.generation};
       const decision = decideSession({uid,deviceId,nowMs,tier,previous,confirmGeneration,authTimeSec,policy:{freeOfflineHours:config.sessionFreeOfflineHours??24,paidOfflineHours:config.sessionPaidOfflineHours??72,transfersPerDay:config.sessionTransfersPerDay??2}});
       if (!decision.ok) return {...decision,generation:previous?.generation};
       if(!owner&&billing?.proExpiresAtMs){decision.session.expiresAtMs=staffLeaseEnd(decision.session.expiresAtMs,billing.proExpiresAtMs);decision.session.staffProExpiresAtMs=billing.proExpiresAtMs;}
@@ -763,12 +765,14 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const session=store.restaurants[accountId]?.accountSession;
     const linked=await fetchUserRestaurantFn(uid,ctx.idToken);
     const restId=linked||session?.restaurantId||accountId;
+    const rest=restId===accountId?store.restaurants[accountId]:store.restaurants[restId]??(await readCommercial({restaurantId:restId})).store.restaurants[restId];
+    const platformAdmin=await fetchPlatformAdminFn(uid,ctx.idToken);
     if(restId!==accountId){
-      const rest=store.restaurants[restId]??(await readCommercial({restaurantId:restId})).store.restaurants[restId];
       const membership=await fetchMembershipFn(restId,uid,ctx.idToken);
       if(!membership||membership.status!=='active'){res.json({ok:true,current:false,code:'member_revoked'});return;}
-      if(rest?.ownerUid!==uid&&!hasLivePro(rest,Date.now())){res.json({ok:true,current:false,code:'subscription_suspended'});return;}
     }
+    const graceMs=normalizeCommercialConfig(store.commercialConfig).gracePeriodHours*3600000;
+    if(!platformAdmin&&((rest?.ownerUid===uid&&!hasLivePaidPlan(rest,Date.now(),graceMs))||(rest?.ownerUid!==uid&&!hasLivePro(rest,Date.now())))){res.json({ok:true,current:false,code:'subscription_suspended'});return;}
     const current=Boolean(session&&session.uid===uid&&session.deviceId===deviceId&&session.generation===generation&&session.authTimeSec===ctx.user.authTimeSec);
     res.json({ok:true,current});
   }));
@@ -2216,7 +2220,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       quantity?: unknown;
     };
 
-    const planTier = body?.planTier === 'local_ad_free' ? 'local_ad_free' : 'pro';
+    const planTier = body?.planTier === 'basic' ? 'basic' : body?.planTier === 'local_ad_free' ? 'local_ad_free' : 'pro';
     const cycle = (['monthly', 'quarterly', 'semiannual', 'annual', 'promo', 'permanent'].includes(
       String(body?.cycle)
     )
@@ -2393,6 +2397,10 @@ export function createServerApp(options?: ServerAppOptions): Express {
           ...store.commercialConfig.freePlan,
           ...(body.freePlan || {}),
         },
+        basicPlan: {
+          ...store.commercialConfig.basicPlan,
+          ...(body.basicPlan || {}),
+        },
         localAdFreePlan: {
           ...store.commercialConfig.localAdFreePlan,
           ...(body.localAdFreePlan || {}),
@@ -2408,7 +2416,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
         adminUser.uid,
         'update_commercial_config',
         'commercialConfig',
-        `Actualizó tarifas: Local=${store.commercialConfig.localAdFreePlan.priceCop}, ProMes=${store.commercialConfig.proPlan.monthlyPriceCop}, MaxDisp=${store.commercialConfig.proPlan.maxDevices}`
+        `Actualizó tarifas: BásicoMes=${store.commercialConfig.basicPlan.monthlyPriceCop}, Local=${store.commercialConfig.localAdFreePlan.priceCop}, ProMes=${store.commercialConfig.proPlan.monthlyPriceCop}, MaxDisp=${store.commercialConfig.proPlan.maxDevices}`
       );
       save();
       return store.commercialConfig;

@@ -7,7 +7,7 @@ export function canDisplayAds(input:{
   authenticated:boolean; section:string;
 }):boolean {
   return input.enabled && input.online && input.authenticated &&
-    input.section==='ayuda' && input.planTier==='free' &&
+    input.section==='ayuda' && (input.planTier==='basic' || input.planTier==='free') &&
     !input.adFreeActive && !input.adFreeVerified &&
     !input.adFreePermanent && !input.inGracePeriod;
 }

@@ -227,7 +227,7 @@ export const AuthScreen: React.FC = () => {
                       {mode === 'login'
                         ? 'Inicia sesión para entrar a tu restaurante'
                         : mode === 'register'
-                        ? 'Regístrate gratis para comenzar'
+                        ? 'Crea tu cuenta y activa un plan para comenzar'
                         : 'Ingresa tu correo para restablecer tu clave'}
                     </p>
                   </>
@@ -572,7 +572,7 @@ export const AuthScreen: React.FC = () => {
               <div className="flex flex-wrap gap-3">
                 <span className="inline-flex items-center gap-1">
                   <CheckCircle2 className="w-3.5 h-3.5 text-[#2E5938]" />
-                  Uso gratuito
+                  Planes para cada restaurante
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <BarChart3 className="w-3.5 h-3.5 text-[#B78103]" />

@@ -55,6 +55,7 @@ export function parseSignedEntitlementToken(token: string): {
       typeof parsed.adFreePermanent !== 'boolean' ||
       typeof parsed.proActive !== 'boolean' ||
       typeof parsed.maxDevices !== 'number' ||
+      (parsed.basicExpiresAtMs !== undefined && parsed.basicExpiresAtMs !== null && (typeof parsed.basicExpiresAtMs !== 'number' || !Number.isFinite(parsed.basicExpiresAtMs))) ||
       typeof parsed.gracePeriodMs !== 'number' ||
       typeof parsed.offlineCheckMaxMs !== 'number' ||
       typeof parsed.issuedAtMs !== 'number' ||
@@ -115,6 +116,8 @@ export function buildDefaultFreeEntitlementState(): EffectiveEntitlementState {
     expiresSoon: false,
     proExpired: false,
     proExpiresAtMs: null,
+    basicExpiresAtMs: null,
+    basicActive: false,
     daysRemaining: null,
     maxDevices: 1,
     clockTampered: false,
@@ -187,9 +190,11 @@ export function evaluateVerifiedEntitlement(params: {
       daysRemaining <= Math.max(1, expirationWarningDays)
   );
 
+  const basicExpiresAtMs = typeof payload.basicExpiresAtMs === 'number' ? payload.basicExpiresAtMs : null;
+  const basicActive = !clockTampered && basicExpiresAtMs !== null && nowMs <= basicExpiresAtMs + Math.max(0, payload.gracePeriodMs);
   const adFreePermanent = Boolean(payload.adFreePermanent);
   const adFreeActive = adFreePermanent || proSyncActive;
-  const planTier = proSyncActive ? 'pro' : adFreePermanent ? 'local_ad_free' : 'free';
+  const planTier = proSyncActive ? 'pro' : adFreePermanent ? 'local_ad_free' : basicActive ? 'basic' : 'free';
   const maxDevices = proSyncActive ? Math.max(1, payload.maxDevices) : 1;
 
   let reason: string | undefined;
@@ -218,6 +223,8 @@ export function evaluateVerifiedEntitlement(params: {
     expiresSoon,
     proExpired,
     proExpiresAtMs: expiresAt,
+    basicExpiresAtMs,
+    basicActive,
     daysRemaining,
     maxDevices,
     clockTampered,

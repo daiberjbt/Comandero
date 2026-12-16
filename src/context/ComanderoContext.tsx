@@ -867,7 +867,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     } finally {sessionBusyRef.current=false;}
   },[setSession,hydrateCloudSessionForUser,suspendStaffSession,handleAccessRevoked]);
-  const transferAccountSession=useCallback(async()=>{const current=accountSessionRef.current;if(current.mode==='access_restored'){setSession({...current,mode:'active'});return;}const generation=current.generation;if(generation!==undefined)await refreshAccountSession(generation);},[refreshAccountSession,setSession]);
+  const transferAccountSession=useCallback(async()=>{const current=accountSessionRef.current;if(current.mode==='access_restored'){setSession({...current,mode:'active'});return;}const generation=current.generation;await refreshAccountSession(generation);},[refreshAccountSession,setSession]);
   // The local expiry timer never reads Firestore. Renew only when a lease is nearly expired.
   useEffect(()=>{
     if(!firebaseUser?.emailVerified||!authReady){setSession({mode:'blocked'});return;}

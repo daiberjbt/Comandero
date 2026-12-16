@@ -121,7 +121,7 @@ export const SettingsView: React.FC<{
   const [nequiConfig, setNequiConfig] = useState<NequiConfigState | null>(null);
   const [nequiLoading, setNequiLoading] = useState(false);
   const [removeAdsModalOpen, setRemoveAdsModalOpen] = useState(false);
-  const [licenseModalMode, setLicenseModalMode] = useState<'local_ad_free' | 'pro'>('pro');
+  const [licenseModalMode, setLicenseModalMode] = useState<'basic' | 'local_ad_free' | 'pro'>('pro');
   const [activationCode, setActivationCode] = useState('');
   const [nequiRefInput, setNequiRefInput] = useState('');
   const [verifyLoading, setVerifyLoading] = useState(false);
@@ -201,7 +201,7 @@ export const SettingsView: React.FC<{
   };
 
   const adsRemoved = entitlement.adFreeActive || adFreeVerified;
-  const { canManage: canManageRemoveAds, proCurrent, canBuyLocal, canBuyPro } = purchaseOptions({role, isOnline, ...entitlement});
+  const { canManage: canManageRemoveAds, proCurrent, basicCurrent, canBuyBasic, canBuyLocal, canBuyPro } = purchaseOptions({role, isOnline, ...entitlement});
   const billingId = restaurant.id.startsWith('local_') && firebaseUser ? `acct_${firebaseUser.uid}` : restaurant.id;
   const supportAmountNum = Math.round(Number(supportAmountInput) || 0);
   const isSupportAmountValid = supportAmountNum >= 5000;
@@ -224,11 +224,11 @@ export const SettingsView: React.FC<{
 
   useEffect(() => {
     if (role !== 'admin' && activeSection === 'plan_publicidad') setActiveSection('dispositivos_equipo');
-    if (role !== 'admin' || (licenseModalMode === 'pro' ? !canBuyPro : !canBuyLocal)) setRemoveAdsModalOpen(false);
-  }, [role, activeSection, licenseModalMode, canBuyPro, canBuyLocal]);
+    if (role !== 'admin' || (licenseModalMode === 'pro' ? !canBuyPro : licenseModalMode === 'basic' ? !canBuyBasic : !canBuyLocal)) setRemoveAdsModalOpen(false);
+  }, [role, activeSection, licenseModalMode, canBuyPro, canBuyBasic, canBuyLocal]);
 
-  const openLicenseModal = (mode: 'local_ad_free' | 'pro') => {
-    if (mode === 'pro' ? !canBuyPro : !canBuyLocal) return;
+  const openLicenseModal = (mode: 'basic' | 'local_ad_free' | 'pro') => {
+    if (mode === 'pro' ? !canBuyPro : mode === 'basic' ? !canBuyBasic : !canBuyLocal) return;
     setLicenseModalMode(mode);
     setPaymentError('');
     setActivationCode('');
@@ -249,7 +249,7 @@ export const SettingsView: React.FC<{
   const handleActivateWithCode = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanCode = activationCode.trim();
-    if (!cleanCode || !canManageRemoveAds || (licenseModalMode === 'pro' ? !canBuyPro : !canBuyLocal)) return;
+    if (!cleanCode || !canManageRemoveAds || (licenseModalMode === 'pro' ? !canBuyPro : licenseModalMode === 'basic' ? !canBuyBasic : !canBuyLocal)) return;
     setPaymentError('');
     setVerifyLoading(true);
     try {
@@ -834,7 +834,7 @@ export const SettingsView: React.FC<{
                   <BrandIcon kind="plan" active/>Planes, licencia y publicidad
                 </h2>
                 <p className="text-xs text-[#6E675F] dark:text-[#A8A095] mt-0.5">
-                  Usa Comandero gratis en un dispositivo, quita los anuncios con pago único o activa Plan Pro para sincronizar hasta {commercialConfig.proPlan.maxDevices} equipos.
+                  Elige un plan para operar en tu restaurante. Básico incluye las funciones locales; Pro agrega sincronización para hasta {commercialConfig.proPlan.maxDevices} dispositivos.
                 </p>
               </div>
               <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E6E0D4] dark:border-[#35302A] font-semibold shrink-0">
@@ -845,10 +845,16 @@ export const SettingsView: React.FC<{
                     ? 'Plan Pro'
                     : entitlement.planTier === 'local_ad_free'
                     ? 'Local Sin Anuncios'
-                    : 'Plan Gratuito'}
+                    : entitlement.planTier === 'basic' ? 'Plan Básico' : 'Sin plan activo'}
                 </span>
               </div>
             </div>
+
+            {entitlement.basicExpiresAtMs && entitlement.planTier === 'basic' && (
+              <div className="rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E6E0D4] dark:border-[#35302A] px-3.5 py-2.5 text-xs">
+                Vigencia Plan Básico: <strong>{formatDateTimeCO(entitlement.basicExpiresAtMs)}</strong>
+              </div>
+            )}
 
             {entitlement.proExpiresAtMs && (
               <div className="rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E6E0D4] dark:border-[#35302A] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -866,19 +872,19 @@ export const SettingsView: React.FC<{
               </div>
             )}
 
-            {/* Dynamic 3-Tier Cards */}
+            {/* Planes comerciales */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              {/* Plan Gratuito */}
+              {/* Plan Básico */}
               <div
                 className={`rounded-2xl border p-4 space-y-2.5 ${
-                  entitlement.planTier === 'free'
+                  entitlement.planTier === 'basic'
                     ? 'bg-[#FAF7F2] dark:bg-[#26221E] border-[#1C1917] dark:border-[#FFD768]'
                     : 'bg-[#FAF7F2] dark:bg-[#26221E] border-[#E6E0D4] dark:border-[#35302A]'
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-sm">{commercialConfig.freePlan.name}</span>
-                  <span className="font-extrabold text-sm tabular-nums">$0</span>
+                  <span className="font-bold text-sm">{commercialConfig.basicPlan.name}</span>
+                  <span className="font-extrabold text-sm tabular-nums">{formatCOP(commercialConfig.basicPlan.monthlyPriceCop)}/mes</span>
                 </div>
                 <ul className="space-y-1 text-[11px] text-[#575049] dark:text-[#BFB7AC]">
                   <li className="flex items-center gap-1.5">
@@ -891,9 +897,19 @@ export const SettingsView: React.FC<{
                   </li>
                   <li className="flex items-center gap-1.5">
                     <Check className="w-3.5 h-3.5 text-[#166534] shrink-0" />
-                    <span>{commercialConfig.freePlan.maxDevices} dispositivo operativo · publicidad discreta</span>
+                    <span>1 dispositivo operativo · publicidad discreta</span>
                   </li>
                 </ul>
+                {basicCurrent ? (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#EBF7EE] border border-[#B7E1C4] text-[11px] font-semibold text-[#166534]">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Plan Básico vigente{entitlement.basicExpiresAtMs ? ` hasta ${formatDateTimeCO(entitlement.basicExpiresAtMs)}` : ''}</span>
+                  </div>
+                ) : (
+                  <button type="button" disabled={!canBuyBasic} onClick={() => openLicenseModal('basic')} className="w-full py-2 rounded-xl bg-[#FFD768] hover:bg-[#F5C64A] disabled:opacity-50 text-[#1C1917] text-[11px] font-bold">
+                    Activar Plan Básico · {formatCOP(commercialConfig.basicPlan.monthlyPriceCop)}/mes
+                  </button>
+                )}
               </div>
 
               {/* Plan Local Sin Anuncios */}
@@ -1132,7 +1148,7 @@ export const SettingsView: React.FC<{
       />
 
       <RemoveAdsModal
-        open={removeAdsModalOpen && canManageRemoveAds && (licenseModalMode === 'pro' ? canBuyPro : canBuyLocal)}
+        open={removeAdsModalOpen && canManageRemoveAds && (licenseModalMode === 'pro' ? canBuyPro : licenseModalMode === 'basic' ? canBuyBasic : canBuyLocal)}
         restaurantId={billingId}
         commercialConfig={commercialConfig}
         initialMode={licenseModalMode}

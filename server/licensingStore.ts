@@ -39,7 +39,7 @@ export interface StoredLicenseCode {
   id: string;
   codeHash: string;
   codePreview: string;
-  planTier: 'local_ad_free' | 'pro';
+  planTier: 'basic' | 'local_ad_free' | 'pro';
   cycle: LicenseCycle;
   durationDays: number | null;
   grantAdFreePermanent: boolean;
@@ -79,6 +79,7 @@ export interface StoredRestaurantBilling {
   adFreePermanent: boolean;
   adFreePaymentRef?: string;
   proExpiresAtMs: number | null;
+  basicExpiresAtMs?: number | null;
   proRevoked: boolean;
   revocationEpoch: number;
   maxDevicesOverride: number | null;
@@ -138,7 +139,11 @@ export function normalizeCodeInput(code: string): string {
   return code.trim().toUpperCase().replace(/\s+/g, '');
 }
 
-export function generateCsprngCode(prefix: string, groups = 3, groupLen = 4): string {
+export function storeBasicDurationDays(cfg: CommercialConfig): number {
+  return Math.max(1, Math.min(366, Math.round(cfg.basicPlan.monthlyDurationDays || 30)));
+}
+
+function generateCsprngCode(prefix: string, groups = 3, groupLen = 4): string {
   const totalChars = groups * groupLen;
   const bytes = crypto.randomBytes(totalChars * 2);
   let chars = '';
@@ -225,7 +230,7 @@ export function signEntitlementPayload(
 function emptyStore(): LicensingStoreData {
   return {
     version: 1,
-    commercialConfig: { ...DEFAULT_COMMERCIAL_CONFIG, updatedAtMs: Date.now() },
+    commercialConfig: normalizeCommercialConfig({ ...DEFAULT_COMMERCIAL_CONFIG, updatedAtMs: Date.now() }),
     restaurants: Object.create(null),
     licenseCodes: Object.create(null),
     deviceLinkCodes: Object.create(null),
@@ -251,6 +256,7 @@ export function readLicensingStore(storePath: string): LicensingStoreData {
             adFreePermanent: Boolean(v.adFreePermanent),
             adFreePaymentRef: v.adFreePaymentRef ? String(v.adFreePaymentRef) : undefined,
             proExpiresAtMs: typeof v.proExpiresAtMs === 'number' ? v.proExpiresAtMs : null,
+            basicExpiresAtMs: typeof v.basicExpiresAtMs === 'number' ? v.basicExpiresAtMs : null,
             proRevoked: Boolean(v.proRevoked),
             revocationEpoch: Math.max(0, Number(v.revocationEpoch || 0)),
             maxDevicesOverride:
@@ -345,6 +351,7 @@ export function getOrCreateRestaurantBilling(
     ownerUid: meta?.ownerUid || '',
     adFreePermanent: false,
     proExpiresAtMs: null,
+    basicExpiresAtMs: null,
     proRevoked: false,
     revocationEpoch: 0,
     maxDevicesOverride: null,
@@ -367,8 +374,9 @@ export function computeRestaurantMaxDevices(
     !billing.proRevoked &&
     billing.proExpiresAtMs !== null &&
     nowMs <= billing.proExpiresAtMs + graceMs;
+  const basicActive = typeof billing.basicExpiresAtMs === 'number' && nowMs <= billing.basicExpiresAtMs + graceMs;
   if (!proActive) {
-    return cfg.freePlan.maxDevices || 1;
+    return basicActive ? 1 : cfg.freePlan.maxDevices || 1;
   }
   return Math.max(1,Math.min(5,billing.maxDevicesOverride ?? cfg.proPlan.maxDevices ?? 5));
 }
@@ -386,11 +394,14 @@ export function buildEntitlementPayloadForRestaurant(
     billing.proExpiresAtMs !== null &&
     nowMs <= billing.proExpiresAtMs + graceMs;
   const proActive = !billing.proRevoked && billing.proExpiresAtMs !== null && proWithinGrace;
+  const basicActive = typeof billing.basicExpiresAtMs === 'number' && nowMs <= billing.basicExpiresAtMs + graceMs;
   const maxDevices = computeRestaurantMaxDevices(billing, cfg, nowMs);
   const planTier: CommercialPlanTier = proActive
     ? 'pro'
     : billing.adFreePermanent
     ? 'local_ad_free'
+    : basicActive
+    ? 'basic'
     : 'free';
 
   return {
@@ -402,6 +413,7 @@ export function buildEntitlementPayloadForRestaurant(
     adFreePermanent: billing.adFreePermanent,
     proActive,
     proExpiresAtMs: billing.proRevoked ? null : billing.proExpiresAtMs,
+    basicExpiresAtMs: billing.basicExpiresAtMs ?? null,
     maxDevices,
     gracePeriodMs: graceMs,
     offlineCheckMaxMs,
@@ -430,10 +442,13 @@ export function toRestaurantBillingSummary(
     !billing.proRevoked &&
     billing.proExpiresAtMs !== null &&
     nowMs <= billing.proExpiresAtMs + graceMs;
+  const basicActive = typeof billing.basicExpiresAtMs === 'number' && nowMs <= billing.basicExpiresAtMs + graceMs;
   const effectiveTier: CommercialPlanTier = proActive
     ? 'pro'
     : billing.adFreePermanent
     ? 'local_ad_free'
+    : basicActive
+    ? 'basic'
     : 'free';
 
   return {
@@ -444,6 +459,7 @@ export function toRestaurantBillingSummary(
     adFreePermanent: billing.adFreePermanent,
     adFreePaymentRef: billing.adFreePaymentRef,
     proExpiresAtMs: billing.proRevoked ? null : billing.proExpiresAtMs,
+    basicExpiresAtMs: billing.basicExpiresAtMs ?? null,
     proRevoked: billing.proRevoked,
     revocationEpoch: billing.revocationEpoch,
     maxDevices: computeRestaurantMaxDevices(billing, cfg, nowMs),
@@ -491,7 +507,7 @@ export function toLicenseCodeSummary(
 export function generateBatchLicenseCodes(params: {
   store: LicensingStoreData;
   actorUid: string;
-  planTier: 'local_ad_free' | 'pro';
+  planTier: 'basic' | 'local_ad_free' | 'pro';
   cycle: LicenseCycle;
   durationDays?: number | null;
   grantAdFreePermanent?: boolean;
@@ -512,19 +528,23 @@ export function generateBatchLicenseCodes(params: {
     throw new Error('ID de restaurante destino inválido.');
   }
 
-  const cycle = params.planTier === 'local_ad_free' ? 'permanent' : params.cycle;
-  const defaultDays = resolveCycleDurationDays(cycle, store.commercialConfig);
+  const cycle = params.planTier === 'local_ad_free' ? 'permanent' : params.planTier === 'basic' ? 'monthly' : params.cycle;
+  const defaultDays = params.planTier === 'basic'
+    ? Math.max(1, Math.min(366, Math.round(store.commercialConfig.basicPlan.monthlyDurationDays || 30)))
+    : resolveCycleDurationDays(cycle, store.commercialConfig);
   const durationDays =
     params.planTier === 'local_ad_free'
       ? null
+      : params.planTier === 'basic'
+      ? defaultDays
       : typeof params.durationDays === 'number'
       ? Math.max(1, Math.min(3650, Math.round(params.durationDays)))
       : defaultDays;
 
   const grantAdFreePermanent =
-    params.planTier === 'local_ad_free' || Boolean(params.grantAdFreePermanent);
+    params.planTier === 'local_ad_free' || (params.planTier !== 'basic' && Boolean(params.grantAdFreePermanent));
   const maxDevices =
-    params.planTier === 'local_ad_free'
+    params.planTier !== 'pro'
       ? 1
       : Math.max(
           1,
@@ -541,7 +561,7 @@ export function generateBatchLicenseCodes(params: {
       ? now + Math.min(365, Math.round(params.activationExpiryDays)) * DAY_MS
       : null;
 
-  const prefix = params.planTier === 'local_ad_free' ? 'CMD-LOC' : 'CMD-PRO';
+  const prefix = params.planTier === 'local_ad_free' ? 'CMD-LOC' : params.planTier === 'basic' ? 'CMD-BAS' : 'CMD-PRO';
   const created: Array<{ summary: PlatformLicenseCodeSummary; rawCode: string }> = [];
 
   for (let i = 0; i < qty; i += 1) {
@@ -630,6 +650,14 @@ export function redeemLicenseCodeInStore(params: {
   if (matched.grantAdFreePermanent || matched.planTier === 'local_ad_free') {
     billing.adFreePermanent = true;
     billing.adFreePaymentRef = (params.nequiReference || matched.codePreview).slice(0, 64);
+  }
+
+  if (matched.planTier === 'basic') {
+    const durationDays = Math.max(1, matched.durationDays || storeBasicDurationDays(params.store.commercialConfig));
+    const currentBase = typeof billing.basicExpiresAtMs === 'number' && billing.basicExpiresAtMs > now
+      ? billing.basicExpiresAtMs
+      : now;
+    billing.basicExpiresAtMs = currentBase + durationDays * DAY_MS;
   }
 
   if (matched.planTier === 'pro') {

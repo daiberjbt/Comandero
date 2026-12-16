@@ -17,14 +17,16 @@ export function friendlyError(error: unknown, fallback = 'No pudimos completar e
 }
 
 export function purchaseOptions(input: {
-  role: string; isOnline: boolean; adFreePermanent: boolean; proSyncActive: boolean;
+  role: string; isOnline: boolean; adFreePermanent: boolean; proSyncActive: boolean; basicActive?: boolean;
   proExpiresAtMs?: number | null; inGracePeriod: boolean; nowMs?: number;
 }) {
   const canManage = input.role === 'admin';
   const proCurrent = input.proSyncActive || input.inGracePeriod ||
     (typeof input.proExpiresAtMs === 'number' && input.proExpiresAtMs > (input.nowMs ?? Date.now()));
+  const basicCurrent = Boolean(input.basicActive) && !proCurrent && !input.adFreePermanent;
   return {
-    canManage, proCurrent,
+    canManage, proCurrent, basicCurrent,
+    canBuyBasic: canManage && input.isOnline && !basicCurrent && !proCurrent && !input.adFreePermanent,
     canBuyLocal: canManage && input.isOnline && !input.adFreePermanent && !proCurrent,
     canBuyPro: canManage && input.isOnline && !proCurrent,
   };
