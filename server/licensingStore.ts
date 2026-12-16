@@ -87,6 +87,10 @@ export interface StoredRestaurantBilling {
   accountSession?: UserSession;
   trialAssigned: boolean;
   legacyMigrated: boolean;
+  accountStatus: 'active' | 'revoked' | 'deleted';
+  accountStatusChangedAtMs?: number;
+  accountStatusChangedByUid?: string;
+  accountStatusReason?: string;
   updatedAtMs: number;
 }
 
@@ -265,6 +269,10 @@ export function readLicensingStore(storePath: string): LicensingStoreData {
             accountSession: v.accountSession,
             trialAssigned: Boolean(v.trialAssigned),
             legacyMigrated: Boolean(v.legacyMigrated),
+            accountStatus: v.accountStatus === 'revoked' || v.accountStatus === 'deleted' ? v.accountStatus : 'active',
+            accountStatusChangedAtMs: typeof v.accountStatusChangedAtMs === 'number' ? v.accountStatusChangedAtMs : undefined,
+            accountStatusChangedByUid: typeof v.accountStatusChangedByUid === 'string' ? v.accountStatusChangedByUid : undefined,
+            accountStatusReason: typeof v.accountStatusReason === 'string' ? v.accountStatusReason.slice(0, 300) : undefined,
             updatedAtMs: Number(v.updatedAtMs || Date.now()),
           };
         }
@@ -358,6 +366,7 @@ export function getOrCreateRestaurantBilling(
     devices: Object.create(null),
     trialAssigned: false,
     legacyMigrated: false,
+    accountStatus: 'active',
     updatedAtMs: Date.now(),
   };
   store.restaurants[restaurantId] = created;
@@ -467,6 +476,9 @@ export function toRestaurantBillingSummary(
     devices: devicesList,
     trialAssigned: billing.trialAssigned,
     legacyMigrated: billing.legacyMigrated,
+    accountStatus: billing.accountStatus || 'active',
+    accountStatusChangedAtMs: billing.accountStatusChangedAtMs,
+    accountStatusReason: billing.accountStatusReason,
     updatedAtMs: billing.updatedAtMs,
   };
 }
