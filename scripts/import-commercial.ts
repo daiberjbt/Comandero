@@ -29,7 +29,7 @@ async function main() {
         restaurantId: id, name: id, ownerUid: '', adFreePermanent: true,
         adFreePaymentRef: rec.nequiReference, proExpiresAtMs: null, proRevoked: false,
         revocationEpoch: 0, maxDevicesOverride: null, devices: {}, trialAssigned: false,
-        legacyMigrated: true, updatedAtMs: rec.issuedAtMs,
+        legacyMigrated: true, accountStatus: 'active', updatedAtMs: rec.issuedAtMs,
       };
     } else if (!store.restaurants[id].legacyMigrated && store.restaurants[id].revocationEpoch === 0) {
       store.restaurants[id].adFreePermanent = true;
