@@ -5,6 +5,7 @@ import { Layout, type NavTab } from './components/Layout';
 import { ComanderoProvider, useComandero } from './context/ComanderoContext';
 import { getAllowedTabsForRole, getDefaultTabForRole } from './utils/rbac';
 import { normalizeNavigation, navigationPath, sameNavigation, type NavigationEntry, type NavigationSection } from './utils/navigationHistory';
+import { isBillingOwnerAccount } from './utils/commercialAccess';
 
 const PlanAccessGate = lazy(() =>
   import('./components/PlanAccessGate').then((m) => ({ default: m.PlanAccessGate }))
@@ -182,12 +183,12 @@ function ComanderoAppShell() {
 
   const hasPaidEntitlement = entitlement.planTier !== 'free' || entitlement.adFreePermanent;
   if((accountSession.mode==='active'||accountSession.mode==='finish_only')&&!isPlatformAdmin&&!hasPaidEntitlement){
-    const isBillingOwner = role === 'admin' && (restaurant.id.startsWith('local_') || restaurant.ownerId === firebaseUser.uid);
+    const isBillingOwner = isBillingOwnerAccount({ role, restaurantId: restaurant.id, ownerId: restaurant.ownerId, uid: firebaseUser.uid });
     return <Suspense fallback={<ModuleLoadingFallback fullScreen />}><PlanAccessGate isOwner={isBillingOwner} /></Suspense>;
   }
 
   if(accountSession.mode==='subscription_suspended' && !isPlatformAdmin){
-    const isBillingOwner = role === 'admin' && (restaurant.id.startsWith('local_') || restaurant.ownerId === firebaseUser.uid);
+    const isBillingOwner = isBillingOwnerAccount({ role, restaurantId: restaurant.id, ownerId: restaurant.ownerId, uid: firebaseUser.uid });
     return <Suspense fallback={<ModuleLoadingFallback fullScreen />}><PlanAccessGate isOwner={isBillingOwner} /></Suspense>;
   }
 
