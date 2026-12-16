@@ -227,7 +227,7 @@ export const AuthScreen: React.FC = () => {
                       {mode === 'login'
                         ? 'Inicia sesión para entrar a tu restaurante'
                         : mode === 'register'
-                        ? 'Regístrate gratis para comenzar'
+                        ? 'Crea tu cuenta y activa un plan para comenzar'
                         : 'Ingresa tu correo para restablecer tu clave'}
                     </p>
                   </>
