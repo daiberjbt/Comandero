@@ -83,6 +83,7 @@ function ComanderoAppShell() {
     accountSession,
     transferAccountSession,
     restaurant,
+    entitlement,
     signOutCloud,
   } = useComandero();
   const qrSignal=useQRSignal();
@@ -177,6 +178,12 @@ function ComanderoAppShell() {
         <AuthScreen />
       </Suspense>
     );
+  }
+
+  const hasPaidEntitlement = entitlement.planTier !== 'free' || entitlement.adFreePermanent;
+  if((accountSession.mode==='active'||accountSession.mode==='finish_only')&&!isPlatformAdmin&&!hasPaidEntitlement){
+    const isBillingOwner = role === 'admin' && (restaurant.id.startsWith('local_') || restaurant.ownerId === firebaseUser.uid);
+    return <Suspense fallback={<ModuleLoadingFallback fullScreen />}><PlanAccessGate isOwner={isBillingOwner} /></Suspense>;
   }
 
   if(accountSession.mode==='subscription_suspended' && !isPlatformAdmin){
