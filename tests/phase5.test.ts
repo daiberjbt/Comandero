@@ -21,6 +21,7 @@ import {
   generateBatchLicenseCodes,
   loadOrGenerateSigningKeys,
   readLicensingStore,
+  redeemLicenseCodeInStore,
   signEntitlementPayload,
 } from '../server/licensingStore.ts';
 import type { SignedEntitlementPayload } from '../src/types/models.ts';
@@ -126,6 +127,7 @@ test('Configuración comercial dinámica: resuelve precios y ciclos sin constant
   const custom = normalizeCommercialConfig({
     ...DEFAULT_COMMERCIAL_CONFIG,
     localAdFreePlan: { ...DEFAULT_COMMERCIAL_CONFIG.localAdFreePlan, priceCop: 35000 },
+    basicPlan: { ...DEFAULT_COMMERCIAL_CONFIG.basicPlan, monthlyPriceCop: 22900 },
     proPlan: {
       ...DEFAULT_COMMERCIAL_CONFIG.proPlan,
       monthlyPriceCop: 12900,
@@ -134,10 +136,72 @@ test('Configuración comercial dinámica: resuelve precios y ciclos sin constant
     },
   });
   assert.equal(resolveCycleAmountCop('local_ad_free', 'permanent', custom), 35000);
+  assert.equal(resolveCycleAmountCop('basic', 'monthly', custom), 22900);
   assert.equal(resolveCycleAmountCop('pro', 'monthly', custom), 12900);
   assert.equal(resolveCycleAmountCop('pro', 'quarterly', custom), 34900);
   assert.equal(resolveCycleDurationDays('annual', custom), 365);
   assert.equal(custom.proPlan.maxDevices, 7);
+  assert.equal(custom.basicPlan.monthlyPriceCop, 22900);
+  assert.equal(custom.basicPlan.maxDevices, 1);
+});
+
+
+test('Plan Básico mensual: código fija precio de compra, activa 1 dispositivo y vence tras su período', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'comandero-basic-'));
+  try {
+    const store = readLicensingStore(path.join(tmp, 'licensing.json'));
+    const signingKeys = loadOrGenerateSigningKeys(path.join(tmp, 'signing-keys.json'));
+    store.commercialConfig.basicPlan.monthlyPriceCop = 19900;
+
+    const [issued] = generateBatchLicenseCodes({
+      store,
+      actorUid: 'u_platform',
+      planTier: 'basic',
+      cycle: 'monthly',
+      targetRestaurantId: 'rest_basic',
+      quantity: 1,
+    });
+    assert.equal(issued.summary.amountCop, 19900);
+    assert.equal(issued.summary.cycle, 'monthly');
+    assert.equal(issued.summary.durationDays, 30);
+    assert.equal(issued.summary.maxDevices, 1);
+
+    // A later price change must not rewrite an already issued purchase.
+    store.commercialConfig.basicPlan.monthlyPriceCop = 25900;
+    assert.equal(store.licenseCodes[issued.summary.id].amountCop, 19900);
+
+    const redeemed = redeemLicenseCodeInStore({
+      store,
+      signingKeys,
+      rawCode: issued.rawCode,
+      restaurantId: 'rest_basic',
+      actorUid: 'u_basic_owner',
+      nequiReference: 'NEQ-BASIC-01',
+      nowMs: Date.now(),
+    });
+    assert.equal(redeemed.payload.planTier, 'basic');
+    assert.equal(redeemed.payload.maxDevices, 1);
+    assert.ok(typeof redeemed.payload.basicExpiresAtMs === 'number');
+
+    const active = evaluateVerifiedEntitlement({
+      payload: redeemed.payload,
+      expectedRestaurantId: 'rest_basic',
+      nowMs: Date.now() + 15 * 24 * 60 * 60 * 1000,
+    });
+    assert.equal(active.planTier, 'basic');
+    assert.equal(active.basicActive, true);
+    assert.equal(active.maxDevices, 1);
+
+    const expired = evaluateVerifiedEntitlement({
+      payload: redeemed.payload,
+      expectedRestaurantId: 'rest_basic',
+      nowMs: redeemed.payload.basicExpiresAtMs! + 96 * 60 * 60 * 1000,
+    });
+    assert.equal(expired.basicActive, false);
+    assert.equal(expired.planTier, 'free');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('Criptografía ECDSA P-256: verifica firma válida offline, rechaza alteraciones y separa adFreePermanent de Pro', async () => {
@@ -261,7 +325,7 @@ test('Códigos CSPRNG de un solo uso y atomicidad ante canje concurrente', async
     created: Array<{ rawCode: string; summary: { id: string } }>;
   };
   const rawCode = genData.created[0].rawCode;
-  assert.match(rawCode, /^CMD-(PRO|LOC)-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  assert.match(rawCode, /^CMD-(PRO|LOC|BAS)-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
 
   // Ensure server store saved hash ONLY, not plaintext code
   const persistedRaw = fs.readFileSync(srv.licensingStorePath, 'utf8');
