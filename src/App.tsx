@@ -6,6 +6,9 @@ import { ComanderoProvider, useComandero } from './context/ComanderoContext';
 import { getAllowedTabsForRole, getDefaultTabForRole } from './utils/rbac';
 import { normalizeNavigation, navigationPath, sameNavigation, type NavigationEntry, type NavigationSection } from './utils/navigationHistory';
 
+const PlanAccessGate = lazy(() =>
+  import('./components/PlanAccessGate').then((m) => ({ default: m.PlanAccessGate }))
+);
 const AuthScreen = lazy(() =>
   import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }))
 );
@@ -79,6 +82,7 @@ function ComanderoAppShell() {
     createDirectOrder,
     accountSession,
     transferAccountSession,
+    restaurant,
     signOutCloud,
   } = useComandero();
   const qrSignal=useQRSignal();
@@ -173,6 +177,11 @@ function ComanderoAppShell() {
         <AuthScreen />
       </Suspense>
     );
+  }
+
+  if(accountSession.mode==='subscription_suspended' && !isPlatformAdmin){
+    const isBillingOwner = role === 'admin' && (restaurant.id.startsWith('local_') || restaurant.ownerId === firebaseUser.uid);
+    return <Suspense fallback={<ModuleLoadingFallback fullScreen />}><PlanAccessGate isOwner={isBillingOwner} /></Suspense>;
   }
 
   if(accountSession.mode!=='active' && accountSession.mode!=='finish_only'){
