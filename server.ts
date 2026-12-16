@@ -3,7 +3,7 @@ import { createExpenseRepository } from './server/expenseRepository.ts';
 import { createMenuOfferRepository,issuePromotionRecoveryPermit,verifyPromotionRecoveryPermit } from './server/menuOfferRepository.ts';
 import { registerPublicMenuRoutes } from './server/publicMenuRoutes.ts';
 import { createPublicMenuRepository, type PublicMenuRepository } from './server/publicMenuRepository.ts';
-import { decideSession, transferDeviceSlot, hasLivePro, staffLeaseEnd, ownerOnlyDevices } from './server/sessionPolicy.ts';
+import { decideSession, transferDeviceSlot, hasLivePro, hasLivePaidPlan, staffLeaseEnd, ownerOnlyDevices } from './server/sessionPolicy.ts';
 import crypto from 'node:crypto';
 import { createSlidingWindowRateLimiter } from './server/requestLimits.ts';
 import fs from 'node:fs';
@@ -717,10 +717,10 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const outcome = await mutateCommercial({restaurantId,accountId}, ({store},save) => {
       const account = getOrCreateRestaurantBilling(store,accountId,{ownerUid:uid});
       const billing = store.restaurants[restaurantId];
-      const tier = billing && !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs ? 'pro' : billing?.adFreePermanent ? 'local_ad_free' : 'free';
+      const tier = billing && !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs ? 'pro' : billing?.adFreePermanent ? 'local_ad_free' : typeof billing?.basicExpiresAtMs === 'number' && billing.basicExpiresAtMs > nowMs ? 'basic' : 'free';
       const previous = account.accountSession;
       const owner=restaurantId===accountId || billing?.ownerUid===uid;
-      if(!owner&&!hasLivePro(billing,nowMs))return {ok:false as const,code:'subscription_suspended',generation:previous?.generation};
+      if((owner&&!hasLivePaidPlan(billing,nowMs))||(!owner&&!hasLivePro(billing,nowMs)))return {ok:false as const,code:'subscription_suspended',generation:previous?.generation};
       const config=normalizeCommercialConfig(store.commercialConfig);
       const decision = decideSession({uid,deviceId,nowMs,tier,previous,confirmGeneration,authTimeSec,policy:{freeOfflineHours:config.sessionFreeOfflineHours??24,paidOfflineHours:config.sessionPaidOfflineHours??72,transfersPerDay:config.sessionTransfersPerDay??2}});
       if (!decision.ok) return {...decision,generation:previous?.generation};
