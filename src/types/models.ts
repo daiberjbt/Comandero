@@ -191,6 +191,9 @@ export interface PlatformRestaurantBillingSummary {
   devices: DeviceSession[];
   trialAssigned: boolean;
   legacyMigrated?: boolean;
+  accountStatus: 'active' | 'revoked' | 'deleted';
+  accountStatusChangedAtMs?: number;
+  accountStatusReason?: string;
   updatedAtMs: number;
 }
 
