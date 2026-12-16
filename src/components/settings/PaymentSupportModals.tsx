@@ -93,7 +93,7 @@ export const VoluntarySupportModal: React.FC<SupportModalProps> = ({
               <p className="text-xs text-[#6E675F] dark:text-[#A8A095]">
                 {step === 'donate'
                   ? 'Aporte económico voluntario desde $5.000 COP.'
-                  : 'Comandero es 100% gratis, sin pagos obligatorios.'}
+                  : 'Comandero ofrece planes de suscripción y opciones para apoyar su desarrollo.'}
               </p>
             </div>
           </div>
@@ -110,7 +110,7 @@ export const VoluntarySupportModal: React.FC<SupportModalProps> = ({
         {step === 'menu' ? (
           <>
             <p className="text-xs text-[#575049] dark:text-[#BFB7AC] leading-relaxed">
-              Puedes usar Comandero de forma ilimitada y sin costo en tu negocio. Si te resulta útil y quieres contribuir de manera voluntaria a que siga creciendo, puedes hacerlo así:
+              Si Comandero te resulta útil y quieres contribuir de manera voluntaria a que siga creciendo, puedes hacerlo así:
             </p>
 
             <div className="space-y-2.5 text-xs">
