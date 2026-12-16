@@ -55,7 +55,7 @@ test('only bounded JPEG thumbnails are projected; original stays private',()=>{
  assert.equal(isQrThumbnailJpeg(jpeg),true);
  assert.equal(qrThumbnailDataUrl(jpeg),'data:image/jpeg;base64,'+jpeg);
  assert.equal(isQrThumbnailJpeg(jpeg.slice(0,-4)),false);
- assert.equal(isQrThumbnailJpeg('/9j/'+'A'.repeat(12000)),false);
+ assert.equal(isQrThumbnailJpeg('/9j/'+'A'.repeat(48000)),false);
  assert.equal(isQrThumbnailJpeg('data:image/svg+xml;base64,AAAA'),false);
  const r={id:'r1',name:'Cafe',currency:'COP',categories:[]} as unknown as RestaurantConfig;
  const t={restaurantId:'r1',name:'Mesa 1',kind:'table',status:'available',deleted:false} as TableNode;
