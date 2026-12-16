@@ -147,6 +147,19 @@ test('Phase 3 - 4. Heavy blob guard blocks Base64, PDF payloads, local image fie
     () => assertNoHeavyBlobPayload({ id: 'doc_2', huge: 'x'.repeat(12_001) }),
     /HEAVY_BLOB_REJECTED/
   );
+
+  // Only the explicitly bounded public QR thumbnail may exceed the generic 12 KB string cap.
+  assert.doesNotThrow(() =>
+    assertNoHeavyBlobPayload({ id: 'prod_2', qrThumbnailJpeg: '/9j/' + 'A'.repeat(20_000) })
+  );
+  assert.throws(
+    () => assertNoHeavyBlobPayload({ id: 'prod_2', qrThumbnailJpeg: '/9j/' + 'A'.repeat(48_000) }),
+    /HEAVY_BLOB_REJECTED/
+  );
+  assert.throws(
+    () => assertNoHeavyBlobPayload({ id: 'prod_2', qrThumbnailJpeg: 'data:image/jpeg;base64,' + 'A'.repeat(100) }),
+    /HEAVY_BLOB_REJECTED/
+  );
 });
 
 test('Phase 3 - 5. Version comparison and cursor-based history pagination work deterministically', () => {

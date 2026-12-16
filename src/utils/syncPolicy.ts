@@ -168,6 +168,16 @@ export function assertNoHeavyBlobPayload(payload: unknown, label = 'payload', de
           `HEAVY_BLOB_REJECTED: El campo local "${key}" no puede sincronizarse a Firestore.`
         );
       }
+      // The public QR thumbnail is the only bounded Base64 exception. Keep
+      // the 48 KB Firestore rule limit aligned with qrThumbnailJpeg.
+      if (key === 'qrThumbnailJpeg') {
+        if (val !== null && val !== undefined &&
+            (typeof val !== 'string' || val.length > 48_000 ||
+             !/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(val))) {
+          throw new Error('HEAVY_BLOB_REJECTED: qrThumbnailJpeg debe ser JPEG Base64 válido y no superar 48 KB.');
+        }
+        continue;
+      }
       assertNoHeavyBlobPayload(val, `${label}.${key}`, depth + 1);
     }
   }
