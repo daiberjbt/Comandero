@@ -62,6 +62,8 @@ test('all roles share one restaurant quota',()=>{
 test('owner session requires a current paid plan; Basic expires monthly',()=>{
  assert.equal(hasLivePaidPlan({proRevoked:false,proExpiresAtMs:null,basicExpiresAtMs:200},199),true);
  assert.equal(hasLivePaidPlan({proRevoked:false,proExpiresAtMs:null,basicExpiresAtMs:200},200),false);
+ assert.equal(hasLivePaidPlan({proRevoked:false,proExpiresAtMs:null,basicExpiresAtMs:200},220,20),false);
+ assert.equal(hasLivePaidPlan({proRevoked:false,proExpiresAtMs:null,basicExpiresAtMs:200},219,20),true);
  assert.equal(hasLivePaidPlan({proRevoked:false,proExpiresAtMs:null,adFreePermanent:true},999),true);
  assert.equal(hasLivePaidPlan({proRevoked:false,proExpiresAtMs:500},499),true);
  assert.equal(hasLivePaidPlan({proRevoked:true,proExpiresAtMs:500,basicExpiresAtMs:100},100),false);
