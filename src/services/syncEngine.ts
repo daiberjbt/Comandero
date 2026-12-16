@@ -2043,9 +2043,13 @@ async function syncSingleOutboxOp(
       | { status: 'ok'; order: OrderRecord; cashSession?: CashSession; table?: TableNode; writes: number }
       | { status: 'conflict'; conflict: SyncConflict; remoteOrder: OrderRecord };
 
+    let syncStage = 'order:read_order';
     const txResult = await runTransaction<TxResult>(db, async (tx) => {
+      syncStage = 'order:read_order';
       const orderSnap = await tx.get(orderRef);
+      syncStage = cashSessionRef ? 'order:read_cash_session' : 'order:read_table';
       const cashSnap = cashSessionRef ? await tx.get(cashSessionRef) : null;
+      syncStage = tableRef ? 'order:read_table' : 'order:prepare';
       const tableSnap = tableRef ? await tx.get(tableRef) : null;
       recordQueryExecuted(
         (orderSnap.exists() ? 1 : 0) +
@@ -2170,6 +2174,7 @@ async function syncSingleOutboxOp(
       }
 
       let writes = 0;
+      syncStage = !orderExisted ? 'order:write_create' : 'order:write_update';
       if (!orderExisted) {
         tx.set(orderRef, {
           ...sanitizeOrderForCloud(finalOrder, true),
@@ -2190,6 +2195,7 @@ async function syncSingleOutboxOp(
       }
 
       if (cashSessionRef && updatedCashSession) {
+        syncStage = 'order:write_cash_session';
         tx.update(cashSessionRef, {
           ...sanitizeCashSessionForCloud(updatedCashSession, false),
           updatedAt: serverTimestamp(),
@@ -2198,6 +2204,7 @@ async function syncSingleOutboxOp(
       }
 
       if (tableRef && updatedTable) {
+        syncStage = 'order:write_table';
         if (releaseTableId && (finalOrder.status === 'paid' || finalOrder.status === 'cancelled')) {
           tx.update(tableRef, {
             status: 'available',
@@ -2218,6 +2225,7 @@ async function syncSingleOutboxOp(
         }
       }
 
+      syncStage = `order:commit:${writes}_writes`;
       return {
         status: 'ok',
         order: finalOrder,
@@ -2225,6 +2233,9 @@ async function syncSingleOutboxOp(
         table: updatedTable,
         writes,
       };
+    }).catch((err) => {
+      if (err && typeof err === 'object') Object.assign(err, { syncStage });
+      throw err;
     });
 
     if (txResult.status === 'conflict') {
