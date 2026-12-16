@@ -714,13 +714,14 @@ export function createServerApp(options?: ServerAppOptions): Express {
     const member = restaurantId !== accountId ? await fetchMembershipFn(restaurantId, uid, ctx.idToken) : {status:'active',role:'admin'} as const;
     if (!member || member.status !== 'active') {res.status(403).json({ok:false,code:member?.status==='revoked'?'member_revoked':'membership_invalid',error:'Membresía inválida.'});return;}
     const nowMs = Date.now();
+    const platformAdmin = await fetchPlatformAdminFn(uid,ctx.idToken);
     const outcome = await mutateCommercial({restaurantId,accountId}, ({store},save) => {
       const account = getOrCreateRestaurantBilling(store,accountId,{ownerUid:uid});
       const billing = store.restaurants[restaurantId];
       const tier = billing && !billing.proRevoked && billing.proExpiresAtMs !== null && billing.proExpiresAtMs > nowMs ? 'pro' : billing?.adFreePermanent ? 'local_ad_free' : typeof billing?.basicExpiresAtMs === 'number' && billing.basicExpiresAtMs > nowMs ? 'basic' : 'free';
       const previous = account.accountSession;
       const owner=restaurantId===accountId || billing?.ownerUid===uid;
-      if((owner&&!hasLivePaidPlan(billing,nowMs))||(!owner&&!hasLivePro(billing,nowMs)))return {ok:false as const,code:'subscription_suspended',generation:previous?.generation};
+      if(!platformAdmin&&((owner&&!hasLivePaidPlan(billing,nowMs))||(!owner&&!hasLivePro(billing,nowMs))))return {ok:false as const,code:'subscription_suspended',generation:previous?.generation};
       const config=normalizeCommercialConfig(store.commercialConfig);
       const decision = decideSession({uid,deviceId,nowMs,tier,previous,confirmGeneration,authTimeSec,policy:{freeOfflineHours:config.sessionFreeOfflineHours??24,paidOfflineHours:config.sessionPaidOfflineHours??72,transfersPerDay:config.sessionTransfersPerDay??2}});
       if (!decision.ok) return {...decision,generation:previous?.generation};
