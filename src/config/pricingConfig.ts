@@ -34,6 +34,16 @@ export const DEFAULT_COMMERCIAL_CONFIG: CommercialConfig = {
     cloudSync: false,
     description: 'Mesas, carta, comandas, cocina, caja y reportes locales 100% offline con anuncios discretos.',
   },
+  basicPlan: {
+    tier: 'basic',
+    name: 'Plan Básico',
+    monthlyPriceCop: 19900,
+    maxDevices: 1,
+    monthlyDurationDays: 30,
+    adFree: false,
+    cloudSync: false,
+    description: 'Todas las funciones operativas del plan anterior, en un dispositivo, con publicidad discreta.',
+  },
   localAdFreePlan: {
     tier: 'local_ad_free',
     name: 'Local Sin Anuncios',
@@ -90,12 +100,15 @@ export function resolveCycleDurationDays(
 }
 
 export function resolveCycleAmountCop(
-  planTier: 'local_ad_free' | 'pro',
+  planTier: 'basic' | 'local_ad_free' | 'pro',
   cycle: LicenseCycle,
   cfg: CommercialConfig = DEFAULT_COMMERCIAL_CONFIG
 ): number {
   if (planTier === 'local_ad_free') {
     return Math.max(0, Math.round(cfg.localAdFreePlan.priceCop));
+  }
+  if (planTier === 'basic') {
+    return Math.max(0, Math.round(cfg.basicPlan.monthlyPriceCop));
   }
   switch (cycle) {
     case 'monthly':
@@ -124,6 +137,13 @@ export function normalizeCommercialConfig(raw?: Partial<CommercialConfig> | null
       ...(raw.freePlan || {}),
       priceCop: 0,
       maxDevices: Math.max(1, Math.min(5, Math.round(Number(raw.freePlan?.maxDevices ?? 1)))),
+    },
+    basicPlan: {
+      ...DEFAULT_COMMERCIAL_CONFIG.basicPlan,
+      ...(raw.basicPlan || {}),
+      monthlyPriceCop: Math.max(0, Math.round(Number(raw.basicPlan?.monthlyPriceCop ?? 19900))),
+      maxDevices: 1,
+      monthlyDurationDays: Math.max(1, Math.min(366, Math.round(Number(raw.basicPlan?.monthlyDurationDays ?? 30)))),
     },
     localAdFreePlan: {
       ...DEFAULT_COMMERCIAL_CONFIG.localAdFreePlan,
