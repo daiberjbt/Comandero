@@ -2145,7 +2145,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const licenseCodes = Object.values(store.licenseCodes).map(c=>toLicenseCodeSummary(c,nowMs));
       res.json({ok:true,serverTimeMs:nowMs,commercialConfig, cursorMode:true, nextCursor:data.next, nextAuditCursor:audit?.next ?? null,
         totals:null,pagination:{page,pageSize:size,totalRestaurants:0,totalCodes:0,totalPayments:0,totalAudits:0},
-        restaurants:restaurants.filter(r=>!q||[r.restaurantId,r.name,r.ownerUid].some(v=>v.toLowerCase().includes(q))),
+        restaurants:restaurants.filter(r=>!q||[r.restaurantId,r.name,r.ownerUid,r.ownerEmail||''].some(v=>v.toLowerCase().includes(q))),
         licenseCodes:licenseCodes.filter(c=>!q||[c.codePreview,c.targetRestaurantId,c.redeemedRestaurantId||'',c.notes].some(v=>v.toLowerCase().includes(q))),
         payments:store.payments.filter(p=>!q||[p.restaurantId,p.nequiReference,p.codePreview||''].some(v=>v.toLowerCase().includes(q))),
         auditLog:audit?.state.store.auditLog ?? [],
@@ -2162,7 +2162,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
           ? true
           : r.restaurantId.toLowerCase().includes(q) ||
             r.name.toLowerCase().includes(q) ||
-            r.ownerUid.toLowerCase().includes(q)
+            r.ownerUid.toLowerCase().includes(q) || (r.ownerEmail || '').toLowerCase().includes(q)
       )
       .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
 
