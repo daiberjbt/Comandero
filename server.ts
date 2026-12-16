@@ -1123,9 +1123,10 @@ export function createServerApp(options?: ServerAppOptions): Express {
   routeGet('/api/licensing/public-config', safe(async (_req: Request, res: Response) => {
     const nequiCfg = getNequiConfig(options);
     const { store } = await readCommercial();
+    const commercialConfig = normalizeCommercialConfig(store.commercialConfig);
     res.json({
       serverTimeMs: Date.now(),
-      commercialConfig: store.commercialConfig,
+      commercialConfig,
       signingPublicKey: {
         keyId: signingKeys.keyId,
         publicJwk: signingKeys.publicJwk,
@@ -1135,7 +1136,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
         llave: nequiCfg.llave,
         titular: nequiCfg.titular,
         qrImageUrl: nequiCfg.qrImageUrl,
-        removeAdsAmountCop: store.commercialConfig.localAdFreePlan.priceCop,
+        removeAdsAmountCop: commercialConfig.localAdFreePlan.priceCop,
         minSupportAmountCop: nequiCfg.minSupportAmountCop,
         currency: 'COP',
       },
@@ -1414,7 +1415,7 @@ export function createServerApp(options?: ServerAppOptions): Express {
           : undefined;
       return {
         ...issued,
-        commercialConfig: store.commercialConfig,
+        commercialConfig,
         activeDeviceCount: activeDevices.length,
         maxDevices,
         deviceStatus: deviceRecord?.status || 'unregistered',
@@ -2122,10 +2123,11 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const data = await commercial.adminPage(tab as 'restaurants'|'codes'|'pricing'|'payments',size,cursor);
       const audit = tab === 'payments' && (page === 1 || auditCursor) ? await commercial.adminPage('audit',size,auditCursor) : null;
       const store = data.state.store;
+      const commercialConfig = normalizeCommercialConfig(store.commercialConfig);
       const nowMs = Date.now();
-      const restaurants = Object.values(store.restaurants).map(b=>toRestaurantBillingSummary(b,store.commercialConfig,nowMs));
+      const restaurants = Object.values(store.restaurants).map(b=>toRestaurantBillingSummary(b,commercialConfig,nowMs));
       const licenseCodes = Object.values(store.licenseCodes).map(c=>toLicenseCodeSummary(c,nowMs));
-      res.json({ok:true,serverTimeMs:nowMs,commercialConfig:store.commercialConfig, cursorMode:true, nextCursor:data.next, nextAuditCursor:audit?.next ?? null,
+      res.json({ok:true,serverTimeMs:nowMs,commercialConfig, cursorMode:true, nextCursor:data.next, nextAuditCursor:audit?.next ?? null,
         totals:null,pagination:{page,pageSize:size,totalRestaurants:0,totalCodes:0,totalPayments:0,totalAudits:0},
         restaurants:restaurants.filter(r=>!q||[r.restaurantId,r.name,r.ownerUid].some(v=>v.toLowerCase().includes(q))),
         licenseCodes:licenseCodes.filter(c=>!q||[c.codePreview,c.targetRestaurantId,c.redeemedRestaurantId||'',c.notes].some(v=>v.toLowerCase().includes(q))),
@@ -2134,10 +2136,11 @@ export function createServerApp(options?: ServerAppOptions): Express {
       }); return;
     }
     const { store } = await readCommercial({ overview: true });
+    const commercialConfig = normalizeCommercialConfig(store.commercialConfig);
     const nowMs = Date.now();
 
     const allRestaurants = Object.values(store.restaurants)
-      .map((b) => toRestaurantBillingSummary(b, store.commercialConfig, nowMs))
+      .map((b) => toRestaurantBillingSummary(b, commercialConfig, nowMs))
       .filter((r) =>
         !q
           ? true
