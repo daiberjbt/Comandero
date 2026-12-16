@@ -1398,6 +1398,11 @@ export function createServerApp(options?: ServerAppOptions): Express {
       return;
     }
 
+    let verifiedRestaurantOwnerUid = restaurantId === `acct_${authCtx.user.uid}` ? authCtx.user.uid : '';
+    if (!verifiedRestaurantOwnerUid) {
+      try { verifiedRestaurantOwnerUid = await fetchRestaurantOwnerFn(restaurantId, authCtx.idToken); } catch { verifiedRestaurantOwnerUid = ''; }
+    }
+    const isVerifiedRestaurantOwner = verifiedRestaurantOwnerUid === authCtx.user.uid;
     const nowMs = Date.now();
     const result = await mutateCommercial({ restaurantId }, ({ store, legacy }, save) => {
       const migrated = syncLegacyRecordIntoLicensing(store, legacy, restaurantId, restaurantName);
@@ -1409,8 +1414,9 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const issued = issueSignedToken(store, restaurantId, signingKeys, nowMs, {
         name: restaurantName || undefined,
       });
-      const isOwner = issued.billing.ownerUid === authCtx.user.uid || restaurantId === `acct_${authCtx.user.uid}`;
+      const isOwner = isVerifiedRestaurantOwner || issued.billing.ownerUid === authCtx.user.uid || restaurantId === `acct_${authCtx.user.uid}`;
       const priorEmail = issued.billing.ownerEmail;
+      if (isOwner) issued.billing.ownerUid = authCtx.user.uid;
       if (isOwner && authCtx.user.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(authCtx.user.email)) {
         issued.billing.ownerEmail = authCtx.user.email.slice(0, 254);
       }
