@@ -9,6 +9,8 @@ test('no raw technical error leaks to the customer',()=>{
 test('purchase controls prohibit active duplicates, staff and offline purchases',()=>{
  const base={role:'admin',isOnline:true,adFreePermanent:false,proSyncActive:false,inGracePeriod:false,nowMs:100};
  assert.equal(purchaseOptions(base).canBuyPro,true);
+ assert.equal(purchaseOptions(base).canBuyBasic,true);
+ assert.equal(purchaseOptions({...base,basicActive:true}).canBuyBasic,false);
  assert.equal(purchaseOptions({...base,adFreePermanent:true}).canBuyLocal,false);
  assert.equal(purchaseOptions({...base,adFreePermanent:true}).canBuyPro,true);
  assert.equal(purchaseOptions({...base,proSyncActive:true}).canBuyPro,false);
