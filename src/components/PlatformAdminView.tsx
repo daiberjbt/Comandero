@@ -451,6 +451,10 @@ export const PlatformAdminView: React.FC<{
                       <span className="px-2 py-0.5 rounded-lg bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E7DFD1] dark:border-[#35302A] font-mono text-[11px]">
                         {rest.restaurantId}
                       </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#6E675F] dark:text-[#A8A095]" title="Correo electrónico verificado del propietario">
+                        <span aria-hidden="true">✉</span>
+                        {rest.ownerEmail || 'Correo no registrado'}
+                      </span>
                       <span
                         className={`px-2 py-0.5 rounded-lg font-semibold ${
                           rest.effectiveTier === 'pro'
