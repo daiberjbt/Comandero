@@ -54,6 +54,7 @@ const DEFAULT_NEQUI_QR_URL = '/assets/nequi-qr.jpg';
 export interface VerifiedAuthUser {
   uid: string;
   emailVerified: boolean;
+  email?: string;
   authTimeSec?: number;
 }
 
@@ -164,6 +165,7 @@ export async function verifyFirebaseIdToken(
     iat?: number;
     auth_time?: number;
     email_verified?: boolean;
+    email?: string;
   };
   try {
     header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
@@ -208,6 +210,7 @@ export async function verifyFirebaseIdToken(
     return {
       uid: payload.sub,
       emailVerified: true,
+      email: typeof payload.email === 'string' && payload.email.length <= 254 ? payload.email.trim().toLowerCase() : undefined,
       authTimeSec: payload.auth_time,
     };
   } catch {
@@ -1406,7 +1409,12 @@ export function createServerApp(options?: ServerAppOptions): Express {
       const issued = issueSignedToken(store, restaurantId, signingKeys, nowMs, {
         name: restaurantName || undefined,
       });
-      if (migrated || !existed || (restaurantId === `acct_${authCtx.user.uid}` && (priorName !== issued.billing.name || priorOwner !== issued.billing.ownerUid))) {
+      const isOwner = issued.billing.ownerUid === authCtx.user.uid || restaurantId === `acct_${authCtx.user.uid}`;
+      const priorEmail = issued.billing.ownerEmail;
+      if (isOwner && authCtx.user.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(authCtx.user.email)) {
+        issued.billing.ownerEmail = authCtx.user.email.slice(0, 254);
+      }
+      if (migrated || !existed || (restaurantId === `acct_${authCtx.user.uid}` && (priorName !== issued.billing.name || priorOwner !== issued.billing.ownerUid)) || priorEmail !== issued.billing.ownerEmail) {
         save();
       }
       const activeDevices = listActiveDevices(issued.billing);
