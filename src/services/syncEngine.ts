@@ -2174,6 +2174,7 @@ async function syncSingleOutboxOp(
       }
 
       let writes = 0;
+      const writeTargets = ['order'];
       syncStage = !orderExisted ? 'order:write_create' : 'order:write_update';
       if (!orderExisted) {
         tx.set(orderRef, {
@@ -2201,6 +2202,7 @@ async function syncSingleOutboxOp(
           updatedAt: serverTimestamp(),
         });
         writes += 1;
+        writeTargets.push('cashSession');
       }
 
       if (tableRef && updatedTable) {
@@ -2215,6 +2217,7 @@ async function syncSingleOutboxOp(
             updatedAt: serverTimestamp(),
           });
           writes += 1;
+          writeTargets.push('table');
         } else if (kitchenTableId) {
           tx.update(tableRef, {
             status: updatedTable.status,
@@ -2222,10 +2225,11 @@ async function syncSingleOutboxOp(
             updatedAt: serverTimestamp(),
           });
           writes += 1;
+          writeTargets.push('table');
         }
       }
 
-      syncStage = `order:commit:${writes}_writes`;
+      syncStage = `order:commit:${writeTargets.join('+')}`;
       return {
         status: 'ok',
         order: finalOrder,
