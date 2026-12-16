@@ -347,7 +347,7 @@ service cloud.firestore {
       data.variants is list && data.variants.size() <= 20 && (data.variants.size() == 0 || data.variants[0] is map) &&
       data.addons is list && data.addons.size() <= 30 && (data.addons.size() == 0 || data.addons[0] is map) &&
       (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 400 && data.imageUrl.matches('^https://.+'))) &&
-      (!('qrThumbnailJpeg' in data) || data.qrThumbnailJpeg == null || (data.qrThumbnailJpeg is string && data.qrThumbnailJpeg.size() >= 32 && data.qrThumbnailJpeg.size() <= 12000 && data.qrThumbnailJpeg.matches('^/9j/[A-Za-z0-9+/]*={0,2}$'))) &&
+      (!('qrThumbnailJpeg' in data) || data.qrThumbnailJpeg == null || (data.qrThumbnailJpeg is string && data.qrThumbnailJpeg.size() >= 32 && data.qrThumbnailJpeg.size() <= 48000 && data.qrThumbnailJpeg.matches('^/9j/[A-Za-z0-9+/]*={0,2}$'))) &&
       data.deleted is bool &&
       data.version is number && data.version >= 1 &&
       data.createdAt is timestamp &&
