@@ -182,14 +182,19 @@ function ComanderoAppShell() {
   }
 
   const hasPaidEntitlement = entitlement.planTier !== 'free' || entitlement.adFreePermanent;
+  const isBillingOwner = isBillingOwnerAccount({ role, restaurantId: restaurant.id, ownerId: restaurant.ownerId, uid: firebaseUser.uid });
   if((accountSession.mode==='active'||accountSession.mode==='finish_only')&&!isPlatformAdmin&&!hasPaidEntitlement){
-    const isBillingOwner = isBillingOwnerAccount({ role, restaurantId: restaurant.id, ownerId: restaurant.ownerId, uid: firebaseUser.uid });
     return <Suspense fallback={<ModuleLoadingFallback fullScreen />}><PlanAccessGate isOwner={isBillingOwner} /></Suspense>;
   }
 
   if(accountSession.mode==='subscription_suspended' && !isPlatformAdmin){
-    const isBillingOwner = isBillingOwnerAccount({ role, restaurantId: restaurant.id, ownerId: restaurant.ownerId, uid: firebaseUser.uid });
     return <Suspense fallback={<ModuleLoadingFallback fullScreen />}><PlanAccessGate isOwner={isBillingOwner} /></Suspense>;
+  }
+
+  // A newly registered owner can be blocked before the first restaurant session exists.
+  // Show plan choices instead of the generic session error in that first-access state.
+  if(accountSession.mode==='blocked' && !isPlatformAdmin && !hasPaidEntitlement && isBillingOwner){
+    return <Suspense fallback={<ModuleLoadingFallback fullScreen />}><PlanAccessGate isOwner /></Suspense>;
   }
 
   if(accountSession.mode!=='active' && accountSession.mode!=='finish_only'){
