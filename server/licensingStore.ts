@@ -529,7 +529,9 @@ export function generateBatchLicenseCodes(params: {
   }
 
   const cycle = params.planTier === 'local_ad_free' ? 'permanent' : params.planTier === 'basic' ? 'monthly' : params.cycle;
-  const defaultDays = resolveCycleDurationDays(cycle, store.commercialConfig);
+  const defaultDays = params.planTier === 'basic'
+    ? Math.max(1, Math.min(366, Math.round(store.commercialConfig.basicPlan.monthlyDurationDays || 30)))
+    : resolveCycleDurationDays(cycle, store.commercialConfig);
   const durationDays =
     params.planTier === 'local_ad_free'
       ? null
