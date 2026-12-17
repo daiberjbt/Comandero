@@ -2112,11 +2112,13 @@ async function syncSingleOutboxOp(
         finalOrder = mergeOutcome.resolved;
       }
 
-      // A promotional payment must not silently close an order while losing its
-      // associated cash shift or releasing a table moved to another order.
-      if(local.appliedMenuOffer&&op.meta?.kind==='payment_atomic'){
+      // Promotional payments are server-owned. Never let the generic outbox
+      // write a paid promotional order: Firestore correctly rejects that path.
+      // Preserve the local financial snapshot in a conflict for owner inspection.
+      if(local.appliedMenuOffer&&(op.meta?.kind==='payment_atomic'||local.status==='paid')){
         const problem=promotionalCheckoutConflict({orderId:local.id,localTableId:local.tableId,remoteTableId:remoteOrderSnapshot?.tableId,cashSessionId,cashExists:!!cashSnap?.exists(),cashOpen:cashSnap?.data()?.status==='open',releaseTableId,tableExists:!!tableSnap?.exists(),tableOrderId:tableSnap?.data()?.currentOrderId});
-        if(problem)return {status:'conflict',remoteOrder:remoteOrderSnapshot??local,conflict:{id:generateLocalId('conf'),restaurantId,uid,tenantKey,entityType:'order',entityId:local.id,title:'Cobro promocional pendiente de conciliación',description:problem+' Verifica el dinero recibido antes de volver a cobrar.',localSnapshot:local,remoteSnapshot:remoteOrderSnapshot??local,createdAtMs:Date.now()}};
+        const reason=problem?problem+' ':'';
+        return {status:'conflict',remoteOrder:remoteOrderSnapshot??local,conflict:{id:generateLocalId('conf'),restaurantId,uid,tenantKey,entityType:'order',entityId:local.id,title:'Cobro promocional pendiente de conciliación',description:reason+'Este pago no puede sincronizarse por la ruta normal. El propietario debe consultar la resolución del cobro antes de volver a cobrar.',localSnapshot:local,remoteSnapshot:remoteOrderSnapshot??local,createdAtMs:Date.now()}};
       }
       let updatedCashSession: CashSession | undefined;
       if (cashSessionRef && cashSnap && cashSnap.exists()) {
