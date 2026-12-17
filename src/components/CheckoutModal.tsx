@@ -420,6 +420,16 @@ export const CheckoutModal: React.FC<{
                 {inspection&&<div role="status" className="space-y-1">
                   {inspection.outcome==='settled'?<><p className="font-semibold text-emerald-700 dark:text-emerald-400">Pago confirmado en servidor: {formatCOP(inspection.paidAmount)}</p><p>No recibas dinero nuevamente. Falta verificar la conciliación local.</p></>:inspection.outcome==='pending_review'?<><p className="font-semibold text-[#9A6B06] dark:text-[#F5B82E]">Reserva pendiente de revisión</p><p>Saldo de la cuenta registrada: {formatCOP(inspection.total-inspection.paidAmount)}</p><p>Intento: {inspection.attemptId}</p><p>Comprueba los medios de pago y el dinero recibido antes de resolver la reserva.</p></>:<p>Operación sin confirmar. La ausencia de una reserva no demuestra que no se recibió dinero. No repitas el cobro.</p>}
                 </div>}
+                {inspection?.outcome==='unconfirmed'&&<div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3 space-y-2">
+                  <p className="font-semibold text-amber-900 dark:text-amber-200">No hay un intento verificable en el servidor</p>
+                  <p>Por seguridad, esta pantalla no permite liberar una reserva ni registrar una conciliación nueva cuando el servidor no conserva el intento original. Que no aparezca allí no demuestra que el dinero no se haya recibido.</p>
+                  {originalPayment?<div className="space-y-1 border-t border-amber-200 dark:border-amber-800 pt-2">
+                    <p className="font-semibold">Registro local encontrado (no confirmado por el servidor)</p>
+                    {originalPayment.payments.map((payment)=><p key={payment.paymentId}>{payment.methodId}: {formatCOP(payment.amount)} · Recibido: {formatCOP(payment.receivedAmount)}</p>)}
+                    <p>Propina registrada: {formatCOP(originalPayment.tip)}</p>
+                  </div>:<p>No se encontró un registro local de liquidación para este pedido.</p>}
+                  <p>Verifica el comprobante y el movimiento real en caja. Si el dinero sí se recibió, conserva este pedido y solicita una conciliación administrativa con el identificador original. No registres otro pago ni elimines los cambios pendientes.</p>
+                </div>}
                 {inspection?.outcome==='pending_review'&&!originalPayment&&!recoveryPending&&<div className="space-y-2 border-t border-[#E7DFD1] dark:border-[#35302A] pt-3">
                   <p className="font-medium">Liberar reserva sin pago</p>
                   <label className="block">Motivo (mínimo 10 caracteres)<textarea value={releaseReason} maxLength={500} disabled={submitting||releasePending} onChange={e=>setReleaseReason(e.target.value)} className="mt-1 w-full p-2 rounded-lg border border-[#E7DFD1] dark:border-[#35302A] bg-[#FAF7F2] dark:bg-[#26221E]"/></label>
