@@ -2001,16 +2001,16 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // Read-only owner recovery must remain available after Pro expiry.
   const inspectPromotionalCheckout=useCallback(async(orderId:string):Promise<CheckoutRecoveryInspection>=>{
     const user=firebaseUser,session=accountSessionRef.current,epoch=sessionEpochRef.current,generation=session.generation;
-    if(!user||!cloudRestaurantId||restaurant.id!==cloudRestaurantId||restaurant.ownerId!==user.uid||role!=='admin'||!isOnline||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1)throw new Error('Solo el propietario con sesión vigente puede revisar este cobro.');
+    if(!user||!cloudRestaurantId||restaurant.id!==cloudRestaurantId||role!=='admin'||!isOnline||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1)throw new Error('Solo el propietario con sesión vigente puede revisar este cobro.');
     const current=()=>sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&restaurantIdRef.current===cloudRestaurantId&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
     const token=await user.getIdToken(),deviceId=await getOrCreateDeviceId();
     if(!current())throw new Error('La sesión cambió.');
     return inspectCheckoutRecovery({restaurantId:cloudRestaurantId,orderId,deviceId,generation},token,current);
-  },[firebaseUser,cloudRestaurantId,restaurant.id,restaurant.ownerId,role,isOnline]);
+  },[firebaseUser,cloudRestaurantId,restaurant.id,role,isOnline]);
 
   const releasePromotionalCheckout=useCallback(async(orderId:string,inspection:Extract<CheckoutRecoveryInspection,{outcome:'pending_review'}>,reason:string,noMoneyReceived:true):Promise<OrderRecord>=>{
     const user=firebaseUser,session=accountSessionRef.current,epoch=sessionEpochRef.current,generation=session.generation;
-    if(!user||!cloudRestaurantId||restaurant.id!==cloudRestaurantId||restaurant.ownerId!==user.uid||role!=='admin'||!isOnline||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1||noMoneyReceived!==true)throw new Error('Solo el propietario con sesión vigente puede liberar la reserva.');
+    if(!user||!cloudRestaurantId||restaurant.id!==cloudRestaurantId||role!=='admin'||!isOnline||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1||noMoneyReceived!==true)throw new Error('Solo el propietario con sesión vigente puede liberar la reserva.');
     const current=()=>sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&restaurantIdRef.current===cloudRestaurantId&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
     const [token,deviceId,pending]=await Promise.all([user.getIdToken(),getOrCreateDeviceId(),readCheckoutSettlement(user.uid,cloudRestaurantId,orderId)]);
     if(!current()||pending)throw new Error('Existe un registro financiero pendiente o la sesión cambió. Revisa los pagos antes de liberar.');
@@ -2024,11 +2024,11 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if(!current()||!await completeCheckoutRelease({uid:user.uid,audit,order})||!current())throw new Error('La liberación requiere conciliación local. No recibas dinero hasta verificar el estado.');
     await applyLocalDelta({orders:[order]});
     return order;
-  },[firebaseUser,cloudRestaurantId,restaurant.id,restaurant.ownerId,role,isOnline,applyLocalDelta]);
+  },[firebaseUser,cloudRestaurantId,restaurant.id,role,isOnline,applyLocalDelta]);
 
   const reconcilePromotionalCheckout=useCallback(async(orderId:string,inspection:Extract<CheckoutRecoveryInspection,{outcome:'pending_review'}>,reason:string,payment:{tip:number;payments:CheckoutSettlementPayment[]},moneyReceived:true):Promise<OrderRecord>=>{
     const user=firebaseUser,session=accountSessionRef.current,epoch=sessionEpochRef.current,generation=session.generation;
-    if(!user||!cloudRestaurantId||restaurant.id!==cloudRestaurantId||restaurant.ownerId!==user.uid||role!=='admin'||!isOnline||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1||moneyReceived!==true)throw new Error('Solo el propietario con sesión vigente puede conciliar el dinero recibido.');
+    if(!user||!cloudRestaurantId||restaurant.id!==cloudRestaurantId||role!=='admin'||!isOnline||session.mode!=='active'||typeof generation!=='number'||!Number.isSafeInteger(generation)||generation<1||moneyReceived!==true)throw new Error('Solo el propietario con sesión vigente puede conciliar el dinero recibido.');
     const current=()=>sessionEpochRef.current===epoch&&auth.currentUser?.uid===user.uid&&boundAccountScope()===user.uid&&restaurantIdRef.current===cloudRestaurantId&&accountSessionRef.current.mode==='active'&&accountSessionRef.current.generation===generation&&Number(accountSessionRef.current.expiresAtMs)>Date.now();
     const [token,deviceId]=await Promise.all([user.getIdTokenResult(),getOrCreateDeviceId()]);
     const authTimeSec:unknown=token.claims.auth_time;
@@ -2042,7 +2042,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if(!current()||!await completeCheckoutRecovery({journal,receipt,...snapshots})||!current())throw new Error('La recuperación requiere conciliación local. No repitas el cobro.');
     await applyLocalDelta({orders:[snapshots.order],cashSessions:[snapshots.cash],...(snapshots.table?{tables:[snapshots.table]}:{})});
     return snapshots.order;
-  },[firebaseUser,cloudRestaurantId,restaurant.id,restaurant.ownerId,role,isOnline,applyLocalDelta]);
+  },[firebaseUser,cloudRestaurantId,restaurant.id,role,isOnline,applyLocalDelta]);
 
   const reconcileOriginCheckout=useCallback(async(orderId:string):Promise<OrderRecord>=>{
     const user=firebaseUser,session=accountSessionRef.current,epoch=sessionEpochRef.current,generation=session.generation;
