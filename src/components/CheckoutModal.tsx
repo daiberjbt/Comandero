@@ -213,7 +213,7 @@ export const CheckoutModal: React.FC<{
     ]);
   };
 
-  const canInspect=securePromotion&&role==='admin'&&!!firebaseUser&&restaurant.ownerId===firebaseUser.uid&&isOnline;
+  const canInspect=securePromotion&&role==='admin'&&!!firebaseUser&&isOnline;
   const canReconcileOrigin=securePromotion&&originPending&&pendingReview&&isOnline&&effectiveCloudSyncEnabled&&entitlement.proSyncActive&&['admin','cajero'].includes(role)&&!releasePending&&!recoveryPending;
   const handleOriginResolution=async()=>{
     if(!canReconcileOrigin||busyRef.current||submitting)return;
