@@ -188,6 +188,7 @@ export const CheckoutModal: React.FC<{
   if (!orderId || !order) return null;
 
   const currentOrder = paidSuccessOrder || order;
+  const isAlreadyPaid = order.status === 'paid' && !paidSuccessOrder;
   const isPendingSync =
     isCloudLinked && (!isOnline || pendingEntityIds.has(currentOrder.id));
 
@@ -329,6 +330,7 @@ export const CheckoutModal: React.FC<{
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4">
+          {isAlreadyPaid&&securePromotion&&<p role="status" className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 p-3 text-xs text-amber-900 dark:text-amber-200">Este pedido ya está marcado como pagado en este dispositivo. Esta pantalla es únicamente para consultar y conciliar el cobro original. No se registrará un nuevo pago.</p>}
           {promotionNeedsSync&&!paidSuccessOrder&&<p role="status" className="rounded-xl bg-[#FEF3C7] text-[#92400E] p-3 text-xs">Conecta y sincroniza esta cuenta promocional antes de recibir el pago. No repitas un cobro ya recibido.</p>}
           {errorMsg && (
             <div className="rounded-xl bg-[#FDECEC] border border-[#FCA5A5] text-[#991B1B] px-3.5 py-2.5 text-xs font-medium flex items-center gap-2">
@@ -445,7 +447,7 @@ export const CheckoutModal: React.FC<{
                   {recoveryPending&&<p>La solicitud original está guardada. No vuelvas a recibir dinero.</p>}
                 </div>}
               </section>}
-              <fieldset disabled={submitting||(securePromotion&&(pendingReview||receivedConfirmed))} className="space-y-4 min-w-0">
+              <fieldset disabled={isAlreadyPaid||submitting||(securePromotion&&(pendingReview||receivedConfirmed))} className="space-y-4 min-w-0">
               {/* Bill Summary */}
               <div className="rounded-xl bg-[#FAF7F2] dark:bg-[#26221E] border border-[#E7DFD1] dark:border-[#35302A] p-4 space-y-2 text-sm">
                 <div className="flex justify-between">
@@ -725,7 +727,7 @@ export const CheckoutModal: React.FC<{
                   <span>Pre-cuenta PDF</span>
                 </button>
                 <button
-                  disabled={promotionNeedsSync || submitting || totalDraftPayment <= 0 || (securePromotion&&(pendingReview||!activeCashSession||totalDraftPayment!==remainingToPay||(!!claim&&(!claimCurrent||!receivedConfirmed))))}
+                  disabled={isAlreadyPaid || promotionNeedsSync || submitting || totalDraftPayment <= 0 || (securePromotion&&(pendingReview||!activeCashSession||totalDraftPayment!==remainingToPay||(!!claim&&(!claimCurrent||!receivedConfirmed))))}
                   onClick={securePromotion&&!claim?handleAuthorize:handleConfirmPayment}
                   className="inline-flex items-center justify-center gap-2 py-3 px-3 sm:px-4 rounded-xl bg-[#F5B82E] hover:bg-[#E5A820] text-[#1E1B18] text-xs sm:text-sm font-semibold disabled:opacity-40"
                 >
