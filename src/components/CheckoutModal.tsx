@@ -259,7 +259,7 @@ export const CheckoutModal: React.FC<{
   };
 
   const handleAuthorize=async()=>{
-    if(busyRef.current||submitting||pendingReview||promotionNeedsSync||!activeCashSession||totalDraftPayment!==remainingToPay||remainingToPay<=0)return;
+    if(isAlreadyPaid||busyRef.current||submitting||pendingReview||promotionNeedsSync||!activeCashSession||totalDraftPayment!==remainingToPay||remainingToPay<=0)return;
     busyRef.current=true;setSubmitting(true);setErrorMsg('');const scope=modalScope;
     try{const authorized=await authorizePromotionalCheckout(order.id);if(modalScopeRef.current===scope){setClaim(authorized);setOriginPending(true);}}
     catch(err){if(modalScopeRef.current===scope){setPendingReview(true);setErrorMsg(err instanceof Error?err.message:'No se confirmó la autorización.');}}
@@ -267,7 +267,7 @@ export const CheckoutModal: React.FC<{
   };
 
   const handleConfirmPayment = async () => {
-    if (busyRef.current || submitting || promotionNeedsSync || rows.length === 0 || totalDraftPayment <= 0) return;
+    if (isAlreadyPaid || busyRef.current || submitting || promotionNeedsSync || rows.length === 0 || totalDraftPayment <= 0) return;
     if(securePromotion&&(!claimCurrent||!claim||pendingReview||!receivedConfirmed||totalDraftPayment!==remainingToPay))return;
     if(securePromotion&&rows.some(r=>r.isCash&&roundCOP(r.receivedAmount)<roundCOP(r.amount))) {setErrorMsg('El efectivo recibido no cubre el importe indicado.');return;}
 
