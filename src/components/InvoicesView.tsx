@@ -18,7 +18,8 @@ const ADJUSTMENT_LABELS: Record<OrderAdjustmentType, string> = {
 export const InvoicesView: React.FC<{
   onNavigate: (tab: NavTab) => void;
   onOpenConflicts: () => void;
-}> = ({ onNavigate, onOpenConflicts }) => {
+  onOpenCheckout: (orderId: string) => void;
+}> = ({ onNavigate, onOpenConflicts, onOpenCheckout }) => {
   const {
     orders,
     restaurant,
@@ -242,6 +243,13 @@ export const InvoicesView: React.FC<{
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {role === 'admin' && selectedOrder.appliedMenuOffer && pendingEntityIds.has(selectedOrder.id) && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 p-3 space-y-2">
+                  <p className="font-semibold text-amber-900 dark:text-amber-200">Conciliación de cobro pendiente</p>
+                  <p className="text-amber-900/90 dark:text-amber-100/90">Este comprobante ya figura como pagado en este dispositivo. Consulta el estado del intento original en el servidor; no registres otro pago.</p>
+                  <button type="button" onClick={() => { const id = selectedOrder.id; setSelectedOrder(null); onOpenCheckout(id); }} className="w-full rounded-lg bg-[#FFD768] text-[#1C1917] px-3 py-2 font-semibold">Revisar cobro pendiente</button>
+                </div>
+              )}
               {isCloudLinked && pendingEntityIds.has(selectedOrder.id) && (
                 <div className="rounded-xl bg-[#FEF3C7] dark:bg-amber-950/40 border border-[#F2D388] dark:border-amber-800 px-3 py-2 text-[#92400E] dark:text-amber-200 flex items-center gap-2 font-medium">
                   <Clock className="w-4 h-4 shrink-0" />

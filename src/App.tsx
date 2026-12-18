@@ -252,7 +252,7 @@ function ComanderoAppShell() {
           />
         )}
         {effectiveTab === 'invoices' && (
-          <InvoicesView onNavigate={handleTabChange} onOpenConflicts={openConflicts} />
+          <InvoicesView onNavigate={handleTabChange} onOpenConflicts={openConflicts} onOpenCheckout={setCheckoutOrderId} />
         )}
         {effectiveTab === 'kitchen' && (
           <KitchenView onNavigate={handleTabChange} onOpenConflicts={openConflicts} />
