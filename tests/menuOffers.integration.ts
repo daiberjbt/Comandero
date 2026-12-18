@@ -302,4 +302,17 @@ test('offer REST concurrency, retries, tenant isolation and Pro expiry',async()=
 
 
 
+
+ // A missing server attempt is ambiguous: inspection must not authorize
+ // either releasing the order or inventing a new settlement.
+ const unconfirmedId='ord_unconfirmed';
+ await put('restaurants/'+r+'/orders/'+unconfirmedId,{...fullOrder,id:unconfirmedId,orderType:'direct'});
+ const unconfirmedQuote=await a.quote(r,unconfirmedId,'lunch');if(unconfirmedQuote.status!=='ok')throw new Error('Missing unconfirmed quote');
+ const unconfirmedOffer=await a.changeOrderOffer(r,unconfirmedId,{kind:'apply',quote:unconfirmedQuote.quote});if(unconfirmedOffer.status!=='ok')throw new Error('Missing unconfirmed offer');
+ const unconfirmed=await a.inspectCheckoutRecovery(r,unconfirmedId,owner,ownerSession);
+ assert.equal(unconfirmed.status,'ok');
+ if(unconfirmed.status==='ok')assert.equal(unconfirmed.outcome,'unconfirmed');
+ const missingAttempt={...winner,uid:owner,orderId:unconfirmedId,orderVersion:unconfirmedOffer.version,attemptId:'missingattempt'};
+ assert.equal((await a.releaseCheckoutWithoutPayment(r,unconfirmedId,owner,ownerSession,{attemptId:'missingattempt',expectedVersion:unconfirmedOffer.version,noMoneyReceived:true,reason:'No existe intento verificable.'})).status,'conflict');
+ assert.equal((await a.settleCheckoutClaim(missingAttempt,ownerSession,{tip:0,payments:[{paymentId:'inventedpayment',methodId:'cash',amount:unconfirmedOffer.totals.total,receivedAmount:unconfirmedOffer.totals.total}]},{moneyReceived:true,reason:'No existe intento verificable.'})).status,'conflict');
 });
