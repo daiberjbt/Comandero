@@ -25,6 +25,17 @@ test('stale remote snapshots cannot replace a newer local revision',()=>{
  assert.equal(shouldApplyRemoteRecord({version:5,updatedAtMs:100,status:'ready'},{version:6,updatedAtMs:200,status:'paid'}),true);
 });
 
+test('payment_atomic waits for its pending cash opening, including retry and permanent failure',()=>{
+ const opening=op('cash-open',{entityType:'cashSession',entityId:'cs_1',baseVersion:0,payload:{status:'open'},priority:'high',nextRetryAt:500});
+ const payment=op('pay',{entityType:'order',entityId:'ord_1',meta:{kind:'payment_atomic',cashSessionId:'cs_1',paymentIds:['pay_1']},priority:'high',createdAtMs:2});
+ assert.deepEqual(selectReadyOutboxOps([payment,opening],100).map(x=>x.id),[]);
+ assert.equal(nextOutboxDelayMs([payment,opening],100),400);
+ assert.deepEqual(selectReadyOutboxOps([{...opening,nextRetryAt:0},payment],100).map(x=>x.id),['cash-open']);
+ assert.deepEqual(selectReadyOutboxOps([payment,{...opening,failedPermanent:true}],100),[]);
+ assert.equal(nextOutboxDelayMs([payment,{...opening,failedPermanent:true}],100),null);
+ assert.deepEqual(selectReadyOutboxOps([payment],100).map(x=>x.id),['pay']);
+});
+
 test('failed opening blocks later edits for the same order until retried',()=> {
  const failed=op('a',{failedPermanent:true});
  const newer=op('b',{createdAtMs:2});
