@@ -497,10 +497,11 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return next;
       });
     }
-    if (delta.cashSessions && delta.cashSessions.length > 0) {
-      const incoming = delta.cashSessions;
+    if ((delta.cashSessions && delta.cashSessions.length > 0) || (delta.removeCashSessionIds && delta.removeCashSessionIds.length > 0)) {
+      const incoming = delta.cashSessions || [];
+      const removeSet = new Set(delta.removeCashSessionIds || []);
       setCashSessions((prev) =>
-        upsertById(prev, incoming).sort((a, b) => b.openedAtMs - a.openedAtMs)
+        upsertById(prev.filter((session) => !removeSet.has(session.id)), incoming).sort((a, b) => b.openedAtMs - a.openedAtMs)
       );
     }
     if ((delta.conflicts && delta.conflicts.length > 0) || (delta.removeConflictIds && delta.removeConflictIds.length > 0)) {
