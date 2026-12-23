@@ -305,6 +305,16 @@ export function mergeDraftItemsIntoRemoteOrder(
   };
 }
 
+export const MAX_ORDER_PAYMENT_RECORDS = 20;
+
+export function assertOrderPaymentLimit(payments: OrderPayment[]): void {
+  if (payments.length > MAX_ORDER_PAYMENT_RECORDS) {
+    throw new Error(
+      `Este pedido alcanzó el límite de ${MAX_ORDER_PAYMENT_RECORDS} registros de pago permitido por Firestore. No se recortó ni se descartó ningún pago.`
+    );
+  }
+}
+
 /**
  * A payment_atomic outbox operation applies only its own payment IDs, and
  * excludes IDs already present in the remote order. The remote order and cash
