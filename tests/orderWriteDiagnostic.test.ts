@@ -16,7 +16,7 @@ const nextOrder: OrderRecord = {
   tip: 0,
   total: 10000,
   paidAmount: 10000,
-  payments: [{ paymentId: 'private-payment-id', amount: 10000, methodId: 'cash', createdAtMs: 1, createdBy: 'user_test' }],
+  payments: [{ paymentId: 'private-payment-id', amount: 10000, methodId: 'cash', methodName: 'Efectivo', receivedAmount: 10000, changeAmount: 0, tipAmount: 0, paidAtMs: 1, cashierId: 'user_test', cashierName: 'Cajero' }],
   waiterId: 'user_test',
   waiterName: 'Mesero',
   openedAtMs: 1,
@@ -45,7 +45,7 @@ test('order write diagnostic identifies missing remote order and promotional met
   const result = describeOrderWriteDiagnostic(
     'admin',
     undefined,
-    { ...nextOrder, appliedMenuOffer: { offerId: 'promo-secret' } as never },
+    { ...nextOrder, appliedMenuOffer: { id: 'promo-secret' } as unknown as OrderRecord['appliedMenuOffer'] },
     { status: 'paid', updatedAt: {} },
     ['order']
   );
