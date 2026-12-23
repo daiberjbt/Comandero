@@ -18,7 +18,7 @@ export function describeOrderWriteDiagnostic(
       key !== 'updatedAt' &&
       JSON.stringify(payload[key]) !== JSON.stringify(remoteData[key])
     )
-    .slice(0, 10);
+    .slice(0, 5);
 
   return [
     `role=${activeRole}`,
@@ -28,6 +28,6 @@ export function describeOrderWriteDiagnostic(
     `promo=${'appliedMenuOffer' in remoteData ? 1 : 0}/${next.appliedMenuOffer ? 1 : 0}`,
     `orderFields=${changed.join(',') || '-'}`,
     `targets=${writeTargets.join('+') || 'order'}`,
-    `writes=${writeDetails.join(';')}`,
-  ].join('|').slice(0, 300);
+    `writes=${writeDetails.map((detail) => detail.slice(0, 40)).join(';')}`,
+  ].join('|').slice(0, 260);
 }
