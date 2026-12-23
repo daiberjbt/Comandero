@@ -347,10 +347,20 @@ test('Una operación payment_atomic solo aplica a caja los pagos creados por esa
   // If the remote order already contains this operation's payment, the
   // original atomic transaction also committed it to cash. Do not replay it,
   // even if its ID has rotated out of the cash session's 300-ID history.
-  assert.deepEqual(
-    selectPaymentsForCashSessionSync(orderPayments, [newPayment.paymentId], [newPayment.paymentId]),
-    []
+  const alreadyCommittedPayments = selectPaymentsForCashSessionSync(
+    orderPayments,
+    [newPayment.paymentId],
+    [newPayment.paymentId]
   );
+  assert.deepEqual(alreadyCommittedPayments, []);
+  const replay = applyPaymentsToCashSessionIdempotent(
+    session,
+    alreadyCommittedPayments,
+    new Set(['efectivo']),
+    3000
+  );
+  assert.equal(replay.appliedCount, 0);
+  assert.equal(replay.session.totalSales, 0);
 
   // An explicitly empty operation list means this outbox event added no payments.
   assert.deepEqual(selectPaymentsForCashSessionSync(orderPayments, []), []);
