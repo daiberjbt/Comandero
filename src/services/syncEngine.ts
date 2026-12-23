@@ -366,6 +366,9 @@ function sanitizeProductForCloud(p: MenuProduct, isCreate: boolean) {
 }
 
 function sanitizeOrderForCloud(o: OrderRecord, isCreate: boolean) {
+  if ((o.payments || []).length > 20) {
+    throw new Error('El pedido supera el límite de 20 registros de pago permitido por Firestore. Se conservó el historial local sin recortarlo.');
+  }
   const base = {
     ...(o.tableId ? { tableId: o.tableId.slice(0, 128) } : {}),
     ...(o.tableName ? { tableName: o.tableName.slice(0, 80) } : {}),
@@ -379,7 +382,7 @@ function sanitizeOrderForCloud(o: OrderRecord, isCreate: boolean) {
     tip: Math.max(0, roundCOP(o.tip)),
     total: Math.max(0, roundCOP(o.total)),
     paidAmount: Math.max(0, roundCOP(o.paidAmount)),
-    payments: omitUndefinedFields((o.payments || []).slice(0, 20)),
+    payments: omitUndefinedFields(o.payments || []),
     ...(typeof o.guestCount === 'number' ? { guestCount: o.guestCount } : {}),
     ...(typeof o.closedAtMs === 'number' ? { closedAtMs: o.closedAtMs } : {}),
     version: Math.max(1, Number(o.version || 1)),
@@ -447,6 +450,9 @@ function sanitizeCashSessionForCloud(s: CashSession, isCreate: boolean) {
 }
 
 function buildRoleOrderUpdatePayload(finalOrder: OrderRecord, activeRole: UserRole) {
+  if ((finalOrder.payments || []).length > 20) {
+    throw new Error('El pedido supera el límite de 20 registros de pago permitido por Firestore. Se conservó el historial local sin recortarlo.');
+  }
   if (activeRole === 'cajero') {
     const payload = {
       status: finalOrder.status,
@@ -461,7 +467,7 @@ function buildRoleOrderUpdatePayload(finalOrder: OrderRecord, activeRole: UserRo
       tip: Math.max(0, roundCOP(finalOrder.tip)),
       total: Math.max(0, roundCOP(finalOrder.total)),
       paidAmount: Math.max(0, roundCOP(finalOrder.paidAmount)),
-      payments: omitUndefinedFields((finalOrder.payments || []).slice(0, 20)),
+      payments: omitUndefinedFields(finalOrder.payments || []),
       ...(typeof finalOrder.closedAtMs === 'number' ? { closedAtMs: finalOrder.closedAtMs } : {}),
       version: Math.max(1, Number(finalOrder.version || 1)),
       updatedAt: serverTimestamp(),
