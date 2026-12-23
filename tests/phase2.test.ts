@@ -646,6 +646,8 @@ test('La caja valida límites monetarios de Firestore antes de guardar o sincron
 
   for (const invalid of [
     makeCashSession({ initialBase: MAX_CASH_SESSION_AMOUNT_COP + 1 }),
+    makeCashSession({ initialBase: -1 }),
+    makeCashSession({ countedCash: -1 }),
     makeCashSession({ expectedCash: MAX_CASH_SESSION_AMOUNT_COP + 1 }),
     makeCashSession({ expectedCash: -MAX_CASH_SESSION_AMOUNT_COP - 1 }),
     makeCashSession({ totalSales: MAX_CASH_SESSION_AMOUNT_COP + 1 }),
