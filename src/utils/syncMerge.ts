@@ -309,9 +309,11 @@ export const MAX_ORDER_PAYMENT_RECORDS = 20;
 
 export function assertOrderPaymentLimit(payments: OrderPayment[]): void {
   if (payments.length > MAX_ORDER_PAYMENT_RECORDS) {
-    throw new Error(
+    const error = new Error(
       `Este pedido alcanzó el límite de ${MAX_ORDER_PAYMENT_RECORDS} registros de pago permitido por Firestore. No se recortó ni se descartó ningún pago.`
     );
+    Object.assign(error, { code: 'invalid-argument' });
+    throw error;
   }
 }
 
