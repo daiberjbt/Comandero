@@ -28,6 +28,8 @@ import {
   mergeOrderRecords,
   selectPaymentsForCashSessionSync,
   assertOrderPaymentLimit,
+  assertCashSessionLimits,
+  MAX_CASH_SESSION_AMOUNT_COP,
   mergeOrValidateCashSession,
 } from '../src/utils/syncMerge.ts';
 
@@ -626,4 +628,34 @@ test('Aislamiento de claves por restaurante y usuario + sanitización de backup 
   assert.equal(sanitized.cashSessions[0].salesByMethod?.Efectivo, 50000);
   assert.equal(sanitized.cashSessions[0].salesByMethod?.Nequi, 0);
   assert.deepEqual(sanitized.cashSessions[0].appliedPaymentIds, ['pay_1', 'pay_2']);
+});
+
+
+test('La caja valida límites monetarios de Firestore antes de guardar o sincronizar', () => {
+  const valid = makeCashSession();
+  assert.doesNotThrow(() => assertCashSessionLimits(valid));
+  assert.doesNotThrow(() => assertCashSessionLimits(makeCashSession({
+    initialBase: MAX_CASH_SESSION_AMOUNT_COP,
+    expectedCash: MAX_CASH_SESSION_AMOUNT_COP,
+    totalSales: MAX_CASH_SESSION_AMOUNT_COP,
+    countedCash: MAX_CASH_SESSION_AMOUNT_COP,
+    difference: -MAX_CASH_SESSION_AMOUNT_COP,
+    movements: [{ id: 'mov_1', type: 'expense', amount: MAX_CASH_SESSION_AMOUNT_COP, reason: 'Prueba', createdBy: 'u_c1', createdAtMs: 1000 }],
+    salesByMethod: { Efectivo: MAX_CASH_SESSION_AMOUNT_COP },
+  })));
+
+  for (const invalid of [
+    makeCashSession({ initialBase: MAX_CASH_SESSION_AMOUNT_COP + 1 }),
+    makeCashSession({ expectedCash: MAX_CASH_SESSION_AMOUNT_COP + 1 }),
+    makeCashSession({ expectedCash: -MAX_CASH_SESSION_AMOUNT_COP - 1 }),
+    makeCashSession({ totalSales: MAX_CASH_SESSION_AMOUNT_COP + 1 }),
+    makeCashSession({ countedCash: MAX_CASH_SESSION_AMOUNT_COP + 1 }),
+    makeCashSession({ difference: -MAX_CASH_SESSION_AMOUNT_COP - 1 }),
+    makeCashSession({ movements: [{ id: 'mov_1', type: 'income', amount: MAX_CASH_SESSION_AMOUNT_COP + 1, reason: 'Prueba', createdBy: 'u_c1', createdAtMs: 1000 }] }),
+    makeCashSession({ salesByMethod: { Efectivo: MAX_CASH_SESSION_AMOUNT_COP + 1 } }),
+    makeCashSession({ totalSales: Number.NaN }),
+    makeCashSession({ initialBase: 1.5 }),
+  ]) {
+    assert.throws(() => assertCashSessionLimits(invalid), { code: 'invalid-argument' });
+  }
 });
