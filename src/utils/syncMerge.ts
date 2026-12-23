@@ -306,9 +306,6 @@ export function mergeDraftItemsIntoRemoteOrder(
 }
 
 /**
- * Applies order payments idempotently onto an open CashSession using appliedPaymentIds.
- */
-/**
  * A payment_atomic outbox operation must apply only the payment IDs created
  * by that operation. Falling back to every order payment can replay old
  * payments after the cash session's bounded appliedPaymentIds history rotates.
@@ -322,6 +319,9 @@ export function selectPaymentsForCashSessionSync(
   return payments.filter((payment) => operationIds.has(payment.paymentId));
 }
 
+/**
+ * Applies order payments idempotently onto an open CashSession using appliedPaymentIds.
+ */
 export function applyPaymentsToCashSessionIdempotent(
   session: CashSession,
   payments: OrderPayment[],
