@@ -520,6 +520,62 @@ test('REQ-04: Cocina solo avanza estado autorizado y no altera precios, items ni
   );
 });
 
+test('REQ-06: Cajero puede liquidar pedido, actualizar caja y liberar mesa en una transacción atómica', { skip: SKIP_MSG }, async () => {
+  const cashierDb = verifiedCtx('u_cashier').firestore();
+  const orderRef = doc(cashierDb, 'restaurants', 'rest_1', 'orders', 'ord_pending');
+  const cashRef = doc(cashierDb, 'restaurants', 'rest_1', 'cashSessions', 'cs_open');
+  const tableRef = doc(cashierDb, 'restaurants', 'rest_1', 'tables', 'tbl_1');
+
+  await assertSucceeds(runTransaction(cashierDb, async (tx) => {
+    const [orderSnap, cashSnap, tableSnap] = await Promise.all([
+      tx.get(orderRef),
+      tx.get(cashRef),
+      tx.get(tableRef),
+    ]);
+    assert.equal(orderSnap.exists(), true);
+    assert.equal(cashSnap.exists(), true);
+    assert.equal(tableSnap.exists(), true);
+
+    tx.update(orderRef, {
+      status: 'paid',
+      paidAmount: 32400,
+      payments: [{
+        paymentId: 'pay_cash_atomic_1',
+        methodId: 'pm_cash',
+        methodName: 'Efectivo',
+        amount: 32400,
+        receivedAmount: 32400,
+        changeAmount: 0,
+        tipAmount: 0,
+        paidAtMs: Date.now(),
+        cashierId: 'u_cashier',
+        cashierName: 'Caja R1',
+      }],
+      closedAtMs: Date.now(),
+      version: 2,
+      updatedAt: serverTimestamp(),
+    });
+
+    tx.update(cashRef, {
+      expectedCash: 132400,
+      totalSales: 32400,
+      salesByMethod: { pm_cash: 32400 },
+      appliedPaymentIds: ['pay_cash_atomic_1'],
+      version: 2,
+      updatedAt: serverTimestamp(),
+    });
+
+    tx.update(tableRef, {
+      status: 'available',
+      currentOrderId: deleteField(),
+      guestCount: deleteField(),
+      occupiedAt: deleteField(),
+      version: 2,
+      updatedAt: serverTimestamp(),
+    });
+  }));
+});
+
 test('DD-07/08 & REQ-05: Pedidos pagados y cajas cerradas son inmutables; ajustes solo append-only por admin', { skip: SKIP_MSG }, async () => {
   const adminDb = verifiedCtx('u_admin').firestore();
   const waiterDb = verifiedCtx('u_waiter').firestore();
