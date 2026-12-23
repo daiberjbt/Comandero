@@ -481,21 +481,20 @@ export function mergeOrValidateCashSession(
       conflictReason: `Los movimientos concurrentes superan el límite de ${MAX_CASH_SESSION_MOVEMENTS}. Se conservó el historial remoto y no se descartaron movimientos locales.`,
     };
   }
+  // Payment totals, method splits and payment IDs are authoritative only
+  // when committed by the payment_atomic order transaction. A generic cash
+  // movement/close outbox payload may contain offline payment state; merging
+  // it here would make the later payment_atomic operation count the same sale
+  // twice. Manual movement deltas are merged independently above.
   const remoteAppliedSet = new Set(remoteSession.appliedPaymentIds || []);
   const localOnlyApplied = (localSession.appliedPaymentIds || []).filter(
     (id) => !remoteAppliedSet.has(id)
   );
-  const mergedAppliedIds = [...remoteAppliedSet, ...localOnlyApplied].slice(-300);
+  const mergedAppliedIds = [...remoteAppliedSet].slice(-300);
 
   const mergedExpectedCash = roundCOP(remoteSession.expectedCash + extraMovDelta);
-  const mergedTotalSales = Math.max(roundCOP(remoteSession.totalSales), roundCOP(localSession.totalSales));
-  const mergedSalesByMethod: Record<string, number> = { ...(localSession.salesByMethod || {}) };
-  for (const [method, val] of Object.entries(remoteSession.salesByMethod || {})) {
-    mergedSalesByMethod[method] = Math.max(
-      roundCOP(mergedSalesByMethod[method] || 0),
-      roundCOP(val || 0)
-    );
-  }
+  const mergedTotalSales = roundCOP(remoteSession.totalSales);
+  const mergedSalesByMethod: Record<string, number> = { ...(remoteSession.salesByMethod || {}) };
   if (Object.keys(mergedSalesByMethod).length > MAX_CASH_SESSION_SALES_METHODS) {
     return {
       resolved: remoteSession,
@@ -514,7 +513,8 @@ export function mergeOrValidateCashSession(
     isClosing &&
     (roundCOP(remoteSession.totalSales) !== roundCOP(localSession.totalSales) ||
       mergedExpectedCash !== roundCOP(localSession.expectedCash) ||
-      normalizeSalesByMethod(remoteSession.salesByMethod) !== normalizeSalesByMethod(localSession.salesByMethod))
+      normalizeSalesByMethod(remoteSession.salesByMethod) !== normalizeSalesByMethod(localSession.salesByMethod) ||
+      localOnlyApplied.length > 0)
   ) {
     return {
       resolved: {
@@ -526,7 +526,7 @@ export function mergeOrValidateCashSession(
         appliedPaymentIds: mergedAppliedIds,
       },
       conflictReason:
-        'Se registraron ventas o movimientos de caja en otro dispositivo antes del cierre. Verifica el efectivo esperado antes de cerrar.',
+        'Hay ventas, pagos pendientes de sincronización o movimientos de caja que no coinciden con el estado del servidor. Sincroniza los cobros y verifica el efectivo esperado antes de cerrar.',
     };
   }
 
