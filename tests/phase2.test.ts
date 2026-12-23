@@ -304,6 +304,49 @@ test('Idempotencia estricta de pagos y movimientos de caja + conflicto en cierre
   assert.equal(closedConflict.resolved.status, 'closed');
 });
 
+test('La caja no recorta movimientos ni métodos de pago al superar los límites de Firestore', () => {
+  const movement = (id: string): CashMovement => ({
+    id,
+    type: 'expense',
+    amount: 1000,
+    reason: 'Gasto de prueba',
+    createdBy: 'Carlos',
+    createdAtMs: 1000,
+  });
+  const atMovementLimit = makeCashSession({
+    movements: Array.from({ length: 150 }, (_, index) => movement(`mov_${index}`)),
+  });
+  assert.throws(
+    () => applyMovementToCashSessionIdempotent(atMovementLimit, movement('mov_extra')),
+    /límite de 150 movimientos/
+  );
+  assert.equal(atMovementLimit.movements.length, 150);
+
+  const remote = makeCashSession({
+    movements: Array.from({ length: 75 }, (_, index) => movement(`remote_${index}`)),
+  });
+  const local = makeCashSession({
+    movements: [
+      ...remote.movements,
+      ...Array.from({ length: 76 }, (_, index) => movement(`local_${index}`)),
+    ],
+    expectedCash: 200000 - 1000 * 76,
+  });
+  const overflow = mergeOrValidateCashSession(local, remote);
+  assert.match(overflow.conflictReason || '', /superan el límite de 150/);
+  assert.equal(overflow.resolved.movements.length, 75);
+
+  const tooManyMethods = makeCashSession({
+    salesByMethod: Object.fromEntries(
+      Array.from({ length: 21 }, (_, index) => [`Método ${index}`, 1000])
+    ),
+  });
+  assert.throws(
+    () => applyMovementToCashSessionIdempotent(tooManyMethods, movement('new_movement')),
+    /límite de 20 métodos/
+  );
+});
+
 test('El límite de registros de pago se valida sin truncar el historial', () => {
   const payments = Array.from({ length: 20 }, (_, index) => ({
     paymentId: `pay_${index}`,
