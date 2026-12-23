@@ -319,6 +319,7 @@ export function assertOrderPaymentLimit(payments: OrderPayment[]): void {
 
 export const MAX_CASH_SESSION_MOVEMENTS = 150;
 export const MAX_CASH_SESSION_SALES_METHODS = 20;
+export const MAX_CASH_SESSION_AMOUNT_COP = 500_000_000;
 
 function cashSessionLimitError(message: string): Error {
   const error = new Error(message);
@@ -326,7 +327,24 @@ function cashSessionLimitError(message: string): Error {
   return error;
 }
 
-export function assertCashSessionLimits(session: Pick<CashSession, 'movements' | 'salesByMethod'>): void {
+function assertCashAmount(
+  value: number | undefined,
+  field: string,
+  allowNegative = false
+): void {
+  if (value === undefined) return;
+  const min = allowNegative ? -MAX_CASH_SESSION_AMOUNT_COP : 0;
+  if (!Number.isSafeInteger(value) || value < min || value > MAX_CASH_SESSION_AMOUNT_COP) {
+    throw cashSessionLimitError(
+      `El valor de ${field} debe ser un número entero entre ${min.toLocaleString('es-CO')} y ${MAX_CASH_SESSION_AMOUNT_COP.toLocaleString('es-CO')} COP. No se guardó el cambio.`
+    );
+  }
+}
+
+export function assertCashSessionLimits(
+  session: Pick<CashSession, 'movements' | 'salesByMethod'> &
+    Partial<Pick<CashSession, 'initialBase' | 'expectedCash' | 'countedCash' | 'difference' | 'totalSales'>>
+): void {
   if ((session.movements || []).length > MAX_CASH_SESSION_MOVEMENTS) {
     throw cashSessionLimitError(
       `Este turno alcanzó el límite de ${MAX_CASH_SESSION_MOVEMENTS} movimientos de caja. No se recortó ni se descartó ningún movimiento.`
@@ -336,6 +354,17 @@ export function assertCashSessionLimits(session: Pick<CashSession, 'movements' |
     throw cashSessionLimitError(
       `Este turno alcanzó el límite de ${MAX_CASH_SESSION_SALES_METHODS} métodos de pago. No se descartó ningún valor.`
     );
+  }
+  assertCashAmount(session.initialBase, 'la base inicial');
+  assertCashAmount(session.expectedCash, 'el efectivo esperado', true);
+  assertCashAmount(session.countedCash, 'el efectivo contado');
+  assertCashAmount(session.difference, 'la diferencia', true);
+  assertCashAmount(session.totalSales, 'las ventas acumuladas');
+  for (const movement of session.movements || []) {
+    assertCashAmount(movement.amount, 'un movimiento de caja');
+  }
+  for (const [method, amount] of Object.entries(session.salesByMethod || {})) {
+    assertCashAmount(amount, `las ventas del método ${method}`);
   }
 }
 
@@ -398,18 +427,17 @@ export function applyPaymentsToCashSessionIdempotent(
     ...freshPayments.map((p) => p.paymentId),
   ].slice(-300);
 
-  return {
-    appliedCount: freshPayments.length,
-    session: {
-      ...session,
-      expectedCash: roundCOP(session.expectedCash + addedCash),
-      totalSales: roundCOP(session.totalSales + addedTotal),
-      salesByMethod: nextByMethod,
-      appliedPaymentIds: nextAppliedIds,
-      version: session.version + 1,
-      updatedAtMs: now,
-    },
+  const updatedSession: CashSession = {
+    ...session,
+    expectedCash: roundCOP(session.expectedCash + addedCash),
+    totalSales: roundCOP(session.totalSales + addedTotal),
+    salesByMethod: nextByMethod,
+    appliedPaymentIds: nextAppliedIds,
+    version: session.version + 1,
+    updatedAtMs: now,
   };
+  assertCashSessionLimits(updatedSession);
+  return { appliedCount: freshPayments.length, session: updatedSession };
 }
 
 export function applyMovementToCashSessionIdempotent(
@@ -431,16 +459,15 @@ export function applyMovementToCashSessionIdempotent(
   }
   const cleanAmount = Math.max(0, roundCOP(movement.amount));
   const delta = movement.type === 'income' ? cleanAmount : -cleanAmount;
-  return {
-    applied: true,
-    session: {
-      ...session,
-      movements: [...(session.movements || []), { ...movement, amount: cleanAmount }],
-      expectedCash: roundCOP(session.expectedCash + delta),
-      version: session.version + 1,
-      updatedAtMs: now,
-    },
+  const updatedSession: CashSession = {
+    ...session,
+    movements: [...(session.movements || []), { ...movement, amount: cleanAmount }],
+    expectedCash: roundCOP(session.expectedCash + delta),
+    version: session.version + 1,
+    updatedAtMs: now,
   };
+  assertCashSessionLimits(updatedSession);
+  return { applied: true, session: updatedSession };
 }
 
 export interface CashSessionMergeOutcome {
