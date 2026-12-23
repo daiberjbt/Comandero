@@ -306,17 +306,22 @@ export function mergeDraftItemsIntoRemoteOrder(
 }
 
 /**
- * A payment_atomic outbox operation must apply only the payment IDs created
- * by that operation. Falling back to every order payment can replay old
- * payments after the cash session's bounded appliedPaymentIds history rotates.
+ * A payment_atomic outbox operation applies only its own payment IDs, and
+ * excludes IDs already present in the remote order. The remote order and cash
+ * session are committed atomically, so this remains idempotent even after the
+ * cash session's bounded appliedPaymentIds history rotates.
  */
 export function selectPaymentsForCashSessionSync(
   payments: OrderPayment[],
-  operationPaymentIds?: string[]
+  operationPaymentIds?: string[],
+  alreadyRemotePaymentIds: string[] = []
 ): OrderPayment[] {
   if (operationPaymentIds === undefined) return payments;
   const operationIds = new Set(operationPaymentIds);
-  return payments.filter((payment) => operationIds.has(payment.paymentId));
+  const remoteIds = new Set(alreadyRemotePaymentIds);
+  return payments.filter(
+    (payment) => operationIds.has(payment.paymentId) && !remoteIds.has(payment.paymentId)
+  );
 }
 
 /**
