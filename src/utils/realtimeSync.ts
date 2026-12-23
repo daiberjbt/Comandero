@@ -12,13 +12,23 @@ function queueHeads(ops:readonly OutboxOp[]):OutboxOp[]{
  return [...heads.values()];
 }
 const isReady=(op:OutboxOp,now:number)=>!op.failedPermanent&&op.nextRetryAt<=now&&(op.claimedUntilMs||0)<=now;
+function isBlockedByCashSessionOpening(op:OutboxOp, heads:readonly OutboxOp[]):boolean {
+ if(op.entityType!=='order'||op.meta?.kind!=='payment_atomic'||!op.meta.cashSessionId)return false;
+ return heads.some(candidate=>candidate.entityType==='cashSession'&&
+  candidate.entityId===op.meta!.cashSessionId&&candidate.baseVersion===0&&
+  (candidate.payload as {status?:string}|undefined)?.status==='open');
+}
+function eligibleQueueHeads(ops:readonly OutboxOp[]):OutboxOp[]{
+ const heads=queueHeads(ops);
+ return heads.filter(op=>!isBlockedByCashSessionOpening(op,heads));
+}
 export function selectReadyOutboxOps(ops: OutboxOp[], now: number): OutboxOp[] {
- return queueHeads(ops).filter(op=>isReady(op,now)).sort((a,b)=>(a.priority==='high'?0:1)-(b.priority==='high'?0:1)||a.createdAtMs-b.createdAtMs);
+ return eligibleQueueHeads(ops).filter(op=>isReady(op,now)).sort((a,b)=>(a.priority==='high'?0:1)-(b.priority==='high'?0:1)||a.createdAtMs-b.createdAtMs);
 }
 export function nextOutboxDelayMs(ops:OutboxOp[],now:number):number|null {
  let earliest=Infinity;
  let ready=false;
- for(const op of queueHeads(ops)){
+ for(const op of eligibleQueueHeads(ops)){
    if(op.failedPermanent)continue;
    if(isReady(op,now)){if(op.priority==='high')return 25;ready=true;continue;}
    earliest=Math.min(earliest,Math.max(op.nextRetryAt,op.claimedUntilMs||0));
