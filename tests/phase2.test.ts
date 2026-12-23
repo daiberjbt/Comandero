@@ -296,6 +296,26 @@ test('Idempotencia estricta de pagos y movimientos de caja + conflicto en cierre
   const closeConflict = mergeOrValidateCashSession(localClosingStale, remoteOpenHigherSales);
   assert.ok(closeConflict.conflictReason);
 
+  // Same total and expected cash can still hide a different payment-method split.
+  const remoteDifferentMethod = makeCashSession({
+    totalSales: 25000,
+    salesByMethod: { Tarjeta: 25000 },
+  });
+  const localClosingDifferentMethod = makeCashSession({
+    status: 'closed',
+    totalSales: 25000,
+    expectedCash: 200000,
+    countedCash: 200000,
+    difference: 0,
+    salesByMethod: { Efectivo: 25000 },
+  });
+  const methodConflict = mergeOrValidateCashSession(
+    localClosingDifferentMethod,
+    remoteDifferentMethod
+  );
+  assert.match(methodConflict.conflictReason || '', /antes del cierre/);
+  assert.equal(methodConflict.resolved.status, 'open');
+
   // Caja cerrada en nube es inmutable
   const remoteClosed = makeCashSession({ status: 'closed', countedCash: 280000, difference: 0 });
   const localOpenEdit = makeCashSession({ status: 'open', movements: [mov] });
