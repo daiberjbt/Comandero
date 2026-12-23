@@ -1359,6 +1359,9 @@ function mergeDelta(target: LocalDeltaPayload, incoming?: LocalDeltaPayload) {
   if (incoming.cashSessions && incoming.cashSessions.length > 0) {
     target.cashSessions = [...(target.cashSessions || []), ...incoming.cashSessions];
   }
+  if (incoming.removeCashSessionIds && incoming.removeCashSessionIds.length > 0) {
+    target.removeCashSessionIds = [...new Set([...(target.removeCashSessionIds || []), ...incoming.removeCashSessionIds])];
+  }
   if (incoming.conflicts && incoming.conflicts.length > 0) {
     target.conflicts = [...(target.conflicts || []), ...incoming.conflicts];
   }
