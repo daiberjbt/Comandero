@@ -504,10 +504,17 @@ export function mergeOrValidateCashSession(
   }
 
   const isClosing = localSession.status === 'closed';
+  const normalizeSalesByMethod = (values?: Record<string, number>) =>
+    JSON.stringify(
+      Object.entries(values || {})
+        .map(([method, amount]) => [method, roundCOP(amount)] as const)
+        .sort(([a], [b]) => a.localeCompare(b))
+    );
   if (
     isClosing &&
     (roundCOP(remoteSession.totalSales) !== roundCOP(localSession.totalSales) ||
-      mergedExpectedCash !== roundCOP(localSession.expectedCash))
+      mergedExpectedCash !== roundCOP(localSession.expectedCash) ||
+      normalizeSalesByMethod(remoteSession.salesByMethod) !== normalizeSalesByMethod(localSession.salesByMethod))
   ) {
     return {
       resolved: {
