@@ -2196,6 +2196,7 @@ async function syncSingleOutboxOp(
 
       let writes = 0;
       const writeTargets = ['order'];
+      const writeDetails: string[] = [];
       syncStage = !orderExisted ? 'order:write_create' : 'order:write_update';
       let orderWritePayload: Record<string, unknown>;
       if (!orderExisted) {
@@ -2205,6 +2206,7 @@ async function syncSingleOutboxOp(
           updatedAt: serverTimestamp(),
         };
         orderWritePayload = createPayload;
+        writeDetails.push(`order:${Object.keys(createPayload).filter((key) => key !== 'updatedAt').join(',')}`);
         tx.set(orderRef, createPayload);
         writes += 1;
       } else if (activeRole === 'cocina') {
@@ -2214,21 +2216,25 @@ async function syncSingleOutboxOp(
           updatedAt: serverTimestamp(),
         };
         orderWritePayload = updatePayload;
+        writeDetails.push(`order:${Object.keys(updatePayload).filter((key) => key !== 'updatedAt').join(',')}`);
         tx.update(orderRef, updatePayload);
         writes += 1;
       } else {
         const updatePayload = buildRoleOrderUpdatePayload(finalOrder, activeRole);
         orderWritePayload = updatePayload;
+        writeDetails.push(`order:${Object.keys(updatePayload).filter((key) => key !== 'updatedAt').join(',')}`);
         tx.update(orderRef, updatePayload);
         writes += 1;
       }
 
       if (cashSessionRef && updatedCashSession) {
         syncStage = 'order:write_cash_session';
-        tx.update(cashSessionRef, {
+        const cashPayload = {
           ...sanitizeCashSessionForCloud(updatedCashSession, false),
           updatedAt: serverTimestamp(),
-        });
+        };
+        writeDetails.push(`cashSession:${Object.keys(cashPayload).filter((key) => key !== 'updatedAt').join(',')}`);
+        tx.update(cashSessionRef, cashPayload);
         writes += 1;
         writeTargets.push('cashSession');
       }
@@ -2236,22 +2242,26 @@ async function syncSingleOutboxOp(
       if (tableRef && updatedTable) {
         syncStage = 'order:write_table';
         if (releaseTableId && (finalOrder.status === 'paid' || finalOrder.status === 'cancelled')) {
-          tx.update(tableRef, {
+          const tablePayload = {
             status: 'available',
             currentOrderId: deleteField(),
             guestCount: deleteField(),
             occupiedAt: deleteField(),
             version: updatedTable.version,
             updatedAt: serverTimestamp(),
-          });
+          };
+          writeDetails.push(`table:${Object.keys(tablePayload).filter((key) => key !== 'updatedAt').join(',')}`);
+          tx.update(tableRef, tablePayload);
           writes += 1;
           writeTargets.push('table');
         } else if (kitchenTableId) {
-          tx.update(tableRef, {
+          const tablePayload = {
             status: updatedTable.status,
             version: updatedTable.version,
             updatedAt: serverTimestamp(),
-          });
+          };
+          writeDetails.push(`table:${Object.keys(tablePayload).filter((key) => key !== 'updatedAt').join(',')}`);
+          tx.update(tableRef, tablePayload);
           writes += 1;
           writeTargets.push('table');
         }
@@ -2262,7 +2272,8 @@ async function syncSingleOutboxOp(
         orderData as Record<string, unknown> | undefined,
         finalOrder,
         orderWritePayload,
-        writeTargets
+        writeTargets,
+        writeDetails
       );
       syncStage = `order:commit:${writeTargets.join('+')}`;
       return {
