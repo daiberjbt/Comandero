@@ -2064,6 +2064,7 @@ async function syncSingleOutboxOp(
     let syncStage = 'order:read_order';
     let writeDiagnostic = '';
     const txResult = await runTransaction<TxResult>(db, async (tx) => {
+      writeDiagnostic = '';
       syncStage = 'order:read_order';
       const orderSnap = await tx.get(orderRef);
       syncStage = cashSessionRef ? 'order:read_cash_session' : 'order:read_table';
