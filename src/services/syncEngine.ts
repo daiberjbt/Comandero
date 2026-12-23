@@ -66,6 +66,7 @@ import {
 } from '../utils/currency';
 import {
   applyPaymentsToCashSessionIdempotent,
+  selectPaymentsForCashSessionSync,
   mergeDraftItemsIntoRemoteOrder,
   mergeOrderItemsConcurrent,
   mergeOrderPaymentsIdempotent,
@@ -2150,9 +2151,13 @@ async function syncSingleOutboxOp(
             },
           };
         }
+        const cashPayments = selectPaymentsForCashSessionSync(
+          finalOrder.payments,
+          op.meta?.kind === 'payment_atomic' ? op.meta.paymentIds : undefined
+        );
         const appliedResult = applyPaymentsToCashSessionIdempotent(
           remoteSession,
-          local.appliedMenuOffer?finalOrder.payments.filter(p=>op.meta?.paymentIds?.includes(p.paymentId)):finalOrder.payments,
+          cashPayments,
           cashMethodIds
         );
         if (appliedResult.appliedCount > 0) {
