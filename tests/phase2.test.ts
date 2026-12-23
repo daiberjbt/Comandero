@@ -26,6 +26,7 @@ import {
   mergeOrderItemsConcurrent,
   mergeOrderPaymentsIdempotent,
   mergeOrderRecords,
+  selectPaymentsForCashSessionSync,
   mergeOrValidateCashSession,
 } from '../src/utils/syncMerge.ts';
 
@@ -300,6 +301,52 @@ test('Idempotencia estricta de pagos y movimientos de caja + conflicto en cierre
   const closedConflict = mergeOrValidateCashSession(localOpenEdit, remoteClosed);
   assert.ok(closedConflict.conflictReason);
   assert.equal(closedConflict.resolved.status, 'closed');
+});
+
+test('Una operación payment_atomic solo aplica a caja los pagos creados por esa operación', () => {
+  const historicalPayment: OrderPayment = {
+    paymentId: 'pay_historical',
+    methodId: 'efectivo',
+    methodName: 'Efectivo',
+    amount: 25000,
+    receivedAmount: 25000,
+    changeAmount: 0,
+    tipAmount: 0,
+    paidAtMs: 1_700_000_010_000,
+    cashierId: 'u_c1',
+    cashierName: 'Carlos',
+  };
+  const newPayment: OrderPayment = {
+    ...historicalPayment,
+    paymentId: 'pay_current_operation',
+    amount: 12000,
+    receivedAmount: 12000,
+  };
+  const orderPayments = [historicalPayment, newPayment];
+
+  // Even if the bounded cash-session deduplication history no longer has
+  // the old ID, retrying this operation must not replay the historical payment.
+  const currentOperationPayments = selectPaymentsForCashSessionSync(
+    orderPayments,
+    [newPayment.paymentId]
+  );
+  assert.deepEqual(currentOperationPayments.map((payment) => payment.paymentId), [newPayment.paymentId]);
+
+  const session = makeCashSession({ appliedPaymentIds: [] });
+  const applied = applyPaymentsToCashSessionIdempotent(
+    session,
+    currentOperationPayments,
+    new Set(['efectivo']),
+    2000
+  );
+  assert.equal(applied.appliedCount, 1);
+  assert.equal(applied.session.totalSales, 12000);
+  assert.equal(applied.session.expectedCash, 212000);
+
+  // An explicitly empty operation list means this outbox event added no payments.
+  assert.deepEqual(selectPaymentsForCashSessionSync(orderPayments, []), []);
+  // Legacy non-payment operations retain the previous all-payments behavior.
+  assert.deepEqual(selectPaymentsForCashSessionSync(orderPayments), orderPayments);
 });
 
 test('Cálculos COP enteros, desglose IVA/INC sin propina gravada e inmutabilidad de precios históricos', () => {
