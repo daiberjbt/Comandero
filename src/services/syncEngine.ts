@@ -2153,7 +2153,8 @@ async function syncSingleOutboxOp(
         }
         const cashPayments = selectPaymentsForCashSessionSync(
           finalOrder.payments,
-          op.meta?.kind === 'payment_atomic' ? op.meta.paymentIds : undefined
+          op.meta?.kind === 'payment_atomic' ? op.meta.paymentIds : undefined,
+          remoteOrderSnapshot?.payments.map((payment) => payment.paymentId) || []
         );
         const appliedResult = applyPaymentsToCashSessionIdempotent(
           remoteSession,
