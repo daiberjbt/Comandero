@@ -30,7 +30,8 @@ test('order write diagnostic captures role, state, changed field names and write
     { status: 'pending', version: 2, discount: 0, paidAmount: 0, payments: [] },
     nextOrder,
     { status: 'paid', paidAmount: 10000, payments: nextOrder.payments, updatedAt: { serverTimestamp: true } },
-    ['order', 'cashSession', 'table']
+    ['order', 'cashSession', 'table'],
+    ['order:status,paidAmount,payments', 'cashSession:totalSales,appliedPaymentIds', 'table:status,currentOrderId']
   );
 
   assert.match(result, /role=cajero/);
@@ -47,7 +48,8 @@ test('order write diagnostic identifies missing remote order and promotional met
     undefined,
     { ...nextOrder, appliedMenuOffer: { id: 'promo-secret' } as unknown as OrderRecord['appliedMenuOffer'] },
     { status: 'paid', updatedAt: {} },
-    ['order']
+    ['order'],
+    ['order:status']
   );
 
   assert.match(result, /remote=missing/);
