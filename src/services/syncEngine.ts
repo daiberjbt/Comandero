@@ -66,6 +66,7 @@ import {
 } from '../utils/currency';
 import {
   assertOrderPaymentLimit,
+  assertCashSessionLimits,
   applyPaymentsToCashSessionIdempotent,
   selectPaymentsForCashSessionSync,
   mergeDraftItemsIntoRemoteOrder,
@@ -406,17 +407,18 @@ function sanitizeOrderForCloud(o: OrderRecord, isCreate: boolean) {
 }
 
 function sanitizeCashSessionForCloud(s: CashSession, isCreate: boolean) {
+  // Validate bounded Firestore fields instead of silently dropping financial history.
+  assertCashSessionLimits(s);
   const cleanSalesByMethod = s.salesByMethod
     ? Object.fromEntries(
         Object.entries(s.salesByMethod)
-          .slice(0, 20)
           .map(([k, v]) => [k.slice(0, 40), Math.max(0, roundCOP(Number(v || 0)))])
       )
     : undefined;
 
   const base = {
     status: s.status,
-    movements: omitUndefinedFields((s.movements || []).slice(0, 150)),
+    movements: omitUndefinedFields(s.movements || []),
     expectedCash: roundCOP(s.expectedCash),
     ...(typeof s.countedCash === 'number' ? { countedCash: roundCOP(s.countedCash) } : {}),
     ...(typeof s.difference === 'number' ? { difference: roundCOP(s.difference) } : {}),
