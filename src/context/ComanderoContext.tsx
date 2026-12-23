@@ -2757,7 +2757,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         if (activeCashSession) throw new Error('Ya existe un turno de caja abierto.');
         const now = Date.now();
-        const cleanBase = Math.max(0, roundCOP(initialBase));
+        const cleanBase = roundCOP(initialBase);
         const session: CashSession = {
           id: generateLocalId('cash'),
           restaurantId: restaurant.id,
@@ -2890,7 +2890,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           throw new Error('No hay una caja abierta.');
         }
         const now = Date.now();
-        const cleanCounted = Math.max(0, roundCOP(countedCash));
+        const cleanCounted = roundCOP(countedCash);
         const updated: CashSession = {
           ...activeCashSession,
           status: 'closed',
