@@ -285,6 +285,7 @@ export interface LocalDeltaPayload {
   products?: MenuProduct[];
   orders?: OrderRecord[];
   cashSessions?: CashSession[];
+  removeCashSessionIds?: string[];
   conflicts?: SyncConflict[];
   removeConflictIds?: string[];
   outbox?: OutboxOp[];
@@ -433,6 +434,7 @@ export interface AtomicMutationParams {
   products?: MenuProduct[];
   orders?: OrderRecord[];
   cashSessions?: CashSession[];
+  removeCashSessionIds?: string[];
   outboxOps?: Array<Omit<OutboxOp, 'id' | 'retryCount' | 'nextRetryAt' | 'createdAtMs'> & { id?: string }>;
   removeOutboxIds?: string[];
   conflicts?: SyncConflict[];
@@ -518,6 +520,11 @@ export async function commitLocalMutation(params: AtomicMutationParams): Promise
   if (params.cashSessions) {
     for (const s of params.cashSessions) {
       await tx.objectStore('cashSessions').put(s);
+    }
+  }
+  if (params.removeCashSessionIds) {
+    for (const id of params.removeCashSessionIds) {
+      await tx.objectStore('cashSessions').delete(id);
     }
   }
   if (params.removeOutboxIds) {
