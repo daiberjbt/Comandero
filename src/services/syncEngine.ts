@@ -65,6 +65,7 @@ import {
   roundCOP,
 } from '../utils/currency';
 import {
+  assertOrderPaymentLimit,
   applyPaymentsToCashSessionIdempotent,
   selectPaymentsForCashSessionSync,
   mergeDraftItemsIntoRemoteOrder,
@@ -366,9 +367,7 @@ function sanitizeProductForCloud(p: MenuProduct, isCreate: boolean) {
 }
 
 function sanitizeOrderForCloud(o: OrderRecord, isCreate: boolean) {
-  if ((o.payments || []).length > 20) {
-    throw new Error('El pedido supera el límite de 20 registros de pago permitido por Firestore. Se conservó el historial local sin recortarlo.');
-  }
+  assertOrderPaymentLimit(o.payments || []);
   const base = {
     ...(o.tableId ? { tableId: o.tableId.slice(0, 128) } : {}),
     ...(o.tableName ? { tableName: o.tableName.slice(0, 80) } : {}),
@@ -450,9 +449,7 @@ function sanitizeCashSessionForCloud(s: CashSession, isCreate: boolean) {
 }
 
 function buildRoleOrderUpdatePayload(finalOrder: OrderRecord, activeRole: UserRole) {
-  if ((finalOrder.payments || []).length > 20) {
-    throw new Error('El pedido supera el límite de 20 registros de pago permitido por Firestore. Se conservó el historial local sin recortarlo.');
-  }
+  assertOrderPaymentLimit(finalOrder.payments || []);
   if (activeRole === 'cajero') {
     const payload = {
       status: finalOrder.status,
