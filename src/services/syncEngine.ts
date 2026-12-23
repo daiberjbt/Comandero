@@ -2130,6 +2130,16 @@ async function syncSingleOutboxOp(
         return {status:'conflict',remoteOrder:remoteOrderSnapshot??local,conflict:{id:generateLocalId('conf'),restaurantId,uid,tenantKey,entityType:'order',entityId:local.id,title:'Cobro promocional pendiente de conciliación',description:reason+'Este pago no puede sincronizarse por la ruta normal. El propietario debe consultar la resolución del cobro antes de volver a cobrar.',localSnapshot:local,remoteSnapshot:remoteOrderSnapshot??local,createdAtMs:Date.now()}};
       }
       let updatedCashSession: CashSession | undefined;
+      if (cashSessionRef && (!cashSnap || !cashSnap.exists())) {
+        // A payment linked to a cash shift must never be acknowledged without
+        // updating that shift in the same Firestore transaction.
+        syncStage = 'order:cash_session_missing';
+        const missingCashError = new Error(
+          'No se encontró en la nube la caja asociada a este cobro. El pedido no se confirmó en el servidor para evitar perder el registro financiero. Requiere revisión antes de volver a cobrar.'
+        );
+        Object.assign(missingCashError, { code: 'failed-precondition' });
+        throw missingCashError;
+      }
       if (cashSessionRef && cashSnap && cashSnap.exists()) {
         const remoteSession = mapFirestoreCashSession(cashSnap.data());
         if (remoteSession.status === 'closed') {
