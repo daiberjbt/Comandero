@@ -324,6 +324,57 @@ test('Idempotencia estricta de pagos y movimientos de caja + conflicto en cierre
   assert.equal(closedConflict.resolved.status, 'closed');
 });
 
+test('La sincronización de movimientos no adelanta ventas offline que deben confirmarse con payment_atomic', () => {
+  const payment: OrderPayment = {
+    paymentId: 'pay_offline_pending',
+    methodId: 'efectivo',
+    methodName: 'Efectivo',
+    amount: 25000,
+    receivedAmount: 25000,
+    changeAmount: 0,
+    tipAmount: 0,
+    paidAtMs: 2000,
+    cashierId: 'u_cashier',
+    cashierName: 'Carlos',
+  };
+  const movement: CashMovement = {
+    id: 'mov_offline_after_payment',
+    type: 'expense',
+    amount: 1000,
+    reason: 'Compra de insumos',
+    createdBy: 'Carlos',
+    createdAtMs: 3000,
+  };
+  const remote = makeCashSession();
+  const localWithUnsentPaymentAndMovement = makeCashSession({
+    expectedCash: 224000,
+    totalSales: 25000,
+    salesByMethod: { Efectivo: 25000 },
+    appliedPaymentIds: [payment.paymentId],
+    movements: [movement],
+  });
+
+  const movementSync = mergeOrValidateCashSession(localWithUnsentPaymentAndMovement, remote);
+  assert.equal(movementSync.conflictReason, null);
+  assert.equal(movementSync.resolved.expectedCash, 199000);
+  assert.equal(movementSync.resolved.totalSales, 0);
+  assert.deepEqual(movementSync.resolved.salesByMethod, {});
+  assert.deepEqual(movementSync.resolved.appliedPaymentIds, []);
+  assert.deepEqual(movementSync.resolved.movements.map((item) => item.id), [movement.id]);
+
+  // The order's payment_atomic transaction later applies the sale exactly once.
+  const paymentAtomic = applyPaymentsToCashSessionIdempotent(
+    movementSync.resolved,
+    [payment],
+    new Set(['efectivo']),
+    4000
+  );
+  assert.equal(paymentAtomic.appliedCount, 1);
+  assert.equal(paymentAtomic.session.expectedCash, 224000);
+  assert.equal(paymentAtomic.session.totalSales, 25000);
+  assert.equal(paymentAtomic.session.salesByMethod?.Efectivo, 25000);
+});
+
 test('La caja no recorta movimientos ni métodos de pago al superar los límites de Firestore', () => {
   const movement = (id: string): CashMovement => ({
     id,
