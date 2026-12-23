@@ -412,7 +412,7 @@ function sanitizeCashSessionForCloud(s: CashSession, isCreate: boolean) {
   const cleanSalesByMethod = s.salesByMethod
     ? Object.fromEntries(
         Object.entries(s.salesByMethod)
-          .map(([k, v]) => [k.slice(0, 40), Math.max(0, roundCOP(Number(v || 0)))])
+          .map(([k, v]) => [k, Math.max(0, roundCOP(Number(v || 0)))])
       )
     : undefined;
 
