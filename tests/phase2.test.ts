@@ -27,6 +27,7 @@ import {
   mergeOrderPaymentsIdempotent,
   mergeOrderRecords,
   selectPaymentsForCashSessionSync,
+  assertOrderPaymentLimit,
   mergeOrValidateCashSession,
 } from '../src/utils/syncMerge.ts';
 
@@ -301,6 +302,27 @@ test('Idempotencia estricta de pagos y movimientos de caja + conflicto en cierre
   const closedConflict = mergeOrValidateCashSession(localOpenEdit, remoteClosed);
   assert.ok(closedConflict.conflictReason);
   assert.equal(closedConflict.resolved.status, 'closed');
+});
+
+test('El límite de registros de pago se valida sin truncar el historial', () => {
+  const payments = Array.from({ length: 20 }, (_, index) => ({
+    paymentId: `pay_${index}`,
+    methodId: 'cash',
+    methodName: 'Efectivo',
+    amount: 1000,
+    receivedAmount: 1000,
+    changeAmount: 0,
+    tipAmount: 0,
+    paidAtMs: 1_700_000_000_000 + index,
+    cashierId: 'u_cashier',
+    cashierName: 'Caja',
+  }));
+  assert.doesNotThrow(() => assertOrderPaymentLimit(payments));
+  assert.throws(
+    () => assertOrderPaymentLimit([...payments, { ...payments[0], paymentId: 'pay_21' }]),
+    /límite de 20 registros/
+  );
+  assert.equal(payments.length, 20);
 });
 
 test('Una operación payment_atomic solo aplica a caja los pagos creados por esa operación', () => {
