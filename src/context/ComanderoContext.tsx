@@ -2535,6 +2535,9 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
 
         const allPayments = [...existing.payments, ...stamped];
+        if (allPayments.length > 20) {
+          throw new Error('Este pedido alcanzó el límite de 20 registros de pago. No se guardó ningún pago adicional.');
+        }
         const paidAmount = allPayments.reduce((s, p) => s + roundCOP(p.amount), 0);
 
         const totals = calculateOrderTotals({
