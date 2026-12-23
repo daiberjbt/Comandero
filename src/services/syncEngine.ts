@@ -1,3 +1,4 @@
+import { describeOrderWriteDiagnostic } from '../utils/orderWriteDiagnostic';
 import {normalizeQrThumbnailJpeg} from '../utils/qrThumbnail';
 import { parseAppliedMenuOffer,promotionalCheckoutConflict } from '../utils/menuOffers';
 import {
@@ -2061,6 +2062,7 @@ async function syncSingleOutboxOp(
       | { status: 'conflict'; conflict: SyncConflict; remoteOrder: OrderRecord };
 
     let syncStage = 'order:read_order';
+    let writeDiagnostic = '';
     const txResult = await runTransaction<TxResult>(db, async (tx) => {
       syncStage = 'order:read_order';
       const orderSnap = await tx.get(orderRef);
@@ -2195,22 +2197,29 @@ async function syncSingleOutboxOp(
       let writes = 0;
       const writeTargets = ['order'];
       syncStage = !orderExisted ? 'order:write_create' : 'order:write_update';
+      let orderWritePayload: Record<string, unknown>;
       if (!orderExisted) {
-        tx.set(orderRef, {
+        const createPayload = {
           ...sanitizeOrderForCloud(finalOrder, true),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
+        };
+        orderWritePayload = createPayload;
+        tx.set(orderRef, createPayload);
         writes += 1;
       } else if (activeRole === 'cocina') {
-        tx.update(orderRef, {
+        const updatePayload = {
           status: finalOrder.status,
           version: finalOrder.version,
           updatedAt: serverTimestamp(),
-        });
+        };
+        orderWritePayload = updatePayload;
+        tx.update(orderRef, updatePayload);
         writes += 1;
       } else {
-        tx.update(orderRef, buildRoleOrderUpdatePayload(finalOrder, activeRole));
+        const updatePayload = buildRoleOrderUpdatePayload(finalOrder, activeRole);
+        orderWritePayload = updatePayload;
+        tx.update(orderRef, updatePayload);
         writes += 1;
       }
 
@@ -2248,6 +2257,13 @@ async function syncSingleOutboxOp(
         }
       }
 
+      writeDiagnostic = describeOrderWriteDiagnostic(
+        activeRole,
+        orderData as Record<string, unknown> | undefined,
+        finalOrder,
+        orderWritePayload,
+        writeTargets
+      );
       syncStage = `order:commit:${writeTargets.join('+')}`;
       return {
         status: 'ok',
@@ -2265,7 +2281,7 @@ async function syncSingleOutboxOp(
         : '';
       Object.assign(diagnosticError, {
         ...(originalCode ? { code: originalCode } : {}),
-        syncStage,
+        syncStage: writeDiagnostic ? `${syncStage}|${writeDiagnostic}`.slice(0, 300) : syncStage,
         cause: err,
       });
       throw diagnosticError;
