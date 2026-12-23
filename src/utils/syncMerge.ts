@@ -317,6 +317,28 @@ export function assertOrderPaymentLimit(payments: OrderPayment[]): void {
   }
 }
 
+export const MAX_CASH_SESSION_MOVEMENTS = 150;
+export const MAX_CASH_SESSION_SALES_METHODS = 20;
+
+function cashSessionLimitError(message: string): Error {
+  const error = new Error(message);
+  Object.assign(error, { code: 'invalid-argument' });
+  return error;
+}
+
+export function assertCashSessionLimits(session: Pick<CashSession, 'movements' | 'salesByMethod'>): void {
+  if ((session.movements || []).length > MAX_CASH_SESSION_MOVEMENTS) {
+    throw cashSessionLimitError(
+      `Este turno alcanzó el límite de ${MAX_CASH_SESSION_MOVEMENTS} movimientos de caja. No se recortó ni se descartó ningún movimiento.`
+    );
+  }
+  if (Object.keys(session.salesByMethod || {}).length > MAX_CASH_SESSION_SALES_METHODS) {
+    throw cashSessionLimitError(
+      `Este turno alcanzó el límite de ${MAX_CASH_SESSION_SALES_METHODS} métodos de pago. No se descartó ningún valor.`
+    );
+  }
+}
+
 /**
  * A payment_atomic outbox operation applies only its own payment IDs, and
  * excludes IDs already present in the remote order. The remote order and cash
@@ -365,6 +387,11 @@ export function applyPaymentsToCashSessionIdempotent(
     const key = p.methodName || p.methodId;
     nextByMethod[key] = roundCOP((nextByMethod[key] || 0) + roundCOP(p.amount));
   }
+  if (Object.keys(nextByMethod).length > MAX_CASH_SESSION_SALES_METHODS) {
+    throw cashSessionLimitError(
+      `Este turno alcanzó el límite de ${MAX_CASH_SESSION_SALES_METHODS} métodos de pago. No se descartó ningún valor.`
+    );
+  }
 
   const nextAppliedIds = [
     ...(session.appliedPaymentIds || []),
@@ -395,6 +422,12 @@ export function applyMovementToCashSessionIdempotent(
   }
   if ((session.movements || []).some((m) => m.id === movement.id)) {
     return { session, applied: false };
+  }
+  assertCashSessionLimits(session);
+  if ((session.movements || []).length >= MAX_CASH_SESSION_MOVEMENTS) {
+    throw cashSessionLimitError(
+      `Este turno alcanzó el límite de ${MAX_CASH_SESSION_MOVEMENTS} movimientos de caja. Cierra el turno antes de continuar; no se perdió ningún movimiento.`
+    );
   }
   const cleanAmount = Math.max(0, roundCOP(movement.amount));
   const delta = movement.type === 'income' ? cleanAmount : -cleanAmount;
@@ -439,8 +472,15 @@ export function mergeOrValidateCashSession(
     0
   );
 
-  // Merge salesByMethod safely preserving remote/local method totals
-  const mergedMovements = [...(remoteSession.movements || []), ...extraLocalMovements].slice(0, 150);
+  // Never truncate the audit trail. If concurrent changes exceed Firestore's
+  // bounded array, retain the remote snapshot and surface a manual conflict.
+  const mergedMovements = [...(remoteSession.movements || []), ...extraLocalMovements];
+  if (mergedMovements.length > MAX_CASH_SESSION_MOVEMENTS) {
+    return {
+      resolved: remoteSession,
+      conflictReason: `Los movimientos concurrentes superan el límite de ${MAX_CASH_SESSION_MOVEMENTS}. Se conservó el historial remoto y no se descartaron movimientos locales.`,
+    };
+  }
   const remoteAppliedSet = new Set(remoteSession.appliedPaymentIds || []);
   const localOnlyApplied = (localSession.appliedPaymentIds || []).filter(
     (id) => !remoteAppliedSet.has(id)
@@ -455,6 +495,12 @@ export function mergeOrValidateCashSession(
       roundCOP(mergedSalesByMethod[method] || 0),
       roundCOP(val || 0)
     );
+  }
+  if (Object.keys(mergedSalesByMethod).length > MAX_CASH_SESSION_SALES_METHODS) {
+    return {
+      resolved: remoteSession,
+      conflictReason: `Los métodos de pago concurrentes superan el límite de ${MAX_CASH_SESSION_SALES_METHODS}. Se conservó el resumen remoto sin descartar valores locales.`,
+    };
   }
 
   const isClosing = localSession.status === 'closed';
