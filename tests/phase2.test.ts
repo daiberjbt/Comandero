@@ -373,6 +373,24 @@ test('La sincronización de movimientos no adelanta ventas offline que deben con
   assert.equal(paymentAtomic.session.expectedCash, 224000);
   assert.equal(paymentAtomic.session.totalSales, 25000);
   assert.equal(paymentAtomic.session.salesByMethod?.Efectivo, 25000);
+
+  // A close request must not finalize the shift while that offline payment is
+  // still absent from the server-authoritative payment ledger.
+  const closeWithPendingPayment = mergeOrValidateCashSession(
+    {
+      ...localWithUnsentPaymentAndMovement,
+      status: 'closed',
+      countedCash: 224000,
+      difference: 0,
+      closedBy: 'u_cashier',
+      closedByName: 'Carlos',
+      closedAtMs: 5000,
+    },
+    remote
+  );
+  assert.match(closeWithPendingPayment.conflictReason || '', /pagos pendientes de sincronización/);
+  assert.equal(closeWithPendingPayment.resolved.status, 'open');
+  assert.equal(closeWithPendingPayment.resolved.totalSales, 0);
 });
 
 test('La caja no recorta movimientos ni métodos de pago al superar los límites de Firestore', () => {
