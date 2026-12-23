@@ -9,7 +9,8 @@ export function describeOrderWriteDiagnostic(
   remote: Record<string, unknown> | undefined,
   next: OrderRecord,
   payload: Record<string, unknown>,
-  writeTargets: string[]
+  writeTargets: string[],
+  writeDetails: string[]
 ): string {
   const remoteData = remote || {};
   const changed = Object.keys(payload)
@@ -27,5 +28,6 @@ export function describeOrderWriteDiagnostic(
     `promo=${'appliedMenuOffer' in remoteData ? 1 : 0}/${next.appliedMenuOffer ? 1 : 0}`,
     `orderFields=${changed.join(',') || '-'}`,
     `targets=${writeTargets.join('+') || 'order'}`,
+    `writes=${writeDetails.join(';')}`,
   ].join('|').slice(0, 300);
 }
