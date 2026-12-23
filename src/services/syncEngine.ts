@@ -2390,12 +2390,14 @@ async function syncSingleOutboxOp(
         };
         await commitLocalMutation({ remoteAcknowledgement:true,
           cashSessions: [remoteOpen],
+          removeCashSessionIds: [local.id],
           conflicts: [conflict],
         });
         return {
           outcome: 'conflict',
           delta: {
             cashSessions: [remoteOpen],
+            removeCashSessionIds: [local.id],
             conflicts: [conflict],
           },
         };
