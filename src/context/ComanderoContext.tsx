@@ -166,6 +166,7 @@ import {
 } from '../utils/rbac';
 import {
   assertOrderPaymentLimit,
+  assertCashSessionLimits,
   applyMovementToCashSessionIdempotent,
   applyPaymentsToCashSessionIdempotent,
   mergeOrderItemsConcurrent,
@@ -2773,6 +2774,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           version: 1,
           updatedAtMs: now,
         };
+        assertCashSessionLimits(session);
         const res = await commitLocalMutation({
           cashSessions: [session],
           ...(isCloudLinked
@@ -2900,6 +2902,7 @@ export const ComanderoProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           version: activeCashSession.version + 1,
           updatedAtMs: now,
         };
+        assertCashSessionLimits(updated);
         const res = await commitLocalMutation({
           cashSessions: [updated],
           ...(isCloudLinked
